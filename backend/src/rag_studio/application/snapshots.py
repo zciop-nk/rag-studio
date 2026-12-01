@@ -221,7 +221,7 @@ def list_chunks(
     if snapshot_id:
         snap = get_snapshot(s, pid, snapshot_id)
         q = q.where(Chunk.revision_id.in_(snap.revision_ids), Chunk.config_hash == snap.chunk_config_hash)
-    elif revision_id:
+    if revision_id:  # 스냅샷과 함께 주면 그 스냅샷 안의 이 리비전만
         rev = s.get(DocumentRevision, revision_id)
         if rev is None or rev.project_id != pid:
             raise NotFoundError("리비전")

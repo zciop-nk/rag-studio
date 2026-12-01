@@ -15,7 +15,7 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
     group: "작업",
     items: [
       { path: "", label: "홈" },
-      { path: "sources", label: "자료", step: "STEP 03" },
+      { path: "sources", label: "자료" },
       { path: "builder", label: "Builder", step: "STEP 04" },
       { path: "playground", label: "Playground", step: "STEP 05" },
     ],
@@ -33,7 +33,7 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
   {
     group: "운영",
     items: [
-      { path: "jobs", label: "실행 이력", step: "STEP 03" },
+      { path: "jobs", label: "실행 이력" },
       { path: "export", label: "내보내기", step: "STEP 08" },
       { path: "settings", label: "프로젝트 설정" },
     ],

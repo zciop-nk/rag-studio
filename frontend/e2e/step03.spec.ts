@@ -1,0 +1,112 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+// STEP 03 화면: P02 자료·처리 상태 / P03 Split View / P18 실행 이력 / P18-E 실패 상세 — 실제 백엔드
+const WIDTHS = [1280, 1440, 1920] as const;
+const SHOTS = "../docs/screenshots/step03";
+
+/** 손으로 만든 최소 PDF(2쪽, 텍스트 층 있음). xref 오프셋을 계산한다. */
+function makePdf(pages: string[]): Buffer {
+  const objs: string[] = [];
+  const kids = pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ");
+  objs.push("<< /Type /Catalog /Pages 2 0 R >>");
+  objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`);
+  const fontId = 3 + pages.length * 2;
+  pages.forEach((text, i) => {
+    const content = `BT /F1 14 Tf 72 720 Td (${text}) Tj ET`;
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
+    objs.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+  });
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objs.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+
+async function axeCritical(page: Page, label: string) {
+  const res = await new AxeBuilder({ page }).analyze();
+  expect(res.violations.filter((v) => v.impact === "critical").map((v) => `${label}: ${v.id}`)).toEqual([]);
+}
+
+async function shots(page: Page, name: string) {
+  for (const w of WIDTHS) {
+    await page.setViewportSize({ width: w, height: 900 });
+    await page.screenshot({ path: `${SHOTS}/${name}-${w}.png`, fullPage: true });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `${name} ${w}px 가로 넘침`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+test.describe.configure({ mode: "serial" });
+let pid = "";
+
+test("P02: 업로드 → 처리 → 확인 필요 → 스냅샷", async ({ page }) => {
+  const r = await page.request.post("/api/v1/projects", { data: { name: "STEP 03 E2E" } });
+  pid = (await r.json()).data.id;
+  await page.goto(`/projects/${pid}/sources`);
+  await expect(page.getByText("아직 자료가 없어요")).toBeVisible();
+  const md = "# 휴가 규정\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 이월\n사용하지 못한 연차는 이월하지 않는다.";
+  await page.getByLabel("자료 파일 선택").setInputFiles([
+    { name: "휴가.md", mimeType: "text/markdown", buffer: Buffer.from(md) },
+    { name: "휴가_사본.md", mimeType: "text/markdown", buffer: Buffer.from(md + "\n\n") },
+    { name: "policy.pdf", mimeType: "application/pdf", buffer: makePdf(["Vacation policy page one", "Travel policy page two"]) },
+    { name: "broken.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4\nbroken body without objects") },
+    { name: "fake.pdf", mimeType: "application/pdf", buffer: Buffer.from("plain text pretending") },
+  ]);
+  await expect(page.getByText(/4개를 올렸어요/)).toBeVisible();
+  await expect(page.getByText(/1개는 올리지 못했어요: fake.pdf/)).toBeVisible();
+  await expect(page.getByText(/처리 중 0개/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/확인 필요 \d+건/).first()).toBeVisible();
+  await expect(page.getByText(/와 내용이 같아요/)).toBeVisible();
+  await expect(page.getByText(/파싱하지 못했어요/)).toBeVisible();
+  await axeCritical(page, "P02");
+  await shots(page, "P02");
+  await page.getByRole("button", { name: "스냅샷 1 만들기" }).click();
+  await expect(page.getByText(/최근 스냅샷 1 · 청크 \d+개 · 제외 1개/)).toBeVisible({ timeout: 20_000 });
+});
+
+test("P03: 청크를 누르면 원문 범위가 강조되고, 쪽을 넘기며 원본 PDF를 본다", async ({ page }) => {
+  const docs = (await (await page.request.get(`/api/v1/projects/${pid}/sources`)).json()).data;
+  const md = docs.find((d: { name: string }) => d.name === "휴가.md");
+  await page.goto(`/projects/${pid}/sources/${md.id}/review`);
+  const first = page.getByRole("button", { name: /#1/ }).first();
+  await first.click();
+  await expect(page.locator("mark.evidence").first()).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".chunk.is-selected")).toHaveCount(1);
+  await axeCritical(page, "P03");
+  await shots(page, "P03");
+  const pdf = docs.find((d: { name: string }) => d.name === "policy.pdf");
+  await page.goto(`/projects/${pid}/sources/${pdf.id}/review`);
+  await expect(page.getByText("PDF 쪽 1 / 2")).toBeVisible();
+  await expect(page.locator(".source-text").getByText("Vacation policy page one")).toBeVisible();
+  await page.getByRole("button", { name: "다음 쪽" }).click();
+  await expect(page.getByText("PDF 쪽 2 / 2")).toBeVisible();
+  await expect(page.locator(".source-text").getByText("Travel policy page two")).toBeVisible();
+  await page.getByRole("radio", { name: "원본 PDF" }).click();
+  await expect(page.getByRole("img", { name: "원본 PDF 2쪽" })).toBeVisible();
+  await expect(page.getByText("원본 쪽을 그리는 중")).toBeHidden({ timeout: 15_000 });
+  await shots(page, "P03-pdf");
+});
+
+test("P18·P18-E: 실행 이력과 부분 성공 상세, 새 실행으로 다시", async ({ page }) => {
+  await page.goto(`/projects/${pid}/jobs`);
+  await expect(page.getByRole("heading", { name: "실행 이력" })).toBeVisible();
+  await page.getByRole("button", { name: "자료 처리" }).first().click();
+  await expect(page.getByLabel("실패 상세")).toContainText("일부 항목만 처리했어요");
+  await expect(page.getByLabel("실패 상세")).toContainText("ITEMS_FAILED");
+  await axeCritical(page, "P18-E");
+  await shots(page, "P18-E");
+  await page.getByRole("button", { name: "새 실행으로 다시" }).click();
+  await expect(page.getByText(/새 실행 job_\w+을 시작했어요/)).toBeVisible();
+  await expect(page.getByRole("cell", { name: /재시도/ })).toHaveCount(0);
+  await shots(page, "P18");
+});

@@ -8,6 +8,9 @@ import { AppSettings } from "./routes/AppSettings";
 import { ProjectHome } from "./routes/ProjectHome";
 import { ProjectSettings } from "./routes/ProjectSettings";
 import { ProjectsPage } from "./routes/ProjectsPage";
+import { JobsPage } from "./routes/JobsPage";
+import { ReviewPage } from "./routes/ReviewPage";
+import { SourcesPage } from "./routes/SourcesPage";
 
 function NotReady({ what, step }: { what: string; step: string }) {
   return (
@@ -35,7 +38,9 @@ export function routes() {
         { path: "/settings/:section", element: <AppSettings /> },
         { path: "/projects/:pid", element: <ProjectHome /> },
         { path: "/projects/:pid/settings", element: <ProjectSettings /> },
-        { path: "/projects/:pid/sources", element: <NotReady what="자료" step="STEP 03" /> },
+        { path: "/projects/:pid/sources", element: <SourcesPage /> },
+        { path: "/projects/:pid/sources/:doc/review", element: <ReviewPage /> },
+        { path: "/projects/:pid/jobs", element: <JobsPage /> },
         { path: "/projects/:pid/builder", element: <NotReady what="Builder" step="STEP 04" /> },
         { path: "*", element: <NotFound /> },
       ],

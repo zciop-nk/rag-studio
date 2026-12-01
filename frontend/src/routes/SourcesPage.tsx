@@ -1,0 +1,304 @@
+// P02 자료 · 처리 상태
+import { useEffect, useRef, useState, type DragEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  api,
+  apiUpload,
+  errorMessage,
+  type QualityIssueItem,
+  type SnapshotInfo,
+  type SourceDoc,
+  type UploadResult,
+} from "../api/client";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, Spinner, TextField } from "../components/ui";
+import { useToast } from "../components/Toast";
+import { formatBytes, PARSE_STATUS } from "../components/status";
+
+type Filter = "all" | "attention" | "pending" | "error";
+const MAX_BYTES = 200 * 1024 * 1024;
+const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.json";
+
+export function SourcesPage() {
+  const { pid = "" } = useParams();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drag, setDrag] = useState(false);
+  const [maxChars, setMaxChars] = useState("800");
+
+  const docs = useQuery({
+    queryKey: ["sources", pid],
+    queryFn: () => api.get<SourceDoc[]>(`/projects/${pid}/sources`),
+    refetchInterval: (q) => ((q.state.data ?? []).some((d) => d.status === "pending") ? 1000 : false),
+  });
+  const issues = useQuery({
+    queryKey: ["issues", pid],
+    queryFn: () => api.get<QualityIssueItem[]>(`/projects/${pid}/quality-issues`),
+    refetchInterval: () => ((docs.data ?? []).some((d) => d.status === "pending") ? 1500 : false),
+  });
+  const snapshots = useQuery({ queryKey: ["snapshots", pid], queryFn: () => api.get<SnapshotInfo[]>(`/projects/${pid}/snapshots`) });
+  // 처리 중 개수가 바뀌면(특히 0이 되는 순간) 품질 이슈·개요를 마지막으로 다시 불러온다
+  const pendingCount = (docs.data ?? []).filter((d) => d.status === "pending").length;
+  useEffect(() => {
+    qc.invalidateQueries({ queryKey: ["issues", pid] });
+    qc.invalidateQueries({ queryKey: ["overview", pid] });
+  }, [pendingCount, pid, qc]);
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["sources", pid] });
+    qc.invalidateQueries({ queryKey: ["issues", pid] });
+    qc.invalidateQueries({ queryKey: ["overview", pid] });
+  };
+
+  const upload = useMutation({
+    mutationFn: (files: File[]) => {
+      const form = new FormData();
+      files.forEach((f) => form.append("files", f));
+      return apiUpload<UploadResult>(`/projects/${pid}/sources`, form);
+    },
+    onSuccess: (r) => {
+      refresh();
+      const acc = r.results.filter((x) => x.status === "accepted").length;
+      const dup = r.results.filter((x) => x.status === "duplicate");
+      const rej = r.results.filter((x) => x.status === "rejected");
+      toast({ tone: rej.length ? "err" : "ok", message: `${acc}개를 올렸어요${dup.length ? ` · 같은 내용 ${dup.length}개는 건너뛰었어요` : ""}${rej.length ? ` · ${rej.length}개는 올리지 못했어요: ${rej.map((x) => `${x.name}(${x.error?.message})`).join(", ")}` : ""}` });
+    },
+    onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
+  });
+
+  const pick = (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const files = Array.from(list);
+    const big = files.filter((f) => f.size > MAX_BYTES);
+    if (big.length) toast({ tone: "err", message: `200 MB를 넘는 파일은 올릴 수 없어요: ${big.map((f) => f.name).join(", ")}` });
+    const ok = files.filter((f) => f.size <= MAX_BYTES);
+    if (ok.length) upload.mutate(ok);
+  };
+
+  const reparse = useMutation({
+    mutationFn: ({ doc, options }: { doc: string; options: Record<string, unknown> }) => api.post<{ job_id: string }>(`/projects/${pid}/sources/${doc}:reparse`, options),
+    onSuccess: () => {
+      refresh();
+      toast({ tone: "neutral", message: "다시 읽기를 시작했어요 — 진행은 실행 이력에서 볼 수 있어요." });
+    },
+    onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
+  });
+  const resolve = useMutation({
+    mutationFn: ({ id, resolution }: { id: string; resolution: string }) => api.post(`/projects/${pid}/quality-issues/${id}:resolve`, { resolution }),
+    onSuccess: refresh,
+    onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
+  });
+  const snapshot = useMutation({
+    mutationFn: () => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: { max_chars: Number(maxChars) } }),
+    onSuccess: () => {
+      toast({ tone: "neutral", message: "스냅샷을 만드는 중이에요 — 끝나면 목록에 나타나요.", action: { label: "실행 이력 보기", onClick: () => nav(`/projects/${pid}/jobs`) } });
+      window.setTimeout(() => qc.invalidateQueries({ queryKey: ["snapshots", pid] }), 1500);
+    },
+    onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
+  });
+
+  if (docs.isLoading) return <Spinner />;
+  if (docs.isError) return <Notice tone="err">{errorMessage(docs.error)}</Notice>;
+  const all = docs.data ?? [];
+  const openIssues = issues.data ?? [];
+  const attention = new Set(openIssues.map((i) => i.document_id));
+  const shown = all.filter((d) =>
+    filter === "all" ? true : filter === "attention" ? attention.has(d.id) || d.status === "needs_ocr" || d.status === "error" : filter === "pending" ? d.status === "pending" : d.status === "error",
+  );
+  const sel = all.find((d) => d.id === selected) ?? null;
+  const selIssues = openIssues.filter((i) => i.document_id === sel?.id);
+  const pending = all.filter((d) => d.status === "pending").length;
+  const nextSeq = (snapshots.data?.[0]?.seq ?? 0) + 1;
+  const maxErr = Number.isNaN(Number(maxChars)) || Number(maxChars) < 50 ? "50 이상의 숫자를 입력하세요" : null;
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDrag(false);
+    pick(e.dataTransfer.files);
+  };
+
+  return (
+    <div className="page page--wide">
+      <header className="page__head">
+        <div>
+          <h1 className="page__title">자료</h1>
+          <p className="page__sub">
+            자료 {all.length}개 · 처리 중 {pending}개 · 확인 필요 {openIssues.length}건 · 스냅샷 {snapshots.data?.length ?? 0}개
+          </p>
+        </div>
+      </header>
+
+      <div
+        className={`drop ${drag ? "drop--active" : ""}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={onDrop}
+      >
+        <p>여기에 파일을 끌어 놓거나</p>
+        <Button variant="primary" onClick={() => input.current?.click()} disabled={upload.isPending}>
+          {upload.isPending ? "올리는 중…" : "파일 선택"}
+        </Button>
+        <input ref={input} type="file" multiple accept={ACCEPT} hidden aria-label="자료 파일 선택" onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
+        <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON · 파일당 200 MB까지 · 같은 내용은 자동으로 알려 드려요</p>
+      </div>
+
+      {openIssues.length > 0 && (
+        <Card title={`확인 필요 ${openIssues.length}건`}>
+          <ul className="issues">
+            {openIssues.map((i) => (
+              <li key={i.id} className="issue">
+                <Badge tone={i.severity === "error" ? "err" : "warn"}>{i.severity === "error" ? "오류" : "확인"}</Badge>
+                <button type="button" className="link" onClick={() => setSelected(i.document_id)}>
+                  {i.document_name}
+                </button>
+                <span className="issue__msg">{i.message}</span>
+                <span className="row">
+                  {(i.kind === "duplicate_text" || i.kind === "similar_document") && (
+                    <>
+                      <Button size="sm" onClick={() => resolve.mutate({ id: i.id, resolution: "link" })}>대표 문서에 연결</Button>
+                      <Button size="sm" onClick={() => resolve.mutate({ id: i.id, resolution: "keep_separate" })}>별도 보관</Button>
+                    </>
+                  )}
+                  {i.kind === "ocr_needed" && (
+                    <Button size="sm" onClick={() => reparse.mutate({ doc: i.document_id, options: { ocr: true } })}>OCR로 다시 읽기</Button>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={() => resolve.mutate({ id: i.id, resolution: "ignore" })}>무시</Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      <div className="grid-2">
+        <Card
+          title="파일"
+          actions={
+            <Segmented<Filter>
+              label="상태 필터"
+              value={filter}
+              onChange={setFilter}
+              options={[
+                { value: "all", label: `전체 ${all.length}` },
+                { value: "attention", label: "확인 필요" },
+                { value: "pending", label: "처리 중" },
+                { value: "error", label: "오류" },
+              ]}
+            />
+          }
+        >
+          {all.length === 0 ? (
+            <EmptyState title="아직 자료가 없어요" body="위에서 파일을 올리면 바로 처리해요." />
+          ) : shown.length === 0 ? (
+            <EmptyState title="조건에 맞는 자료가 없어요" />
+          ) : (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>이름</th>
+                  <th>버전</th>
+                  <th>형식</th>
+                  <th>쪽·블록</th>
+                  <th>상태</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((d) => {
+                  const r = d.current_revision;
+                  const st = PARSE_STATUS[d.status];
+                  return (
+                    <tr key={d.id} aria-selected={d.id === selected} className={d.id === selected ? "is-selected" : ""} onClick={() => setSelected(d.id)}>
+                      <td>
+                        <button type="button" className="link" onClick={() => setSelected(d.id)}>
+                          {d.name}
+                        </button>
+                      </td>
+                      <td>v{r?.seq ?? "—"}</td>
+                      <td>{r?.kind.toUpperCase() ?? "—"}</td>
+                      <td>
+                        {r?.page_count ? `${r.page_count}쪽 · ` : ""}블록 {r?.block_count ?? "—"}
+                      </td>
+                      <td>
+                        <Badge tone={st.tone}>{st.label}</Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </Card>
+
+        <Card title={sel ? sel.name : "선택한 자료"}>
+          {!sel ? (
+            <p className="muted">표에서 자료를 고르면 처리 결과와 해결 방법이 보여요.</p>
+          ) : (
+            <>
+              <dl className="kv">
+                <dt>상태</dt>
+                <dd>
+                  <Badge tone={PARSE_STATUS[sel.status].tone}>{PARSE_STATUS[sel.status].label}</Badge>
+                </dd>
+                <dt>버전</dt>
+                <dd>v{sel.current_revision?.seq} (총 {sel.revision_count}개)</dd>
+                <dt>크기</dt>
+                <dd>{sel.current_revision ? formatBytes(sel.current_revision.size) : "—"}</dd>
+                <dt>글자 수</dt>
+                <dd>{sel.current_revision?.char_count?.toLocaleString("ko-KR") ?? "—"}</dd>
+                <dt>파서</dt>
+                <dd>{sel.current_revision?.parser ?? "—"}</dd>
+                <dt>SHA-256</dt>
+                <dd className="mono">{sel.current_revision?.sha256.slice(0, 16)}…</dd>
+              </dl>
+              {sel.current_revision?.parse_error && sel.status === "error" && (
+                <Notice tone="err">
+                  {sel.current_revision.parse_error.message} ({sel.current_revision.parse_error.code})
+                </Notice>
+              )}
+              {selIssues.map((i) => (
+                <Notice key={i.id} tone="warn">
+                  {i.message}
+                </Notice>
+              ))}
+              <div className="row wrap">
+                <Button variant="primary" disabled={!sel.current_revision?.block_count} onClick={() => nav(`/projects/${pid}/sources/${sel.id}/review`)}>
+                  원문과 나란히 검수
+                </Button>
+                {sel.current_revision?.kind === "csv" && (
+                  <Button onClick={() => reparse.mutate({ doc: sel.id, options: { csv_header: sel.current_revision?.parse_options.csv_header === false } })}>
+                    {sel.current_revision?.parse_options.csv_header === false ? "1행을 머리글로" : "1행을 데이터로"}
+                  </Button>
+                )}
+                {sel.current_revision?.kind === "pdf" && <Button onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true } })}>OCR로 다시 읽기</Button>}
+              </div>
+            </>
+          )}
+        </Card>
+      </div>
+
+      <div className="action-bar">
+        <span className="muted">
+          {snapshots.data?.[0]
+            ? `최근 스냅샷 ${snapshots.data[0].seq} · 청크 ${snapshots.data[0].chunk_count}개 · 제외 ${snapshots.data[0].excluded.length}개 · 해시 ${snapshots.data[0].content_hash.slice(0, 8)}`
+            : "스냅샷이 아직 없어요 — 구성과 평가는 스냅샷 기준으로 실행해요."}
+        </span>
+        <span className="row">
+          <TextField id="max-chars" label="청크 최대 글자" value={maxChars} onChange={(e) => setMaxChars(e.target.value)} error={maxErr} inputMode="numeric" />
+          <Button variant="primary" disabled={all.length === 0 || pending > 0 || !!maxErr || snapshot.isPending} onClick={() => snapshot.mutate()} title={pending > 0 ? "처리 중인 자료가 끝나면 만들 수 있어요" : undefined}>
+            스냅샷 {nextSeq} 만들기
+          </Button>
+        </span>
+      </div>
+      <p className="muted">
+        <Link to={`/projects/${pid}/jobs`}>실행 이력</Link>에서 처리 진행과 실패 이유를 볼 수 있어요.
+      </p>
+    </div>
+  );
+}
