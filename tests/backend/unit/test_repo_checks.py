@@ -77,7 +77,8 @@ def test_tokens_file_itself_is_skipped(tmp_path: Path):
 
 def test_secret_scan_detects_keys(tmp_path: Path):
     fake = "sk-" + "a" * 30
-    f = write(tmp_path / "config.py", f'KEY = "{fake}"\nURL = "postgresql://user:hunter22@host/db"\n')
+    db_url = "postgresql://user:" + "hunter22@host/db"  # 비밀 검사가 이 파일 자체를 잡지 않도록 나눠 쓴다
+    f = write(tmp_path / "config.py", f'KEY = "{fake}"\nURL = "{db_url}"\n')
     errs = check_secrets.scan([str(f)])
     assert any("OpenAI" in e for e in errs) and any("DB URL" in e for e in errs)
 
