@@ -1,0 +1,69 @@
+/* RAG Studio design tokens — A. Precision Studio (확정 2026-12-01). 이 외의 색·글자 크기·간격 사용 금지 (stylelint로 강제) */
+:root {
+  --color-bg: #F5F6F7;
+  --color-surface: #FFFFFF;
+  --color-surface-2: #F0F2F4;
+  --color-sidebar: #FAFAFB;
+  --color-sidebar-ink: #262B31;
+  --color-sidebar-ink-2: #6B737D;
+  --color-sidebar-active: #E9ECF0;
+  --color-ink: #15181C;
+  --color-ink-2: #4A525C;
+  --color-ink-3: #7C858F;
+  --color-line: #E2E5E9;
+  --color-line-strong: #CDD2D8;
+  --color-accent: #2F5FD0;
+  --color-accent-soft: #EAF0FC;
+  --color-primary: #15181C;
+  --color-primary-ink: #FFFFFF;
+  --color-evidence: #FFEFBA;
+  --color-evidence-line: #DDAA14;
+  --color-ok: #157F4F;
+  --color-ok-soft: #E5F3EC;
+  --color-warn: #9A5B00;
+  --color-warn-soft: #FCF1DE;
+  --color-err: #BF3A2F;
+  --color-err-soft: #FBE9E7;
+  --color-canvas-dot: #D5D9DE;
+  --fs-caption: 11px;
+  --fs-small: 12px;
+  --fs-body: 13px;
+  --fs-reading: 14px;
+  --fs-section: 15px;
+  --fs-lead: 18px;
+  --fs-title: 21px;
+  --lh-caption: 1.4;
+  --lh-small: 1.45;
+  --lh-body: 1.5;
+  --lh-reading: 1.75;
+  --lh-section: 1.35;
+  --lh-lead: 1.4;
+  --lh-title: 1.3;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --radius-sm: 4px;
+  --radius: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 11px;
+  --control-sm: 26px;
+  --control-seg: 30px;
+  --control: 32px;
+  --control-lg: 40px;
+  --control-query: 46px;
+  --sidebar-w: 232px;
+  --sidebar-w-collapsed: 64px;
+  --topbar-h: 48px;
+  --font-sans: 'Pretendard', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+  --font-mono: 'JetBrains Mono', Consolas, monospace;
+  --focus-ring: 0 0 0 3px var(--color-accent-soft);
+}
+html { font-family: var(--font-sans); font-size: var(--fs-body); line-height: var(--lh-body); word-break: keep-all; overflow-wrap: anywhere; font-feature-settings: 'tnum' 1; scrollbar-gutter: stable; }
+button, .chip, [role=tab] { white-space: nowrap; }
+/* 근거 하이라이트는 근거 표시에만 사용 */
+.evidence { background: var(--color-evidence); box-shadow: inset 0 -2px 0 var(--color-evidence-line); }

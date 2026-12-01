@@ -1,0 +1,91 @@
+# 개념 도움말 초기 용어 (노드·지표를 추가하면 여기에 함께 추가)
+
+top_k:
+  term: "후보 수 (Top-K)"
+  short: "검색이 다음 단계로 넘기는 후보 문단 수"
+  analogy: "책상에 올려 둘 책의 권수"
+  when_to_change: "Recall이 낮으면 늘리고, 재순위를 켜면 20–50"
+
+rrf:
+  term: "RRF (순위 결합)"
+  short: "여러 검색 결과를 점수 대신 순위로 합치는 방법. 점수 = Σ 1/(k+순위)"
+  analogy: "여러 심사위원의 순위표를 합산"
+  when_to_change: "Hybrid 검색에서 기본. k는 보통 60"
+
+bm25:
+  term: "BM25 (키워드 검색)"
+  short: "질문 단어가 문서에 얼마나 특이하게 자주 나오는지로 점수를 매김"
+  analogy: "색인에서 단어 찾기"
+  when_to_change: "용어가 정확한 문서에 강함"
+
+dense:
+  term: "Dense 검색 (의미 검색)"
+  short: "문장을 벡터로 바꿔 의미가 가까운 문단을 찾음"
+  analogy: "말뜻이 비슷한 문장 찾기"
+  when_to_change: "표현이 달라도 찾아야 할 때"
+
+embedding:
+  term: "임베딩"
+  short: "문장을 숫자 벡터로 바꾸는 것. 모델이 바뀌면 색인을 다시 만들어야 함"
+  analogy: "문장의 좌표"
+  when_to_change: "언어·문서 길이에 맞는 모델 선택"
+
+rerank:
+  term: "재순위 (Rerank)"
+  short: "후보를 질문과 한 쌍씩 다시 읽어 순서를 정밀하게 다시 매김"
+  analogy: "2차 면접"
+  when_to_change: "정확도가 중요하고 지연을 감수할 때"
+
+chunk:
+  term: "청크"
+  short: "검색 단위로 자른 문단 조각"
+  analogy: "책의 쪽 대신 단락 카드"
+  when_to_change: "너무 크면 잡음, 작으면 맥락 손실"
+
+ndcg:
+  term: "nDCG@k"
+  short: "정답이 위쪽 순위에 있을수록 높은 점수(0–1)"
+  analogy: "시험 답이 앞장에 있을수록 가산"
+  when_to_change: "순위 품질 비교의 기본 지표"
+
+recall:
+  term: "Recall@k"
+  short: "상위 k개 안에 정답 근거가 몇 % 들어왔는지"
+  analogy: "그물에 걸린 비율"
+  when_to_change: "후보 수·검색 방식 조정 판단"
+
+mrr:
+  term: "MRR"
+  short: "첫 정답이 나온 순위의 역수 평균"
+  analogy: "첫 정답까지 몇 번째인가"
+  when_to_change: "답이 하나인 질문에 유용"
+
+abstention:
+  term: "답변 보류"
+  short: "근거가 없을 때 답하지 않는 것"
+  analogy: "모르면 모른다고 하기"
+  when_to_change: "답 없는 질문 평가"
+
+na_vs_zero:
+  term: "N/A와 0점"
+  short: "N/A는 측정할 수 없는 것, 0점은 측정했는데 실패한 것"
+  analogy: "결석과 0점"
+  when_to_change: "절대 섞지 않음"
+
+bootstrap_ci:
+  term: "95% 구간 (부트스트랩)"
+  short: "문항을 다시 뽑아 차이를 여러 번 계산해 얻은 범위. 0을 포함하면 차이를 확인하지 못함"
+  analogy: "여러 번 다시 시험 본 결과의 폭"
+  when_to_change: "두 구성 비교 시 항상 확인"
+
+split:
+  term: "train / dev / test"
+  short: "탐색용(dev)과 최종 확인용(test) 질문을 나눈 것"
+  analogy: "연습 문제와 실전 시험"
+  when_to_change: "test는 최종 후보에서 한 번만"
+
+snapshot:
+  term: "스냅샷"
+  short: "특정 시점 문서 묶음의 고정본. 평가·색인의 기준"
+  analogy: "사진 찍어 둔 자료"
+  when_to_change: "같은 스냅샷끼리만 비교"
