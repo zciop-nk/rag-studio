@@ -223,7 +223,14 @@ def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCa
             c.exclude_reason = v
     if c.answerable is False:
         c.gold_locators = []
+    _demote_if_gold_missing(c)
     return c
+
+
+def _demote_if_gold_missing(c: EvalCaseRow) -> None:
+    """검수 완료였더라도 답변 가능인데 근거가 없어지면 다시 검수 전(draft)으로."""
+    if c.review_status == "reviewed" and c.answerable and not c.gold_locators:
+        c.review_status, c.split = "draft", None
 
 
 def add_gold(s: Session, pid: str, cid: str, raw: dict[str, Any]) -> EvalCaseRow:
@@ -254,6 +261,7 @@ def remove_gold(s: Session, pid: str, cid: str, index: int) -> EvalCaseRow:
         raise NotFoundError("근거")
     gl.pop(index)
     c.gold_locators = gl
+    _demote_if_gold_missing(c)
     return c
 
 
@@ -405,7 +413,7 @@ def import_rows(s: Session, files: FileStore, pid: str, did: str, rows: list[dic
                 "question": q,
                 "answerable": r.get("answerable", True),
                 "qtype": r.get("type"),
-                "group_id": r.get("group"),
+                "group_id": r.get("group") or r.get("group_id"),
                 "reference_answer": r.get("reference_answer"),
             },
             origin="imported",

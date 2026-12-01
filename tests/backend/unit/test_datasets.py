@@ -231,3 +231,30 @@ def test_isolation(client: TestClient, app):
         "char_end": 3,
     }
     assert client.post(f"/api/v1/projects/{b}/cases/{bc['id']}/gold-locators", json=gold).status_code == 404
+
+
+def test_reviewed_case_demoted_when_gold_removed(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    doc = client.get(f"/api/v1/projects/{pid}/sources").json()["data"][0]
+    gold = {
+        "document_id": doc["id"],
+        "revision_id": doc["current_revision"]["id"],
+        "page": None,
+        "char_start": 0,
+        "char_end": 5,
+    }
+    c = client.post(
+        f"/api/v1/projects/{pid}/datasets/{did}/cases", json={"question": "q", "gold_locators": [gold]}
+    ).json()["data"]
+    assert (
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"}).status_code == 200
+    )
+    out = client.delete(f"/api/v1/projects/{pid}/cases/{c['id']}/gold-locators/0").json()["data"]
+    assert out["review_status"] == "draft"  # 근거 없는 '검수 완료' 문항은 남지 않는다
+    r = client.post(
+        f"/api/v1/projects/{pid}/datasets/{did}:import", json={"rows": [{"question": "g", "group_id": "conv1"}]}
+    )
+    assert r.json()["data"]["added"] == 1
+    last = client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"][-1]
+    assert last["group_id"] == "conv1"
