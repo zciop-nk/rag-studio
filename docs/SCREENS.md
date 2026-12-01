@@ -2,20 +2,20 @@
 
 시안: design/screens/<ID>.png (1440×900, A 토큰). 모든 데이터는 가상 예시.
 
-## A01 로그인 (원격 접속 시)
-*STEP 14 · v1.0 신규 · 시안 design/screens/A01.png*
+## A01 소유자 확인 (Vercel 배포 시)
+*STEP 14 · v3.1 개정 · 시안 design/screens/A01.png (v3.0 패스키 시안 — 구버전, 카드 배치만 참고)*
 
-- **진입 목적**: 서버에 올린 내 RAG Studio에 어디서든 접속하되, 소유자 한 명만 들어올 수 있게 한다.
-- **정보 우선순위**: ① 패스키 로그인 ② 이메일+비밀번호 → 인증 앱 코드 ③ 접속 경로와 마지막 로그인
-- **컴포넌트**: 로그인 카드, 주 버튼(패스키), 입력 2개, 보조 버튼, 상태 문구
-- **버튼별 동작**: 패스키로 로그인 → WebAuthn 인증 → G01 / 다음: 인증 앱 코드 입력 → TOTP 6자리 → G01 / 복구 코드로 로그인(링크)
-- **인터랙션**: 로컬 모드(127.0.0.1 전용)에서는 이 화면이 없다. 원격 모드에서 첫 실행 시 소유자 계정 생성 마법사(패스키 등록 + TOTP + 복구 코드 발급)를 거친다.
-- **이전·다음**: 이전: 없음 / 다음: G01
-- **예외 상태**: 5회 실패 → 15분 잠금 안내. 사설망 밖 접근(설정 시) → 연결 자체 거부. 세션 만료 → 작업 중이던 화면 주소를 기억했다가 로그인 후 복귀.
-- **API**: POST /api/v1/auth/webauthn/options · POST …/verify · POST /api/v1/auth/password · POST /api/v1/auth/totp · POST /api/v1/auth/logout
-- **데이터**: Owner(email, password_hash(argon2id), totp_secret(암호화), webauthn_credentials[]), Session(device, created_at, last_seen, expires_at), AuthEvent
-- **완료 기준**: 소유자 외 로그인 불가, 비밀번호만으로는 로그인 불가(2단계 필수), 세션 쿠키는 HttpOnly·Secure·SameSite=Strict.
-- **QA**: 무차별 대입 잠금 / 세션 탈취 시 기기 로그아웃 / CSRF / 복구 코드 1회용 / 로컬 모드에서 인증 우회 경로가 원격에 노출되지 않음
+- **진입 목적**: Vercel 인증(1차)을 통과한 뒤, 이 앱의 소유자인지 한 번 더 확인하고 기기 세션을 만든다.
+- **정보 우선순위**: ① 소유자 암호 입력 ② 이 기기 기억(세션 기간) ③ 접속 정보(배포 URL·마지막 확인 시각·기기)
+- **컴포넌트**: 확인 카드, 입력 1개, 주 버튼, 상태 문구
+- **버튼별 동작**: 확인 → POST /api/v1/auth/session → 기억해 둔 화면 또는 G01
+- **인터랙션**: 로컬 모드(127.0.0.1 전용)에서는 이 화면이 없다. Vercel 인증을 통과하지 못한 요청은 앱에 도달하지 않는다. 소유자 암호 해시는 Vercel 환경 변수(OWNER_PASSWORD_HASH, argon2id)로 넣고, 앱 안 가입 화면은 없다.
+- **이전·다음**: 이전: Vercel 로그인 / 다음: G01 또는 기억한 주소
+- **예외 상태**: 5회 실패 → 15분 잠금 안내. 세션 만료 → 작업 중이던 주소로 복귀. OWNER_PASSWORD_HASH 미설정 → 설정 방법 안내, 앱 기능 전부 차단.
+- **API**: POST /api/v1/auth/session · POST /api/v1/auth/logout · GET /api/v1/auth/sessions · DELETE /api/v1/auth/sessions/{sid}
+- **데이터**: Session(device, created_at, last_seen, expires_at), AuthEvent (소유자 비밀은 환경 변수)
+- **완료 기준**: Vercel 인증 없이 접근 불가, 앱 세션 없이 API 401, 세션 쿠키는 HttpOnly·Secure·SameSite=Strict.
+- **QA**: Vercel 인증 없는 요청 차단(curl) / 앱 세션 없는 API 401 / 무차별 대입 잠금 / CSRF / 로컬 무인증 경로가 Vercel 빌드에 없음
 
 ## G01 모든 프로젝트 · 이어서 작업
 *STEP 02 · v1.0 S01 · 시안 design/screens/G01.png*
@@ -464,7 +464,7 @@
 ## ST04 앱 설정 · 데이터베이스
 *STEP 12 · 시안 design/screens/ST04.png*
 
-- **범위**: 앱 SQLite 상태·무결성 검사, 벡터 백엔드 선택, 외부 DB 연결
+- **범위**: 앱 DB 상태·무결성 검사(로컬 SQLite / Vercel Postgres), 벡터 백엔드 선택(로컬 NumPy·LanceDB / Vercel pgvector), 외부 DB 연결
 - **규칙·예외**: 백엔드 변경 시 재색인 필요 안내 · 외부 DB는 전송 동의
 - **API**: GET /api/v1/storage/db · POST …:check
 - **데이터**: AppSettings.vector_backend, ExternalStore
@@ -480,7 +480,7 @@
 ## ST06 앱 설정 · 비용·사용량
 *STEP 02 · 시안 design/screens/ST06.png*
 
-- **범위**: 월 사용액(추정)·앱 전체 한도·프로젝트별 사용·한도 도달 시 동작
+- **범위**: 월 사용액(추정)·앱 전체 한도·프로젝트별 사용·한도 도달 시 동작 · Vercel 모드: Hobby 사용량(Active CPU·Blob·DB, ST11과 같은 값)
 - **규칙·예외**: 한도 도달 시 부분 결과 저장 후 정지
 - **API**: GET /api/v1/usage · PATCH /api/v1/settings/budget
 - **데이터**: UsageRecord(provider, tokens_in/out, cost_est), Budget
@@ -496,7 +496,7 @@
 ## ST08 앱 설정 · 저장소·백업
 *STEP 12 · 시안 design/screens/ST08.png*
 
-- **범위**: 데이터 폴더, 용량 분해, 캐시 비우기, 자동 백업, 복원
+- **범위**: 데이터 폴더(Vercel: Blob), 용량 분해, 캐시 비우기, 자동 백업(Vercel: 하루 1회 크론 DB 덤프 → Blob), .rsproj 수동 백업, 복원
 - **규칙·예외**: 복원 전 현재 상태 자동 백업
 - **API**: POST /api/v1/backups · POST …/{b}:restore
 - **데이터**: Backup(path, created_at, projects[], size, sha256)
@@ -504,7 +504,7 @@
 ## ST09 앱 설정 · 보안·개인정보
 *STEP 02 · 시안 design/screens/ST09.png*
 
-- **범위**: 외부 전송 정책, 127.0.0.1 바인드, 로그 범위, 원격 URL 허용 목록, 사용 통계
+- **범위**: 외부 전송 정책, 127.0.0.1 바인드(로컬 모드), 로그 범위, 원격 URL 허용 목록, 사용 통계
 - **규칙·예외**: 비밀값은 어떤 설정에서도 로그 불가 · 사설 IP 차단
 - **API**: PATCH /api/v1/settings/security
 - **데이터**: AppSettings.security
@@ -517,10 +517,10 @@
 - **API**: GET /api/v1/system/info · POST /api/v1/system:diagnose
 - **데이터**: 읽기 전용
 
-## ST11 앱 설정 · 원격 접근
-*STEP 14 · 시안 design/screens/ST11.png*
+## ST11 앱 설정 · 배포·접근
+*STEP 14 · v3.1 개정 · 시안 design/screens/ST11.png (v3.0 ‘원격 접근’ 시안 — 구버전, 참고만)*
 
-- **범위**: 접속 방식(이 PC만·사설망·공개 HTTPS), 패스키·TOTP·복구 코드, 세션, 기기 목록, 접속 기록, 휴대폰 읽기 전용
-- **규칙·예외**: 공개 도메인 선택 시 2단계 인증 필수 · 로컬 모드에서는 비활성
-- **API**: GET/PATCH /api/v1/settings/remote · GET /api/v1/auth/sessions · DELETE …/{sid}
-- **데이터**: Owner, Session, AuthEvent, AppSettings.remote
+- **범위**: 현재 모드(로컬/Vercel), 배포 URL, Deployment Protection 점검(범위가 All Deployments인지 확인 체크리스트), 앱 세션·기기 목록·접속 기록, Hobby 사용량(Active CPU·Blob·DB)과 경고 임계, 일일 백업 상태, .rsproj 업로드 안내, 휴대폰 읽기 전용
+- **규칙·예외**: 로컬 모드에서는 ‘배포 안 함’과 Vercel 배포 가이드 링크만 표시 · Protection 상태나 사용량을 API로 확인하지 못하면 —(미측정)로 표시하고 수동 확인 체크리스트 제공
+- **API**: GET /api/v1/settings/deploy · GET /api/v1/usage/platform · GET /api/v1/auth/sessions · DELETE …/{sid}
+- **데이터**: Session, AuthEvent, AppSettings.deploy, PlatformUsage(metric, used, limit, measured_at, source)
