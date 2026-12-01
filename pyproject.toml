@@ -14,6 +14,10 @@ dependencies = [
     "pypdf>=5",
 ]
 
+[project.optional-dependencies]
+# 로컬 전용 OCR·레이아웃(약 1 GB, PyTorch 포함). Vercel 번들에 넣지 않는다(절대 규칙 9).
+ocr = ["docling>=2.50"]
+
 [project.scripts]
 rag-studio = "rag_studio.cli:main"
 

@@ -99,7 +99,7 @@ def reparse(s: Session, pid: str, doc_id: str, options: dict[str, Any]) -> str:
     rev = s.get(DocumentRevision, doc.current_revision_id or "")
     if rev is None:
         raise NotFoundError("리비전")
-    allowed = {"csv_header"}
+    allowed = {"csv_header", "ocr"}
     rev.parse_options = {**(rev.parse_options or {}), **{k: v for k, v in options.items() if k in allowed}}
     rev.parse_status = "pending"
     return jobs.submit(s, pid, "ingest", {"revision_ids": [rev.id]}).id
@@ -199,52 +199,67 @@ def ingest(ctx: jobs.JobContext) -> None:
     files = ctx.files
     if files is None:
         raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", stage="ingest")
+    from .snapshots import check_revision
+
     for rev_id in ctx.items(ctx.params.get("revision_ids", [])):
+        # 이벤트·실패 기록은 세션을 닫은 뒤에 쓴다(SQLite 쓰기 잠금 충돌 방지)
+        failed_code: str | None = None
         with ctx.db.session() as s:
             rev = s.get(DocumentRevision, rev_id)
             if rev is None or rev.project_id != ctx.project_id:
-                ctx.item_failed()
-                continue
-            data = files.get(ctx.project_id, rev.storage_key.split("/", 2)[2])
-            try:
-                res = parsers.parse(rev.kind, data, rev.parse_options)
-            except parsers.ParseError as e:
-                rev.parse_status, rev.parse_error = "error", {"code": e.code, "message": e.message}
-                ctx.event("log", f"{rev_id}: {e.code}")
-                ctx.item_failed()
-                continue
-            blocks = [
-                {
-                    "text": b.text,
-                    "kind": b.kind,
-                    "page": b.page,
-                    "meta": b.meta,
-                    "locator": {
-                        "document_id": rev.document_id,
-                        "revision_id": rev.id,
-                        "page": b.page,
-                        "char_start": b.char_start,
-                        "char_end": b.char_end,
-                    },
-                }
-                for b in res.blocks
-            ]
-            files.put(ctx.project_id, parsed_key(rev.id, "text.txt"), res.text.encode("utf-8"))
-            files.put(
-                ctx.project_id,
-                parsed_key(rev.id, "blocks.json"),
-                json.dumps(blocks, ensure_ascii=False).encode("utf-8"),
-            )
-            ocr_all = res.page_count is not None and len(res.needs_ocr_pages) == res.page_count
-            rev.parse_status = "needs_ocr" if ocr_all or (res.needs_ocr_pages and not res.blocks) else "parsed"
-            rev.parse_error = (
-                {
-                    "code": "OCR_NEEDED",
-                    "message": f"텍스트 층이 없는 쪽이 있어요: {res.needs_ocr_pages[:20]}",
-                    "pages": res.needs_ocr_pages,
-                }
-                if res.needs_ocr_pages
-                else None
-            )
-            rev.parser, rev.page_count = res.parser, res.page_count
-            rev.char_count, rev.block_count = len(res.text), len(res.blocks)
+                failed_code = "NOT_FOUND"
+            else:
+                failed_code = _ingest_one(s, files, ctx.project_id, rev, check_revision)
+        if failed_code:
+            ctx.event("log", f"{rev_id}: {failed_code}")
+            ctx.item_failed()
+
+
+def _ingest_one(s: Session, files: FileStore, pid: str, rev: DocumentRevision, check_revision: Any) -> str | None:
+    """리비전 하나를 파싱해 저장한다. 실패하면 오류 코드를 돌려준다."""
+    data = files.get(pid, rev.storage_key.split("/", 2)[2])
+    try:
+        res = parsers.parse(rev.kind, data, rev.parse_options)
+    except parsers.ParseError as e:
+        rev.parse_status, rev.parse_error = "error", {"code": e.code, "message": e.message}
+        s.flush()
+        check_revision(s, rev, "")
+        return e.code
+    blocks = [
+        {
+            "text": b.text,
+            "kind": b.kind,
+            "page": b.page,
+            "meta": b.meta,
+            "locator": {
+                "document_id": rev.document_id,
+                "revision_id": rev.id,
+                "page": b.page,
+                "char_start": b.char_start,
+                "char_end": b.char_end,
+            },
+        }
+        for b in res.blocks
+    ]
+    files.put(pid, parsed_key(rev.id, "text.txt"), res.text.encode("utf-8"))
+    files.put(
+        pid,
+        parsed_key(rev.id, "blocks.json"),
+        json.dumps(blocks, ensure_ascii=False).encode("utf-8"),
+    )
+    ocr_all = res.page_count is not None and len(res.needs_ocr_pages) == res.page_count
+    rev.parse_status = "needs_ocr" if ocr_all or (res.needs_ocr_pages and not res.blocks) else "parsed"
+    rev.parse_error = (
+        {
+            "code": "OCR_NEEDED",
+            "message": f"텍스트 층이 없는 쪽이 있어요: {res.needs_ocr_pages[:20]}",
+            "pages": res.needs_ocr_pages,
+        }
+        if res.needs_ocr_pages
+        else None
+    )
+    rev.parser, rev.page_count = res.parser, res.page_count
+    rev.char_count, rev.block_count = len(res.text), len(res.blocks)
+    s.flush()
+    check_revision(s, rev, res.text)
+    return None

@@ -44,6 +44,8 @@ class DocumentRevision(Base):
     char_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     block_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     parse_options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    text_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 0004: 정규화 텍스트 해시
+    minhash: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)  # 0004: 유사 문서 감지
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -88,4 +90,58 @@ class JobCheckpointRow(Base):
     cursor: Mapped[str | None] = mapped_column(String(200), nullable=True)
     done_keys: Mapped[list[str]] = mapped_column(JSON, default=list)
     partial_ref: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Chunk(Base):
+    """청크: (리비전, 청킹 설정 hash)별로 한 벌. 내용은 정규화 텍스트 범위 그대로."""
+
+    __tablename__ = "chunks"
+    __table_args__ = (UniqueConstraint("revision_id", "config_hash", "seq", name="uq_chunk_rev_cfg_seq"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    document_id: Mapped[str] = mapped_column(String(40), index=True)
+    revision_id: Mapped[str] = mapped_column(String(40), ForeignKey("document_revisions.id"), index=True)
+    config_hash: Mapped[str] = mapped_column(String(64), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_start: Mapped[int] = mapped_column(Integer)
+    char_end: Mapped[int] = mapped_column(Integer)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
+
+
+class QualityIssue(Base):
+    __tablename__ = "quality_issues"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    document_id: Mapped[str] = mapped_column(String(40), index=True)
+    revision_id: Mapped[str] = mapped_column(String(40), index=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    severity: Mapped[str] = mapped_column(String(8))  # warn | error
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    resolution: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Snapshot(Base):
+    """불변 스냅샷: 리비전 목록 + 청킹 설정. 수정 API 없음."""
+
+    __tablename__ = "snapshots"
+    __table_args__ = (UniqueConstraint("project_id", "seq", name="uq_snapshot_project_seq"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    revision_ids: Mapped[list[str]] = mapped_column(JSON)
+    chunk_config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    chunk_config_hash: Mapped[str] = mapped_column(String(64))
+    content_hash: Mapped[str] = mapped_column(String(64))
+    chunk_count: Mapped[int] = mapped_column(Integer)
+    excluded: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
