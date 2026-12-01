@@ -35,3 +35,4 @@
 | 5 | 빈 Windows PC에서 `scripts\setup.ps1` 1회 실행 확인 (이 PC는 도구가 이미 설치돼 있어 '빈 PC' 조건을 재현할 수 없음) | 다른 기기 실기 | 01, 16 |
 | 6 | ADR 0012: Tailwind 대신 토큰 CSS + Radix로 UI 구성(PLAN PART 10 변경) 승인 여부 | 기술 선택 변경 | 02 이후 |
 | 7 | 다크 모드 토큰 정의(design/tokens.css에 없음) | 디자인 결정 | 15 |
+| 8 | Docling 실제 OCR·2단 읽는 순서 품질(한국어 스캔 샘플) 측정 — `uv sync --extra ocr` 설치 후 확인 | 대용량 설치·품질 판단 | 03(OCR), 15 |

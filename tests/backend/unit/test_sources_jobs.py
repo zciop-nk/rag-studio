@@ -283,3 +283,13 @@ def test_archive_blocked_while_job_running(client: TestClient, app):
     submit(app, pid, n=1)
     r = client.post(f"/api/v1/projects/{pid}:archive")
     assert r.status_code == 423 and r.json()["error"]["code"] == "PROJECT_BUSY"
+
+
+def test_raw_file_download_and_isolation(client: TestClient, app):
+    a, b = project(client, "A"), project(client, "B")
+    pdf = fx.pdf_two_pages()
+    res = up(client, a, ("p.pdf", pdf))["results"][0]
+    url = f"/api/v1/projects/{a}/sources/{res['document_id']}/revisions/{res['revision_id']}/raw"
+    r = client.get(url)
+    assert r.status_code == 200 and r.content == pdf and r.headers["content-type"] == "application/pdf"
+    assert client.get(url.replace(a, b)).status_code == 404

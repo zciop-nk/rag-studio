@@ -196,6 +196,9 @@ def test_snapshot_reproducible_immutable_and_excluded(client: TestClient, app):
         ).json()["data"]["text"]
         assert t == c["text"]
     pdf_rev = next(c["revision_id"] for c in before["items"] if c["page"] == 2)
+    only = client.get(f"/api/v1/projects/{pid}/chunks", params={"snapshot_id": s1["id"], "revision_id": pdf_rev}).json()
+    assert only["data"]["total"] == len(only["data"]["items"]) >= 2  # 스냅샷 + 리비전 필터가 함께 적용된다
+    assert {c["revision_id"] for c in only["data"]["items"]} == {pdf_rev}
     page2 = client.get(f"/api/v1/projects/{pid}/chunks", params={"revision_id": pdf_rev, "page": 2}).json()["data"]
     assert page2["total"] >= 1 and all(c["page"] == 2 for c in page2["items"])
 

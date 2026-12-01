@@ -1,0 +1,219 @@
+// P03 문서 검수 · 원문 대조 Split View
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api, errorMessage, type Block, type ChunkItem, type Revision, type SnapshotInfo } from "../api/client";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, Spinner } from "../components/ui";
+
+// pdfjs는 원본 보기를 열 때만 불러온다(번들 분리)
+const PdfPage = lazy(() => import("../components/PdfPage").then((m) => ({ default: m.PdfPage })));
+
+interface DocDetail {
+  id: string;
+  name: string;
+  current_revision_id: string | null;
+  revisions: Revision[];
+}
+
+type View = "text" | "original";
+
+export function ReviewPage() {
+  const { pid = "", doc = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const [view, setView] = useState<View>("text");
+  const [selected, setSelected] = useState<string | null>(null);
+  const listRef = useRef<HTMLOListElement>(null);
+
+  const detail = useQuery({ queryKey: ["source", pid, doc], queryFn: () => api.get<DocDetail>(`/projects/${pid}/sources/${doc}`) });
+  const revId = params.get("rev") ?? detail.data?.current_revision_id ?? "";
+  const rev = detail.data?.revisions.find((r) => r.id === revId);
+  const pages = rev?.page_count ?? null;
+  const page = pages ? Math.min(Math.max(Number(params.get("page") ?? 1), 1), pages) : null;
+
+  const blocks = useQuery({
+    queryKey: ["blocks", pid, doc, revId, page],
+    enabled: !!revId,
+    queryFn: () => api.get<{ blocks: Block[] }>(`/projects/${pid}/sources/${doc}/revisions/${revId}/blocks${page ? `?page=${page}` : ""}`),
+  });
+  const snapshots = useQuery({ queryKey: ["snapshots", pid], queryFn: () => api.get<SnapshotInfo[]>(`/projects/${pid}/snapshots`) });
+  const snap = snapshots.data?.find((s) => s.revision_ids.includes(revId));
+  const chunks = useQuery({
+    queryKey: ["chunks", pid, snap?.id, revId, page],
+    enabled: !!snap && !!revId,
+    queryFn: () =>
+      api.get<{ total: number; items: ChunkItem[] }>(`/projects/${pid}/chunks?snapshot_id=${snap!.id}&revision_id=${revId}${page ? `&page=${page}` : ""}&limit=1000`),
+  });
+  const items = useMemo(() => (chunks.data?.items ?? []).filter((c) => c.revision_id === revId), [chunks.data, revId]);
+  const sel = items.find((c) => c.id === selected) ?? null;
+
+  // 키보드로 청크 이동(↑/↓)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!items.length || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
+      e.preventDefault();
+      const i = items.findIndex((c) => c.id === selected);
+      const next = e.key === "ArrowDown" ? Math.min(i + 1, items.length - 1) : Math.max(i - 1, 0);
+      setSelected(items[next].id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [items, selected]);
+
+  useEffect(() => {
+    if (selected) document.getElementById(`chunk-${selected}`)?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
+
+  if (detail.isLoading) return <Spinner />;
+  if (detail.isError) return <Notice tone="err">{errorMessage(detail.error)}</Notice>;
+  if (!rev) return <Notice tone="err">리비전을 찾을 수 없어요.</Notice>;
+
+  const goPage = (n: number) => {
+    const next = new URLSearchParams(params);
+    next.set("page", String(n));
+    setParams(next);
+    setSelected(null);
+  };
+
+  return (
+    <div className="page page--wide">
+      <header className="page__head">
+        <div>
+          <h1 className="page__title">{detail.data!.name}</h1>
+          <p className="page__sub">
+            v{rev.seq} · {rev.kind.toUpperCase()} · 블록 {rev.block_count ?? "—"}개 · {snap ? `스냅샷 ${snap.seq} 기준 청크 ${chunks.data?.total ?? "…"}개` : "스냅샷 없음"}
+          </p>
+        </div>
+        <Link to={`/projects/${pid}/sources`}>자료 목록으로</Link>
+      </header>
+
+      <div className="row wrap review-toolbar">
+        <Segmented<View>
+          label="보기"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: "text", label: "추출 텍스트" },
+            { value: "original", label: rev.kind === "pdf" ? "원본 PDF" : "원본 파일" },
+          ]}
+        />
+        {pages && (
+          <span className="row" aria-label="쪽 이동">
+            <Button size="sm" disabled={page === 1} onClick={() => goPage((page ?? 1) - 1)}>
+              이전 쪽
+            </Button>
+            <span>
+              PDF 쪽 {page} / {pages} <span className="muted">(인쇄 쪽 —)</span>
+            </span>
+            <Button size="sm" disabled={page === pages} onClick={() => goPage((page ?? 1) + 1)}>
+              다음 쪽
+            </Button>
+          </span>
+        )}
+      </div>
+
+      {rev.parse_status === "needs_ocr" && <Notice tone="warn">텍스트 층이 없는 쪽이 있어요 — 자료 화면에서 ‘OCR로 다시 읽기’를 실행하세요.</Notice>}
+
+      <div className="split">
+        <section className="split__source card" aria-label="원문">
+          {view === "original" ? (
+            rev.kind === "pdf" ? (
+              <Suspense fallback={<Spinner label="원본 뷰어를 여는 중" />}>
+                <PdfPage url={`/api/v1/projects/${pid}/sources/${doc}/revisions/${rev.id}/raw`} page={page ?? 1} />
+              </Suspense>
+            ) : (
+              <iframe className="raw-frame" title="원본 파일" src={`/api/v1/projects/${pid}/sources/${doc}/revisions/${rev.id}/raw`} sandbox="" />
+            )
+          ) : blocks.isLoading ? (
+            <Spinner />
+          ) : (blocks.data?.blocks.length ?? 0) === 0 ? (
+            <EmptyState title="이 쪽에서 추출된 텍스트가 없어요" body="스캔된 쪽이면 OCR이 필요해요." />
+          ) : (
+            <div className="source-text">
+              {blocks.data!.blocks.map((b) => (
+                <SourceBlock key={b.locator.char_start} block={b} hl={sel?.locator ?? null} onPick={(pos) => {
+                  const hit = items.find((c) => c.locator.char_start <= pos && pos < c.locator.char_end);
+                  if (hit) setSelected(hit.id);
+                }} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="split__chunks" aria-label="청크">
+          {!snap ? (
+            <Card>
+              <EmptyState title="아직 청크가 없어요" body="자료 화면에서 스냅샷을 만들면 청크 경계를 여기서 대조할 수 있어요." actions={<Link to={`/projects/${pid}/sources`}>스냅샷 만들러 가기</Link>} />
+            </Card>
+          ) : (
+            <>
+              <ol className="chunk-list" ref={listRef}>
+                {items.map((c) => (
+                  <li key={c.id} id={`chunk-${c.id}`}>
+                    <button type="button" className={`chunk ${c.id === selected ? "is-selected" : ""}`} aria-pressed={c.id === selected} onClick={() => setSelected(c.id)}>
+                      <span className="chunk__head">
+                        <Badge>#{c.seq + 1}</Badge>
+                        <span className="muted">
+                          {c.page ? `${c.page}쪽 · ` : ""}
+                          {c.locator.char_start}–{c.locator.char_end} · {c.text.length}자
+                        </span>
+                      </span>
+                      <span className="chunk__text">{c.text}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              {sel && (
+                <Card title={`청크 #${sel.seq + 1} 위치`}>
+                  <dl className="kv">
+                    <dt>문서·리비전</dt>
+                    <dd className="mono">
+                      {sel.locator.document_id} · {sel.locator.revision_id}
+                    </dd>
+                    <dt>쪽</dt>
+                    <dd>{sel.locator.page ?? "—"}</dd>
+                    <dt>글자 범위</dt>
+                    <dd>
+                      {sel.locator.char_start} – {sel.locator.char_end}
+                    </dd>
+                    <dt>내용 해시</dt>
+                    <dd className="mono">{sel.content_hash.slice(0, 16)}…</dd>
+                  </dl>
+                  <p className="muted">청크 경계 조정·메타데이터 편집은 평가 gold 매핑과 함께 STEP 06에서 열려요.</p>
+                </Card>
+              )}
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** 원문 블록. 선택 청크와 겹치는 부분을 근거 하이라이트로 표시하고, 클릭 위치의 청크를 고른다. */
+function SourceBlock({ block, hl, onPick }: { block: Block; hl: { char_start: number; char_end: number } | null; onPick: (pos: number) => void }) {
+  const s = block.locator.char_start;
+  const e = block.locator.char_end;
+  const a = hl ? Math.max(hl.char_start, s) : 0;
+  const b = hl ? Math.min(hl.char_end, e) : 0;
+  const overlap = hl !== null && a < b;
+  const cls = `source-block source-block--${block.kind}`;
+  const click = (ev: React.MouseEvent<HTMLParagraphElement>) => {
+    const sel = window.getSelection();
+    const offset = sel && sel.anchorNode && ev.currentTarget.contains(sel.anchorNode) ? sel.anchorOffset : 0;
+    onPick(s + offset);
+  };
+  return (
+    <p className={cls} onClick={click} data-start={s}>
+      {overlap ? (
+        <>
+          {block.text.slice(0, a - s)}
+          <mark className="evidence">{block.text.slice(a - s, b - s)}</mark>
+          {block.text.slice(b - s)}
+        </>
+      ) : (
+        block.text
+      )}
+    </p>
+  );
+}

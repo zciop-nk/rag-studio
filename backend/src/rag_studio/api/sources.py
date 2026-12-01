@@ -7,7 +7,7 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -189,3 +189,26 @@ async def events(job_id: str, request: Request, after: int = 0, stream: bool = F
                 batch = _events(s, job_id, last)
 
     return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+MEDIA = {
+    "pdf": "application/pdf",
+    "txt": "text/plain; charset=utf-8",
+    "md": "text/markdown; charset=utf-8",
+    "csv": "text/csv; charset=utf-8",
+    "json": "application/json",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+@router.get("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/raw")
+def get_raw(pid: str, doc_id: str, rev_id: str, s: DB, fs: FS) -> Response:
+    """원본 파일(P03 원문 보기용). 다른 프로젝트·없는 리비전은 404."""
+    get_project(s, pid)
+    rev = svc.get_revision(s, pid, doc_id, rev_id)
+    data = _need_files(fs).get(pid, rev.storage_key.split("/", 2)[2])
+    return Response(
+        data,
+        media_type=MEDIA.get(rev.kind, "application/octet-stream"),
+        headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+    )

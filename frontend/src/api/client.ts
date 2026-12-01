@@ -157,3 +157,136 @@ export interface Usage {
   warn_ratio: number;
   by_project: { project_id: string; name: string; calls: number; cost_est: number; unpriced_calls: number }[];
 }
+
+export async function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, { method: "POST", body: form, headers: { Accept: "application/json" } });
+  } catch {
+    throw new ApiError(0, { code: "NETWORK", message: NETWORK_MESSAGE, retryable: true, request_id: "-" });
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new ApiError(res.status, json?.error ?? { code: "HTTP_ERROR", message: `업로드 실패 (${res.status})`, retryable: true, request_id: "-" });
+  return json.data as T;
+}
+
+// ---------------------------------------------------------------- STEP 03 자료·Job
+
+export type ParseStatus = "pending" | "parsed" | "needs_ocr" | "error";
+
+export interface Revision {
+  id: string;
+  seq: number;
+  sha256: string;
+  size: number;
+  kind: "pdf" | "docx" | "txt" | "md" | "csv" | "json";
+  parse_status: ParseStatus;
+  parse_error: { code: string; message: string; pages?: number[] } | null;
+  parser: string | null;
+  page_count: number | null;
+  char_count: number | null;
+  block_count: number | null;
+  parse_options: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SourceDoc {
+  id: string;
+  name: string;
+  revision_count: number;
+  current_revision: Revision | null;
+  status: ParseStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UploadResult {
+  results: {
+    name: string;
+    status: "accepted" | "duplicate" | "rejected";
+    document_id?: string;
+    revision_id?: string;
+    message?: string;
+    error?: { code: string; message: string };
+  }[];
+  job_id: string | null;
+}
+
+export interface Locator {
+  document_id: string;
+  revision_id: string;
+  page: number | null;
+  char_start: number;
+  char_end: number;
+}
+
+export interface Block {
+  text: string;
+  kind: string;
+  page: number | null;
+  meta: Record<string, unknown>;
+  locator: Locator;
+}
+
+export interface ChunkItem {
+  id: string;
+  document_id: string;
+  revision_id: string;
+  seq: number;
+  page: number | null;
+  text: string;
+  content_hash: string;
+  locator: Locator;
+}
+
+export interface SnapshotInfo {
+  id: string;
+  seq: number;
+  revision_ids: string[];
+  chunk_config: { method: string; max_chars: number; overlap_chars: number; respect_pages: boolean };
+  chunk_config_hash: string;
+  content_hash: string;
+  chunk_count: number;
+  excluded: { revision_id: string; document_id?: string; reason: string }[];
+  created_at: string;
+}
+
+export interface QualityIssueItem {
+  id: string;
+  document_id: string;
+  document_name: string;
+  revision_id: string;
+  kind: string;
+  severity: "warn" | "error";
+  message: string;
+  data: Record<string, unknown> | null;
+  resolution: string | null;
+}
+
+export type JobStatus = "queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled" | "interrupted";
+
+export interface JobInfo {
+  id: string;
+  project_id: string;
+  kind: string;
+  status: JobStatus;
+  params: Record<string, unknown>;
+  progress_done: number;
+  progress_total: number;
+  failed_items: number;
+  cancel_requested: boolean;
+  error: { code: string; message: string; stage?: string; retryable?: boolean } | null;
+  retry_of: string | null;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  heartbeat_at: string | null;
+}
+
+export interface JobEventItem {
+  id: number;
+  type: "progress" | "log" | "status";
+  message: string;
+  data: Record<string, unknown> | null;
+  created_at: string;
+}
