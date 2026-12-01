@@ -1,32 +1,115 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { App } from "./App";
+import { routes } from "./App";
+import { ToastProvider } from "./components/Toast";
+
+type Handler = (url: string, init?: RequestInit) => { status?: number; data?: unknown; error?: unknown } | undefined;
+
+function stubApi(handler: Handler) {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      const r = handler(url, init) ?? { status: 404, error: { code: "NOT_FOUND", message: "없음", retryable: false, request_id: "r" } };
+      const body = r.error ? { error: r.error } : { data: r.data };
+      return new Response(JSON.stringify(body), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
+    }),
+  );
+  return calls;
+}
+
+function renderAt(path: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter(routes(), { initialEntries: [path] });
+  render(
+    <QueryClientProvider client={qc}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+const base: Handler = (url) => {
+  if (url.endsWith("/health")) return { data: { ok: true, mode: "local", db: "sqlite" } };
+  if (url.endsWith("/system/info")) return { data: { app_version: "0.0.1", schema_version: 1, mode: "local", python: "3.12", os: "Windows", db_dialect: "sqlite" } };
+  if (url.endsWith("/settings/budget")) return { data: { app_limit: 0, currency: "KRW", on_limit: "stop_save_partial", warn_ratio: 0.7 } };
+  return undefined;
+};
+
+const project = { id: "prj_a", name: "규정 RAG", modes: ["build"], language: "ko", budget_limit: 0, settings: {}, is_sample: false, status: "active", created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z", archived_at: null, deleted_at: null };
 
 afterEach(() => vi.unstubAllGlobals());
 
-function stubFetch(status: number, body: unknown) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })),
-  );
-}
-
-describe("App 셸", () => {
-  it("백엔드 연결 상태를 보여 준다", async () => {
-    stubFetch(200, { data: { ok: true, mode: "local", db: "sqlite" } });
-    render(<App />);
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("연결됨 · 로컬 모드 · DB sqlite"));
+describe("G01-E 첫 실행", () => {
+  it("프로젝트가 없으면 시작 방식 3가지와 환경 줄을 보여 준다", async () => {
+    stubApi((u) => (u.includes("/projects") ? { data: [] } : base(u)));
+    renderAt("/");
+    expect(await screen.findByText("무엇을 만들거나 점검할지부터 고르세요")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "자료로 시작하기" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "샘플 프로젝트 열기" })).toBeEnabled();
+    await waitFor(() => expect(screen.getByLabelText("이 PC 상태")).toHaveTextContent("로컬 모드 · DB sqlite"));
   });
 
-  it("오류 응답의 message를 그대로 보여 준다", async () => {
-    stubFetch(503, { error: { code: "DB_DOWN", message: "DB에 연결할 수 없어요", retryable: true, request_id: "r1" } });
-    render(<App />);
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("DB에 연결할 수 없어요"));
+  it("엔진에 연결하지 못하면 카드를 비활성화하고 이유를 알린다", async () => {
+    stubApi((u) => (u.includes("/projects") ? { data: [] } : u.endsWith("/health") ? { status: 503, error: { code: "DOWN", message: "x", retryable: true, request_id: "r" } } : base(u)));
+    renderAt("/");
+    expect(await screen.findByText(/엔진을 시작하지 못했어요/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "자료로 시작하기" })).toBeDisabled();
+  });
+});
+
+describe("G01 모든 프로젝트", () => {
+  it("다음 할 일 버튼이 해당 화면 주소로 간다", async () => {
+    stubApi((u) => {
+      if (u.endsWith("/overview")) return { data: { project, next_action: { kind: "add_sources", label: "자료 추가하기", reason: "아직 자료가 없어요", href: "/projects/prj_a/sources" }, change_summary: "", stages: [], source_count: 0 } };
+      if (u.includes("/projects")) return { data: [project] };
+      return base(u);
+    });
+    const router = renderAt("/");
+    await userEvent.click(await screen.findByRole("button", { name: "자료 추가하기" }));
+    expect(router.state.location.pathname).toBe("/projects/prj_a/sources");
+  });
+});
+
+describe("G02 새 프로젝트", () => {
+  it("이름 검증 오류를 보여 주고 다음 버튼을 막는다", async () => {
+    stubApi((u) => {
+      if (u.includes("check-name")) return { data: { valid: false, duplicate: false, message: "이름에 쓸 수 없는 문자가 있어요: /" } };
+      if (u.includes("/projects")) return { data: [] };
+      return base(u);
+    });
+    renderAt("/");
+    await userEvent.click(await screen.findByRole("button", { name: "자료로 시작하기" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("이름"), "a/b");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("쓸 수 없는 문자");
+    expect(within(dialog).getByRole("button", { name: "다음: 자료 추가" })).toBeDisabled();
   });
 
-  it("연결 실패 시 다음 행동을 안내한다", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))));
-    render(<App />);
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("rag-studio가 실행 중인지"));
+  it("두 번 눌러도 같은 Idempotency-Key로 한 번만 만든다", async () => {
+    const calls = stubApi((u, init) => {
+      if (u.includes("check-name")) return { data: { valid: true, duplicate: false, message: null } };
+      if (u.endsWith("/projects") && init?.method === "POST") return { status: 201, data: project };
+      if (u.includes("/projects")) return { data: [] };
+      return base(u);
+    });
+    renderAt("/");
+    await userEvent.click(await screen.findByRole("button", { name: "자료로 시작하기" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("이름"), "규정 RAG");
+    const next = within(dialog).getByRole("button", { name: "다음: 자료 추가" });
+    await waitFor(() => expect(next).toBeEnabled());
+    await userEvent.dblClick(next);
+    await screen.findByText(/STEP 03/);
+    const posts = calls.filter((c) => c.url.endsWith("/projects") && c.init?.method === "POST");
+    expect(posts.length).toBeGreaterThanOrEqual(1);
+    const keys = new Set(posts.map((c) => (c.init?.headers as Record<string, string>)["Idempotency-Key"]));
+    expect(keys.size).toBe(1);
   });
 });

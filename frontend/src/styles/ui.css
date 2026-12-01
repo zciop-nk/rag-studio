@@ -1,0 +1,360 @@
+/* 기본 컴포넌트 스타일. 색·글자 크기·간격·모서리는 design/tokens.css 변수만 쓴다(scripts/lint_tokens.py). */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring), 0 0 0 1px var(--color-accent);
+}
+
+/* ---------------------------------------------------------------- 버튼 */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--control);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  cursor: pointer;
+}
+.btn--sm {
+  height: var(--control-sm);
+  padding: 0 var(--space-3);
+  font-size: var(--fs-small);
+}
+.btn--primary {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-ink);
+}
+.btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-ink-2);
+}
+.btn--danger {
+  border-color: var(--color-err);
+  color: var(--color-err);
+}
+.btn:hover:not(:disabled) {
+  background: var(--color-surface-2);
+}
+.btn--primary:hover:not(:disabled) {
+  background: var(--color-ink-2);
+}
+.btn:disabled {
+  cursor: not-allowed;
+  color: var(--color-ink-3);
+  border-color: var(--color-line);
+  background: var(--color-surface-2);
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-sm);
+  height: var(--control-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-2);
+  font-size: var(--fs-section);
+  cursor: pointer;
+}
+.icon-btn:hover {
+  background: var(--color-surface-2);
+}
+
+/* ---------------------------------------------------------------- 입력 */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+}
+.field__label {
+  font-size: var(--fs-small);
+  color: var(--color-ink-2);
+}
+.field__hint {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--color-ink-3);
+}
+.field__error {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--color-err);
+}
+.field__warning {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--color-warn);
+}
+.input {
+  height: var(--control);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  font-size: var(--fs-body);
+}
+.input--error {
+  border-color: var(--color-err);
+}
+.checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+/* ---------------------------------------------------------------- 배지·알림 */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+  background: var(--color-surface-2);
+  color: var(--color-ink-2);
+}
+.badge--progress {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.badge--ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+.badge--warn {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+.badge--err {
+  background: var(--color-err-soft);
+  color: var(--color-err);
+}
+
+.notice {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--color-surface-2);
+  color: var(--color-ink-2);
+  margin-bottom: var(--space-4);
+}
+.notice--warn {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+.notice--err {
+  background: var(--color-err-soft);
+  color: var(--color-err);
+}
+.notice--ok {
+  background: var(--color-ok-soft);
+  color: var(--color-ok);
+}
+
+/* ---------------------------------------------------------------- 카드·빈 상태 */
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  margin-bottom: var(--space-5);
+}
+.card--emphasis {
+  border-color: var(--color-accent);
+}
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+.card__title {
+  margin: 0;
+  font-size: var(--fs-section);
+  line-height: var(--lh-section);
+}
+.card__actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.empty {
+  padding: var(--space-8) var(--space-6);
+  text-align: center;
+  color: var(--color-ink-2);
+}
+.empty__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-section);
+  color: var(--color-ink);
+}
+.empty__body {
+  margin: 0 0 var(--space-4);
+}
+.empty__actions {
+  display: flex;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* ---------------------------------------------------------------- 세그먼트 */
+.segmented {
+  display: inline-flex;
+  padding: var(--space-1);
+  gap: var(--space-1);
+  border-radius: var(--radius);
+  background: var(--color-surface-2);
+}
+.segmented__item {
+  height: var(--control-sm);
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-ink-2);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.segmented__item.is-active {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+/* ---------------------------------------------------------------- 표 */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.table th {
+  text-align: left;
+  font-weight: normal;
+  font-size: var(--fs-small);
+  color: var(--color-ink-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-line);
+}
+.table td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: middle;
+}
+.table tr:hover td {
+  background: var(--color-surface-2);
+}
+.table__actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- 모달·메뉴·토스트 */
+.modal__overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--color-ink);
+  opacity: 0.4;
+}
+.modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 560px;
+  max-width: calc(100vw - var(--space-8));
+  max-height: calc(100vh - var(--space-8));
+  overflow: auto;
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  padding: var(--space-6);
+}
+.modal__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-lead);
+  line-height: var(--lh-lead);
+}
+.modal__desc {
+  margin: 0 0 var(--space-4);
+  color: var(--color-ink-2);
+}
+.modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+
+.menu {
+  min-width: 160px;
+  padding: var(--space-1);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius);
+}
+.menu__item {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  outline: none;
+}
+.menu__item[data-highlighted] {
+  background: var(--color-surface-2);
+}
+.menu__item[data-disabled] {
+  color: var(--color-ink-3);
+  cursor: not-allowed;
+}
+.menu__item--danger {
+  color: var(--color-err);
+}
+
+.toasts {
+  position: fixed;
+  right: var(--space-6);
+  bottom: var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--color-primary);
+  color: var(--color-primary-ink);
+}
+.toast .btn--ghost {
+  color: var(--color-primary-ink);
+}
+.toast--err {
+  background: var(--color-err);
+}
+
+.spinner {
+  color: var(--color-ink-3);
+}
