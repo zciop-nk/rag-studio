@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Background, Controls, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { api, ApiError, errorMessage, type JobInfo } from "../api/client";
-import { Badge, Button, Card, EmptyState, Notice, Spinner } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Notice, SelectField, Spinner } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { Inspector } from "../features/builder/Inspector";
 import { layout, type Draft, type DryRun, type NodeTypeInfo, type Spec, type VersionInfo } from "../features/builder/types";
@@ -149,6 +149,14 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           </ReactFlow>
         </section>
         <aside className="builder__inspector" aria-label="노드 인스펙터">
+          <SelectField
+            id="node-pick"
+            label="노드 선택"
+            value={selected ?? ""}
+            onChange={(e) => setSelected(e.target.value)}
+            options={spec.nodes.map((n) => ({ value: n.id, label: `${types.find((t) => t.type === n.type)?.label ?? n.type} (${n.id})` }))}
+            hint="캔버스에서 눌러도 되고, 키보드로는 여기서 고르세요."
+          />
           {sel ? (
             <Inspector key={sel.id + sel.type} node={sel} types={types} issues={issues} onChange={(params) => updateNode(sel.id, { params })} onSwap={(t) => swap(sel.id, t)} />
           ) : (

@@ -5,10 +5,11 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@
 import { api, errorMessage, type BudgetSettings, type GeneralSettings, type SecuritySettings, type Usage } from "../api/client";
 import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { useToast } from "../components/Toast";
+import { ModelsSettings } from "./ModelsSettings";
 
 const SECTIONS: { key: string; label: string; step?: string }[] = [
   { key: "general", label: "일반" },
-  { key: "models", label: "AI 모델·API", step: "STEP 05" },
+  { key: "models", label: "AI 모델·API" },
   { key: "library", label: "모델 라이브러리", step: "STEP 12" },
   { key: "database", label: "데이터베이스", step: "STEP 12" },
   { key: "compute", label: "컴퓨팅 자원", step: "STEP 12" },
@@ -50,7 +51,8 @@ export function AppSettings() {
           {section === "general" && <General />}
           {section === "budget" && <Budget />}
           {section === "security" && <Security />}
-          {!["general", "budget", "security"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
+          {section === "models" && <ModelsSettings />}
+          {!["general", "budget", "security", "models"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
         </div>
       </div>
     </div>
