@@ -1,0 +1,152 @@
+"""Dense 검색(rag_runtime): 임베더와 정확 코사인 검색. 색인에는 모델 ID·revision·차원을 기록하고
+질의 시 불일치하면 실행을 막는다(PLAN PART 12 '모델 변경 후 색인 불일치').
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+
+from .tokenize import BigramTokenizer
+
+
+class IndexMismatchError(Exception):
+    code = "INDEX_MODEL_MISMATCH"
+
+
+class Embedder(Protocol):
+    model_id: str
+    revision: str
+    dim: int
+
+    def embed(self, texts: Sequence[str], kind: str = "passage") -> np.ndarray: ...
+
+
+def _l2(m: np.ndarray) -> np.ndarray:
+    n = np.linalg.norm(m, axis=1, keepdims=True)
+    n[n == 0] = 1.0
+    return (m / n).astype(np.float32)
+
+
+class HashEmbedder:
+    """해시 임베더: 문자 bigram을 해시 버킷에 더한 벡터. **의미를 이해하지 않는다.**
+    모델 다운로드 없이 결정적이라 테스트·CI·연결 확인용으로만 쓴다(화면에 '테스트용'으로 표시)."""
+
+    def __init__(self, dim: int = 256) -> None:
+        self.model_id, self.revision, self.dim = "hash-bigram", f"v1-{dim}", dim
+        self._tok = BigramTokenizer()
+
+    def embed(self, texts: Sequence[str], kind: str = "passage") -> np.ndarray:
+        m = np.zeros((len(texts), self.dim), dtype=np.float32)
+        for i, t in enumerate(texts):
+            for tok in self._tok(t):
+                h = int.from_bytes(hashlib.blake2b(tok.encode(), digest_size=8).digest(), "big")
+                m[i, h % self.dim] += 1.0 if (h >> 63) == 0 else -1.0
+        return _l2(m)
+
+
+class OnnxE5Embedder:
+    """multilingual-e5-small 양자화 ONNX(ADR 0009). PyTorch 없이 Vercel·로컬 공통."""
+
+    REPO = "Xenova/multilingual-e5-small"
+    FILE = "onnx/model_quantized.onnx"
+
+    def __init__(self, revision: str | None = None, cache_dir: str | None = None) -> None:
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+
+        model = hf_hub_download(self.REPO, self.FILE, revision=revision, cache_dir=cache_dir)
+        tok = hf_hub_download(self.REPO, "tokenizer.json", revision=revision, cache_dir=cache_dir)
+        self.model_id, self.dim = "intfloat/multilingual-e5-small@onnx-q8", 384
+        self.revision = revision or Path(model).parent.parent.name  # snapshot 해시
+        self._tok = Tokenizer.from_file(tok)
+        self._tok.enable_truncation(512)
+        self._tok.enable_padding()
+        self._sess = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
+        self._inputs = {i.name for i in self._sess.get_inputs()}
+
+    def embed(self, texts: Sequence[str], kind: str = "passage") -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), dtype=np.float32)
+        prefix = "query: " if kind == "query" else "passage: "
+        out = []
+        for start in range(0, len(texts), 32):
+            enc = self._tok.encode_batch([prefix + t for t in texts[start : start + 32]])
+            ids = np.array([e.ids for e in enc], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
+            feeds: dict[str, Any] = {"input_ids": ids, "attention_mask": mask}
+            if "token_type_ids" in self._inputs:
+                feeds["token_type_ids"] = np.zeros_like(ids)
+            hidden = np.asarray(self._sess.run(None, feeds)[0])
+            mk = mask[..., None].astype(np.float32)
+            out.append((hidden * mk).sum(1) / mk.sum(1))
+        return _l2(np.vstack(out))
+
+
+def get_embedder(name: str, **kw: Any) -> Embedder:
+    match name:
+        case "hash":
+            return HashEmbedder(**kw)
+        case "onnx.e5_small_q8":
+            return OnnxE5Embedder(**kw)
+    raise ValueError(f"알 수 없는 임베더: {name}")
+
+
+@dataclass
+class VectorIndex:
+    model_id: str
+    revision: str
+    dim: int
+    ids: list[str]
+    matrix: np.ndarray  # (n, dim) L2 정규화
+
+    @classmethod
+    def build(cls, ids: Sequence[str], texts: Sequence[str], embedder: Embedder) -> VectorIndex:
+        m = embedder.embed(list(texts), kind="passage") if texts else np.zeros((0, embedder.dim), np.float32)
+        if m.shape[1] != embedder.dim:
+            raise IndexMismatchError(f"임베더 차원({m.shape[1]})이 선언({embedder.dim})과 달라요")
+        return cls(embedder.model_id, embedder.revision, embedder.dim, list(ids), _l2(m))
+
+    def check(self, embedder: Embedder) -> None:
+        if (embedder.model_id, embedder.revision, embedder.dim) != (self.model_id, self.revision, self.dim):
+            raise IndexMismatchError(
+                f"색인을 만든 임베딩 모델({self.model_id}@{self.revision}, {self.dim}차원)과 지금 모델"
+                f"({embedder.model_id}@{embedder.revision}, {embedder.dim}차원)이 달라 실행할 수 없어요"
+                " — 재색인하거나 BM25만 쓰세요"
+            )
+
+    def search(
+        self, query: str, embedder: Embedder, k: int = 10, allowed: set[str] | None = None
+    ) -> list[tuple[str, float]]:
+        self.check(embedder)
+        if not self.ids:
+            return []
+        q = embedder.embed([query], kind="query")[0]
+        sims = self.matrix @ q
+        order = sorted(range(len(self.ids)), key=lambda i: (-float(sims[i]), i))
+        out = [(self.ids[i], float(sims[i])) for i in order if allowed is None or self.ids[i] in allowed]
+        return out[:k]
+
+    def save(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        np.save(directory / "vectors.npy", self.matrix)
+        (directory / "vectors.json").write_text(
+            json.dumps(
+                {"v": 1, "model_id": self.model_id, "revision": self.revision, "dim": self.dim, "ids": self.ids},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    @classmethod
+    def load(cls, directory: Path) -> VectorIndex:
+        meta = json.loads((directory / "vectors.json").read_text(encoding="utf-8"))
+        m = np.load(directory / "vectors.npy")
+        return cls(meta["model_id"], meta["revision"], meta["dim"], meta["ids"], m)
