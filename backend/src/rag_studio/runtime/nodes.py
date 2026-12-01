@@ -1,0 +1,207 @@
+"""노드 레지스트리(rag_runtime, PLAN PART 11 '규칙').
+
+node type → (레인, 파라미터 모델(JSON Schema 원천), 입력 포트, 출력 포트, 설명).
+UI 노드 라이브러리·인스펙터 폼·검증·실행이 모두 이 표에서 나온다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from ..domain.schemas import PipelineSpec
+
+Lane = Literal["offline", "online"]
+
+
+class _P(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SourceSnapshotP(_P):
+    snapshot_id: str = Field("", title="스냅샷", description="비우면 가장 최근 스냅샷")
+
+
+class IndexBM25P(_P):
+    tokenizer: Literal["kiwi", "char_bigram"] = Field(
+        "kiwi", title="토크나이저", description="한국어는 Kiwi, 설치가 어려우면 문자 bigram"
+    )
+    k1: float = Field(1.2, ge=0.1, le=3.0, title="k1", description="단어 반복의 효과 상한")
+    b: float = Field(0.75, ge=0.0, le=1.0, title="b", description="문서 길이 보정 정도")
+
+
+class IndexDenseP(_P):
+    embedder: Literal["onnx.e5_small_q8", "hash"] = Field(
+        "onnx.e5_small_q8", title="임베딩 모델", description="hash는 테스트용(의미 이해 없음)"
+    )
+
+
+class QueryInputP(_P):
+    pass
+
+
+class RetrieveP(_P):
+    k: int = Field(20, ge=1, le=200, title="후보 수 (Top-K)", description="다음 단계로 넘길 후보 수")
+
+
+class FuseRRFP(_P):
+    k: int = Field(60, ge=1, le=1000, title="RRF k", description="순위 결합 상수. 보통 60")
+    top: int = Field(10, ge=1, le=200, title="결합 후 남길 수")
+
+
+class FilterMetaP(_P):
+    expr: dict[str, Any] = Field(default_factory=dict, title="조건", description='예: {"year": {"gte": 2025}}')
+
+
+@dataclass(frozen=True)
+class NodeType:
+    type: str
+    lane: Lane
+    label: str
+    description: str
+    params: type[_P]
+    inputs: tuple[str, ...]  # 포트 타입(같은 타입 여러 개 허용 시 '*' 접미)
+    output: str
+    glossary: str | None = None
+
+    def schema(self) -> dict[str, Any]:
+        return self.params.model_json_schema()
+
+
+REGISTRY: dict[str, NodeType] = {
+    n.type: n
+    for n in [
+        NodeType(
+            "source.snapshot",
+            "offline",
+            "스냅샷",
+            "청크가 확정된 불변 스냅샷을 색인 입력으로",
+            SourceSnapshotP,
+            (),
+            "corpus",
+            "chunk",
+        ),
+        NodeType(
+            "index.bm25", "offline", "BM25 색인", "키워드 검색 색인", IndexBM25P, ("corpus",), "bm25_index", "bm25"
+        ),
+        NodeType(
+            "index.dense",
+            "offline",
+            "Dense 색인",
+            "문장 벡터 색인(임베딩)",
+            IndexDenseP,
+            ("corpus",),
+            "dense_index",
+            "embedding",
+        ),
+        NodeType("query.input", "online", "질문", "사용자 질문", QueryInputP, (), "query"),
+        NodeType(
+            "retrieve.bm25",
+            "online",
+            "BM25 검색",
+            "키워드로 후보 찾기",
+            RetrieveP,
+            ("query", "bm25_index"),
+            "candidates",
+            "bm25",
+        ),
+        NodeType(
+            "retrieve.dense",
+            "online",
+            "Dense 검색",
+            "의미로 후보 찾기",
+            RetrieveP,
+            ("query", "dense_index"),
+            "candidates",
+            "dense",
+        ),
+        NodeType(
+            "fuse.rrf",
+            "online",
+            "RRF 결합",
+            "여러 검색 결과를 순위로 합치기",
+            FuseRRFP,
+            ("candidates*",),
+            "candidates",
+            "rrf",
+        ),
+        NodeType(
+            "filter.meta",
+            "online",
+            "메타데이터 필터",
+            "조건에 맞지 않는 후보 제외(탈락 기록)",
+            FilterMetaP,
+            ("candidates",),
+            "candidates",
+        ),
+    ]
+}
+
+
+class SpecError(Exception):
+    def __init__(self, issues: list[dict[str, Any]]) -> None:
+        super().__init__("; ".join(i["message"] for i in issues))
+        self.issues = issues
+
+
+def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
+    """레지스트리 기준 검증: 노드 타입·레인·파라미터·포트 타입·필수 입력·출력. 문제 목록(비면 통과)."""
+    issues: list[dict[str, Any]] = []
+    nodes = {n.id: n for n in spec.nodes}
+    lane_of = {i: "offline" for i in spec.lanes.offline} | {i: "online" for i in spec.lanes.online}
+    for n in spec.nodes:
+        nt = REGISTRY.get(n.type)
+        if nt is None:
+            issues.append(
+                {"node": n.id, "code": "NODE_TYPE_UNKNOWN", "message": f"{n.id}: 알 수 없는 노드 타입 {n.type}"}
+            )
+            continue
+        if lane_of.get(n.id) != nt.lane:
+            issues.append(
+                {"node": n.id, "code": "NODE_LANE", "message": f"{n.id}: {nt.label}은 {nt.lane} 레인 노드예요"}
+            )
+        try:
+            nt.params.model_validate(n.params)
+        except ValidationError as e:
+            for err in e.errors():
+                loc = ".".join(str(x) for x in err["loc"])
+                issues.append(
+                    {"node": n.id, "code": "PARAM_INVALID", "param": loc, "message": f"{n.id}.{loc}: {err['msg']}"}
+                )
+    incoming: dict[str, list[str]] = {n.id: [] for n in spec.nodes}
+    for a, b in spec.edges:
+        incoming[b].append(a)
+        ta, tb = REGISTRY.get(nodes[a].type), REGISTRY.get(nodes[b].type)
+        if ta and tb and not any(p.rstrip("*") == ta.output for p in tb.inputs):
+            issues.append(
+                {
+                    "node": b,
+                    "code": "PORT_MISMATCH",
+                    "message": f"{a}({ta.output}) → {b}: {tb.label}은 {', '.join(tb.inputs) or '입력 없음'}을 받아요",
+                }
+            )
+    for n in spec.nodes:
+        nt = REGISTRY.get(n.type)
+        if not nt:
+            continue
+        got = [REGISTRY[nodes[s].type].output for s in incoming[n.id] if nodes[s].type in REGISTRY]
+        for p in nt.inputs:
+            if p.rstrip("*") not in got:
+                issues.append(
+                    {
+                        "node": n.id,
+                        "code": "INPUT_MISSING",
+                        "message": f"{n.id}: {p.rstrip('*')} 입력이 연결되지 않았어요",
+                    }
+                )
+    outs = [n for n in spec.nodes if n.id in spec.lanes.online and not any(a == n.id for a, _ in spec.edges)]
+    if spec.lanes.online and not any(REGISTRY.get(n.type) and REGISTRY[n.type].output == "candidates" for n in outs):
+        issues.append({"node": None, "code": "NO_OUTPUT", "message": "질문 레인의 마지막 노드가 후보를 내야 해요"})
+    return issues
+
+
+def params_of(spec: PipelineSpec, node_id: str) -> BaseModel:
+    n = next(x for x in spec.nodes if x.id == node_id)
+    return REGISTRY[n.type].params.model_validate(n.params)

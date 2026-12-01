@@ -33,6 +33,7 @@ dev = [
     "pyright>=1.1.390",
     "httpx>=0.27",
     "fpdf2>=2.9.0",
+    "pyyaml>=6.0.4",
 ]
 
 [build-system]
@@ -53,6 +54,9 @@ extend-exclude = ["scripts/spikes", ".spike-envs", ".spike-work"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501"]  # 테스트 fixture 문장은 길어도 그대로 둔다
 
 [tool.ruff.lint.isort]
 known-first-party = ["rag_studio"]

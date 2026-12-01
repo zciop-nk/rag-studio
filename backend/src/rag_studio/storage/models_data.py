@@ -145,3 +145,49 @@ class Snapshot(Base):
     excluded: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Pipeline(Base):
+    """프로젝트의 파이프라인. 초안만 수정 가능하고(etag로 동시 수정 방지), 버전은 불변."""
+
+    __tablename__ = "pipelines"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    draft_spec: Mapped[dict[str, Any]] = mapped_column(JSON)
+    draft_etag: Mapped[int] = mapped_column(Integer, default=1)
+    active_version_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class PipelineVersion(Base):
+    __tablename__ = "pipeline_versions"
+    __table_args__ = (UniqueConstraint("pipeline_id", "seq", name="uq_pipeline_version_seq"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    pipeline_id: Mapped[str] = mapped_column(String(40), ForeignKey("pipelines.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON)
+    config_hash: Mapped[str] = mapped_column(String(64))
+    offline_hash: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IndexRow(Base):
+    """색인: (스냅샷, 구축 레인 hash)별 산출물. 모델 ID·revision·차원을 기록해 불일치를 막는다."""
+
+    __tablename__ = "indexes"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    snapshot_id: Mapped[str] = mapped_column(String(40), index=True)
+    offline_hash: Mapped[str] = mapped_column(String(64), index=True)
+    offline_spec: Mapped[dict[str, Any]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16), default="building")  # building | ready | failed | model_missing
+    models: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
