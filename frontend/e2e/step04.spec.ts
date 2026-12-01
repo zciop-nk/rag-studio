@@ -58,7 +58,7 @@ test("P04·P05: 색인 → 시험 실행 → 인스펙터 변경이 결과에 �
   await shots(page, "P04");
 
   // 인스펙터: RRF 결합 노드를 골라 '결합 후 남길 수'를 1로 → 저장하지 않아도 시험 실행에 반영
-  await page.locator(".react-flow__node", { hasText: "RRF 결합" }).click();
+  await page.getByLabel("노드 선택").selectOption("fuse");
   await expect(page.getByRole("heading", { name: "RRF 결합" })).toBeVisible();
   await page.getByLabel("결합 후 남길 수").fill("1");
   await expect(page.getByText("저장하지 않은 변경 있음")).toBeVisible();
