@@ -256,6 +256,10 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
     options = options or {}
     match kind:
         case "pdf":
+            if options.get("ocr"):
+                from .docling_parser import parse_pdf_docling
+
+                return parse_pdf_docling(data)
             return parse_pdf(data)
         case "docx":
             return parse_docx(data)
