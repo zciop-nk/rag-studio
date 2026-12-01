@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "note": "샘플 평가 질문. gold_quotes는 원문에서 그대로 찾을 수 있는 문장이며, STEP 03 수집 시 원문 locator로 변환한다.",
+  "questions": [
+    {"id": "q01", "question": "2025년 기준 연차 유급휴가는 1년에 며칠인가요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "02_휴가_규정_2025_개정.md", "quote": "직원은 매년 15일의 연차 유급휴가를 받는다."}]},
+    {"id": "q02", "question": "근속 연수에 따라 연차는 최대 며칠까지 늘어나나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "02_휴가_규정_2025_개정.md", "quote": "최대 25일까지 받는다"}]},
+    {"id": "q03", "question": "작년(2024년) 규정에서는 연차를 며칠 전까지 신청해야 했나요?", "answerable": true, "type": "temporal", "gold_quotes": [{"doc": "01_휴가_규정_2024.md", "quote": "연차는 사용 3일 전까지 전자결재로 신청한다."}]},
+    {"id": "q04", "question": "연차 신청 기한이 2024년과 2025년 사이에 어떻게 바뀌었나요?", "answerable": true, "type": "comparison", "gold_quotes": [{"doc": "01_휴가_규정_2024.md", "quote": "연차는 사용 3일 전까지 전자결재로 신청한다."}, {"doc": "02_휴가_규정_2025_개정.md", "quote": "연차는 사용 1일 전까지 전자결재로 신청한다."}]},
+    {"id": "q05", "question": "남은 연차를 다음 해로 이월할 수 있나요?", "answerable": true, "type": "conflict", "gold_quotes": [{"doc": "02_휴가_규정_2025_개정.md", "quote": "사용하지 못한 연차는 이월하지 않고"}]},
+    {"id": "q06", "question": "반차는 언제까지 신청해야 하나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "02_휴가_규정_2025_개정.md", "quote": "반차(4시간)는 당일 오전 10시까지 신청할 수 있다."}]},
+    {"id": "q07", "question": "안식 휴가는 몇 년 근속하면 받나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "02_휴가_규정_2025_개정.md", "quote": "10년 근속 시 1회 10일의 안식 휴가를 받는다."}]},
+    {"id": "q08", "question": "국내 출장 숙박비 한도는 얼마인가요?", "answerable": true, "type": "table", "gold_quotes": [{"doc": "03_출장비_정산.md", "quote": "국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다."}]},
+    {"id": "q09", "question": "자가용으로 출장 가면 교통비를 어떻게 받나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "03_출장비_정산.md", "quote": "자가용은 km당 250원을 지급한다."}]},
+    {"id": "q10", "question": "일비에 영수증이 필요한가요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "03_출장비_정산.md", "quote": "일비는 하루 2만 원이며 영수증이 필요 없다."}]},
+    {"id": "q11", "question": "출장비 정산을 8일째에 내면 어떻게 되나요?", "answerable": true, "type": "reasoning", "gold_quotes": [{"doc": "03_출장비_정산.md", "quote": "7일이 지나면 팀장 승인이 추가로 필요하다."}]},
+    {"id": "q12", "question": "USB 메모리를 업무에 써도 되나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "04_정보보안_규정.md", "quote": "외부 저장 장치(USB 메모리, 외장 디스크)는 보안팀 사전 승인 없이 사용할 수 없다."}]},
+    {"id": "q13", "question": "비밀번호는 몇 자 이상이어야 하나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "04_정보보안_규정.md", "quote": "비밀번호는 12자 이상으로 하며 90일마다 바꾼다."}]},
+    {"id": "q14", "question": "보안 사고는 언제까지 신고해야 하나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "04_정보보안_규정.md", "quote": "1시간 안에 보안팀(내선 0000)에 신고한다."}]},
+    {"id": "q15", "question": "재택근무는 일주일에 몇 번 할 수 있나요?", "answerable": true, "type": "fact", "gold_quotes": [{"doc": "05_재택근무_지침.md", "quote": "재택근무는 주 2회까지 신청할 수 있다."}]},
+    {"id": "q16", "question": "재택근무 때 개인 PC로 업무 시스템에 접속해도 되나요?", "answerable": true, "type": "multi_hop", "gold_quotes": [{"doc": "05_재택근무_지침.md", "quote": "개인 PC 접속은 정보보안 규정 제2조에 따라 금지한다."}, {"doc": "04_정보보안_규정.md", "quote": "업무 문서는 회사가 승인한 클라우드 저장소에만 보관한다."}]},
+    {"id": "q17", "question": "What time does the cafeteria close on weekdays?", "answerable": true, "type": "fact_en", "gold_quotes": [{"doc": "06_Cafeteria_Guide_EN.md", "quote": "closes at 7 p.m. on weekdays"}]},
+    {"id": "q18", "question": "구내식당 점심 한 끼는 직원이 얼마를 내나요?", "answerable": true, "type": "cross_lingual", "gold_quotes": [{"doc": "06_Cafeteria_Guide_EN.md", "quote": "Employees pay 3,000 won per meal with their ID card"}]},
+    {"id": "q19", "question": "회사 주차장 이용 요금은 얼마인가요?", "answerable": false, "type": "unanswerable", "gold_quotes": []},
+    {"id": "q20", "question": "육아휴직은 최대 몇 개월인가요?", "answerable": false, "type": "unanswerable", "gold_quotes": []}
+  ]
+}
