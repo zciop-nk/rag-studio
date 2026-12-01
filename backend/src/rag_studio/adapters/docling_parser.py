@@ -17,7 +17,7 @@ META = AdapterMeta(name="pdf.docling", license="MIT", requires_models=("ds4sd/do
 
 def available() -> bool:
     try:
-        import docling  # noqa: F401
+        import docling  # type: ignore[import-not-found]  # noqa: F401
     except ImportError:
         return False
     return True
@@ -30,7 +30,7 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
             "OCR 엔진(Docling)이 설치되지 않았어요 — 터미널에서 `uv sync --extra ocr`를 실행한 뒤 다시 읽기를 누르세요",
             retryable=True,
         )
-    from docling.document_converter import DocumentConverter
+    from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]
 
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "in.pdf"
@@ -43,7 +43,7 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         if not text:
             export = getattr(item, "export_to_markdown", None)
             text = export(doc) if callable(export) else None
-        if not text:
+        if not isinstance(text, str) or not text:
             continue
         prov = getattr(item, "prov", None) or []
         page = prov[0].page_no if prov else None

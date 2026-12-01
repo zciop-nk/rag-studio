@@ -97,7 +97,7 @@ def check_revision(s: Session, rev: DocumentRevision, text: str) -> None:
                 {"other_document_id": other.document_id, "jaccard": 1.0},
             )
             continue
-        j = similarity.estimate_jaccard(rev.minhash, other.minhash or [])
+        j = similarity.estimate_jaccard(rev.minhash or [], other.minhash or [])
         if j >= similarity.SIMILAR_THRESHOLD:
             _issue(
                 s,
@@ -249,7 +249,7 @@ def request_snapshot(s: Session, pid: str, chunk_config: dict[str, Any] | None, 
         raise DomainError("VALIDATION_ERROR", f"청킹 설정이 올바르지 않아요: {e}", status_code=422) from e
     if revision_ids is None:
         revision_ids = [
-            r
+            str(r)
             for (r,) in s.execute(
                 select(Document.current_revision_id).where(
                     Document.project_id == pid, Document.deleted_at.is_(None), Document.current_revision_id.is_not(None)
