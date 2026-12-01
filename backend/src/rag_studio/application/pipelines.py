@@ -22,6 +22,7 @@ from ..runtime import engine
 from ..runtime.bm25 import BM25Index
 from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
+from ..runtime.sparse import SparseIndex
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
 from . import jobs
@@ -202,7 +203,15 @@ def corpus_of(s: Session, snap: Snapshot) -> list[engine.ChunkRecord]:
     )
     return [
         engine.ChunkRecord(
-            c.id, c.text, {"document_id": c.document_id, "document": names.get(c.document_id), "page": c.page}
+            c.id,
+            c.text,
+            {
+                "document_id": c.document_id,
+                "document": names.get(c.document_id),
+                "page": c.page,
+                "revision_id": c.revision_id,
+                "seq": c.seq,
+            },
         )
         for c in rows
     ]
@@ -281,6 +290,11 @@ def _build(ctx: jobs.JobContext) -> None:
         models.append(
             {"node": nid, "kind": "bm25", "tokenizer": bm.tokenizer_name, "tokenizer_version": bm.tokenizer_version}
         )
+    for nid, sx in art.sparse.items():
+        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.sparse.json"), sx.to_json().encode("utf-8"))
+        models.append(
+            {"node": nid, "kind": "sparse", "tokenizer": sx.tokenizer_name, "tokenizer_version": sx.tokenizer_version}
+        )
     for nid, vi in art.dense.items():
         files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.dense.npz"), index_to_bytes(vi))
         models.append({"node": nid, "kind": "dense", "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim})
@@ -299,7 +313,10 @@ def _build(ctx: jobs.JobContext) -> None:
 def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
     art = engine.Artifacts(offline_hash=row.offline_hash)
     for m in row.models:
-        if m["kind"] == "bm25":
+        if m["kind"] == "sparse":
+            raw = files.get(row.project_id, _key(row.id, f"{m['node']}.sparse.json")).decode()
+            art.sparse[m["node"]] = SparseIndex.from_json(raw)
+        elif m["kind"] == "bm25":
             art.bm25[m["node"]] = BM25Index.from_json(
                 files.get(row.project_id, _key(row.id, f"{m['node']}.bm25.json")).decode()
             )
@@ -350,7 +367,7 @@ def dry_run(
         }
     art = load_artifacts(files, row)
     try:
-        cands, stages, dropped = engine.run_online(spec, art, question, embedder_factory)
+        cands, stages, notes = engine.run_online(spec, art, question, embedder_factory)
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
     except SpecError as e:
@@ -379,7 +396,9 @@ def dry_run(
             for st in stages
         ],
         "candidates": [c.chunk_id for c in cands],
-        "filter_dropped": dropped,
+        "filter_dropped": [n for n in notes if n["kind"] == "filter_dropped"],
+        "queries": next((n["queries"] for n in notes if n["kind"] == "queries"), [question]),
+        "expansions": [g for n in notes if n["kind"] == "expansions" for g in n["groups"]],
     }
 
 

@@ -51,6 +51,27 @@ class FuseRRFP(_P):
     top: int = Field(10, ge=1, le=200, title="결합 후 남길 수")
 
 
+class IndexSparseP(_P):
+    method: Literal["tfidf"] = Field(
+        "tfidf", title="방식", description="TF-IDF(모델 불필요). 학습형 sparse(BGE-M3)는 선택 설치"
+    )
+    tokenizer: Literal["kiwi", "char_bigram"] = Field("kiwi", title="토크나이저")
+
+
+class QueryExpandP(_P):
+    method: Literal["keywords"] = Field("keywords", title="방식", description="원 질문 + 핵심어(명사·용언) 질의")
+    max_queries: int = Field(2, ge=1, le=3, title="질의 수")
+
+
+class RerankLexicalP(_P):
+    top: int = Field(10, ge=1, le=100, title="남길 수")
+    tokenizer: Literal["kiwi", "char_bigram"] = Field("kiwi", title="토크나이저")
+
+
+class ExpandParentP(_P):
+    window: int = Field(1, ge=0, le=3, title="앞뒤 청크 수", description="찾은 청크 앞뒤로 함께 읽을 청크 수")
+
+
 class FilterMetaP(_P):
     expr: dict[str, Any] = Field(default_factory=dict, title="조건", description='예: {"year": {"gte": 2025}}')
 
@@ -126,6 +147,56 @@ REGISTRY: dict[str, NodeType] = {
             ("candidates*",),
             "candidates",
             "rrf",
+        ),
+        NodeType(
+            "index.sparse",
+            "offline",
+            "Sparse 색인",
+            "TF-IDF 희소 벡터 색인",
+            IndexSparseP,
+            ("corpus",),
+            "sparse_index",
+            "sparse",
+        ),
+        NodeType(
+            "query.expand",
+            "online",
+            "질의 확장",
+            "질문을 여러 형태로 바꿔 각각 검색 후 RRF로 결합",
+            QueryExpandP,
+            ("query",),
+            "query",
+            "multi_query",
+        ),
+        NodeType(
+            "retrieve.sparse",
+            "online",
+            "Sparse 검색",
+            "희소 벡터 코사인으로 후보 찾기",
+            RetrieveP,
+            ("query", "sparse_index"),
+            "candidates",
+            "sparse",
+        ),
+        NodeType(
+            "rerank.lexical",
+            "online",
+            "재순위(핵심어)",
+            "질문 핵심어를 많이 담은 후보를 위로",
+            RerankLexicalP,
+            ("query", "candidates"),
+            "candidates",
+            "rerank",
+        ),
+        NodeType(
+            "expand.parent",
+            "online",
+            "부모 문맥 확장",
+            "찾은 청크 앞뒤를 함께 묶고 겹치는 후보를 하나로",
+            ExpandParentP,
+            ("candidates",),
+            "candidates",
+            "parent_child",
         ),
         NodeType(
             "filter.meta",

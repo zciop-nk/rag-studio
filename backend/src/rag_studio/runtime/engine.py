@@ -17,6 +17,7 @@ from .bm25 import BM25Index
 from .dense import Embedder, VectorIndex, get_embedder
 from .fusion import rrf
 from .nodes import REGISTRY, SpecError, params_of, validate_spec
+from .sparse import SparseIndex
 from .tokenize import get_tokenizer
 
 
@@ -34,6 +35,7 @@ class Artifacts:
     offline_hash: str
     bm25: dict[str, BM25Index] = field(default_factory=dict)
     dense: dict[str, VectorIndex] = field(default_factory=dict)
+    sparse: dict[str, SparseIndex] = field(default_factory=dict)
     corpus: dict[str, ChunkRecord] = field(default_factory=dict)
 
 
@@ -78,6 +80,8 @@ def build_node(spec: PipelineSpec, nid: str, art: Artifacts, embedders: Embedder
         art.bm25[nid] = BM25Index.build(ids, texts, get_tokenizer(p.tokenizer), p.k1, p.b)
     elif node.type == "index.dense":
         art.dense[nid] = VectorIndex.build(ids, texts, embedders(p.embedder))
+    elif node.type == "index.sparse":
+        art.sparse[nid] = SparseIndex.build(ids, texts, get_tokenizer(p.tokenizer))
 
 
 def _producer(spec: PipelineSpec, node_id: str, port: str) -> list[str]:
@@ -91,7 +95,7 @@ def _producer(spec: PipelineSpec, node_id: str, port: str) -> list[str]:
 def run_online(
     spec: PipelineSpec, art: Artifacts, question: str, embedders: EmbedderFactory = get_embedder
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
-    """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 필터 탈락 기록)."""
+    """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
     if spec.config_hash("offline") != art.offline_hash:
         raise SpecError(
@@ -104,9 +108,16 @@ def run_online(
             ]
         )
     results: dict[str, list[tuple[str, float]]] = {}
+    queries: dict[str, list[str]] = {}
     stype: dict[str, ScoreType] = {}
     stages: list[Stage] = []
-    dropped_all: list[dict[str, Any]] = []
+    notes: list[dict[str, Any]] = []
+
+    def multi(qs: list[str], search: Callable[[str], list[tuple[str, float]]], k: int) -> list[tuple[str, float]]:
+        if len(qs) == 1:
+            return search(qs[0])
+        return rrf([[d for d, _ in search(q)] for q in qs])[:k]
+
     for nid in spec.topological_order():
         if nid not in spec.lanes.online:
             continue
@@ -114,20 +125,44 @@ def run_online(
         p: Any = params_of(spec, nid)
         t0 = time.perf_counter()
         if node.type == "query.input":
+            queries[nid] = [question]
             continue
+        if node.type == "query.expand":
+            base = queries[_producer(spec, nid, "query")[0]]
+            queries[nid] = expand_queries(base[0], p.max_queries)
+            notes.append({"kind": "queries", "stage": nid, "queries": queries[nid]})
+            continue
+        qsrc = _producer(spec, nid, "query")
+        qs = queries[qsrc[0]] if qsrc else [question]
         if node.type == "retrieve.bm25":
-            src = _producer(spec, nid, "bm25_index")[0]
-            results[nid] = art.bm25[src].search(question, k=p.k)
-            stype[nid] = ScoreType.BM25
+            idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
+            results[nid] = multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+            stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
         elif node.type == "retrieve.dense":
             src = _producer(spec, nid, "dense_index")[0]
-            vi = art.dense[src]
-            results[nid] = vi.search(question, embedders(_dense_param(spec, src)), k=p.k)
-            stype[nid] = ScoreType.COSINE
+            vi, emb = art.dense[src], embedders(_dense_param(spec, src))
+            results[nid] = multi(qs, lambda q, vi=vi, emb=emb, k=p.k: vi.search(q, emb, k=k), p.k)
+            stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
+        elif node.type == "retrieve.sparse":
+            sx = art.sparse[_producer(spec, nid, "sparse_index")[0]]
+            results[nid] = multi(qs, lambda q, sx=sx, k=p.k: sx.search(q, k=k), p.k)
+            stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
         elif node.type == "fuse.rrf":
             ins = _producer(spec, nid, "candidates")
             results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k)[: p.top]
             stype[nid] = ScoreType.RRF
+        elif node.type == "rerank.lexical":
+            src = _producer(spec, nid, "candidates")[0]
+            pairs = [(c, art.corpus[c].text) for c, _ in results[src]]
+            results[nid] = rerank_lexical(qs[0], pairs, p.tokenizer)[: p.top]
+            stype[nid] = ScoreType.RERANK
+        elif node.type == "expand.parent":
+            src = _producer(spec, nid, "candidates")[0]
+            kept, groups = expand_parent([c for c, _ in results[src]], art.corpus, p.window)
+            score = dict(results[src])
+            results[nid] = [(c, score[c]) for c in kept]
+            stype[nid] = stype[src]
+            notes.append({"kind": "expansions", "stage": nid, "groups": groups})
         elif node.type == "filter.meta":
             src = _producer(spec, nid, "candidates")[0]
             meta = {c: art.corpus[c].meta for c, _ in results[src] if c in art.corpus}
@@ -135,7 +170,7 @@ def run_online(
             keep = set(kept)
             results[nid] = [(c, s) for c, s in results[src] if c in keep]
             stype[nid] = stype[src]
-            dropped_all += [{**d, "stage": nid} for d in dropped]
+            notes += [{**d, "kind": "filter_dropped", "stage": nid} for d in dropped]
         ms = (time.perf_counter() - t0) * 1000
         stages.append(
             Stage(
@@ -148,8 +183,61 @@ def run_online(
             )
         )
     last = stages[-1].candidates if stages else []
-    return list(last), stages, dropped_all
+    return list(last), stages, notes
 
 
 def _dense_param(spec: PipelineSpec, index_node: str) -> str:
     return params_of(spec, index_node).embedder  # type: ignore[attr-defined]
+
+
+def expand_queries(question: str, max_queries: int) -> list[str]:
+    """질의 확장(규칙): 원 질문 + 핵심어(명사·용언 어간)만 남긴 질의. 같으면 하나만."""
+    out = [question]
+    try:
+        kw = " ".join(get_tokenizer("kiwi")(question))
+    except Exception:  # noqa: BLE001 — Kiwi가 없으면 bigram으로
+        kw = " ".join(get_tokenizer("char_bigram")(question))
+    if kw and kw != question and max_queries >= 2:
+        out.append(kw)
+    return out[:max_queries]
+
+
+def rerank_lexical(question: str, cands: Sequence[tuple[str, str]], tokenizer: str) -> list[tuple[str, float]]:
+    """핵심어 포함률 재순위: 점수 = 질문 핵심어 중 후보에 있는 비율, 동점은 원래 순위."""
+    tok = get_tokenizer(tokenizer)
+    q = set(tok(question))
+    if not q:
+        return [(c, 0.0) for c, _ in cands]
+    scored = [(c, len(q & set(tok(text))) / len(q), i) for i, (c, text) in enumerate(cands)]
+    scored.sort(key=lambda x: (-x[1], x[2]))
+    return [(c, s) for c, s, _ in scored]
+
+
+def expand_parent(
+    ids: Sequence[str], corpus: dict[str, ChunkRecord], window: int
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """같은 리비전에서 seq 거리가 window 이내인 후보는 같은 부모 문맥으로 묶고 첫(최상위) 후보만 남긴다.
+    각 묶음의 문맥 청크 ID 목록(앞뒤 window개)을 기록한다."""
+    by_rev: dict[str, dict[int, str]] = {}
+    for c in corpus.values():
+        r, q = c.meta.get("revision_id"), c.meta.get("seq")
+        if r is not None and q is not None:
+            by_rev.setdefault(str(r), {})[int(q)] = c.id
+    kept: list[str] = []
+    groups: list[dict[str, Any]] = []
+    for cid in ids:
+        m = corpus[cid].meta
+        r, q = m.get("revision_id"), m.get("seq")
+        if r is None or q is None:
+            kept.append(cid)
+            groups.append({"chunk_id": cid, "context": [cid], "merged": []})
+            continue
+        r, q = str(r), int(q)
+        hit = next((g for g in groups if g.get("revision_id") == r and abs(g["seq"] - q) <= window), None)
+        if hit:
+            hit["merged"].append(cid)
+            continue
+        ctx = [by_rev[r][x] for x in range(q - window, q + window + 1) if x in by_rev[r]]
+        kept.append(cid)
+        groups.append({"chunk_id": cid, "revision_id": r, "seq": q, "context": ctx, "merged": []})
+    return kept, groups

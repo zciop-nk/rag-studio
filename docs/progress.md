@@ -9,8 +9,8 @@
 | 00 기술 검증·계약 | 완료 | #2 | Windows 스파이크 7/7 통과·계약 테스트 30개·ADR 11개. Vercel 배포 스파이크와 임베딩 API 비교는 소유자 확인 필요 |
 | 01 저장소·환경 | 완료 | #3 | 백엔드·프론트 셸, SQLite·Postgres, CI, 토큰 lint, 비밀 검사 |
 | 02 디자인 시스템·프로젝트 | 완료 | #4, #5 | axe 치명 0·3폭 스크린샷·keep-all·격리 |
-| 03 자료·데이터·Job | 검토 중 | #6, #7, 03c | 손상·위장·2단·스캔 PDF · 역추적 100% · 스냅샷 해시 재현 · interrupted. Docling 실제 OCR은 소유자 확인 #8 |
-| 04 Builder·검색 | 대기 | — | |
+| 03 자료·데이터·Job | 완료 | #6, #7, #8 | 손상·위장·2단·스캔 PDF · 역추적 100% · 스냅샷 해시 재현 · interrupted. Docling 실제 OCR은 소유자 확인 #8 |
+| 04 Builder·검색 | 진행 중 | #9, 04b, 04c | 04a 코어 · 04b 레지스트리·엔진·색인·dry-run · 04c 고급 노드 · 04d 화면 |
 | 05 Playground·생성 | 대기 | — | |
 | 06 평가셋·평가 | 대기 | — | |
 | 07 실험·통계 | 대기 | — | |
@@ -36,3 +36,4 @@
 | 6 | ADR 0012: Tailwind 대신 토큰 CSS + Radix로 UI 구성(PLAN PART 10 변경) 승인 여부 | 기술 선택 변경 | 02 이후 |
 | 7 | 다크 모드 토큰 정의(design/tokens.css에 없음) | 디자인 결정 | 15 |
 | 8 | Docling 실제 OCR·2단 읽는 순서 품질(한국어 스캔 샘플) 측정 — `uv sync --extra ocr` 설치 후 확인 | 대용량 설치·품질 판단 | 03(OCR), 15 |
+| 9 | CrossEncoder 재순위(bge-reranker-v2-m3, 약 2 GB)·BGE-M3 학습형 sparse 설치·실측 여부 — 지금은 모델 없는 핵심어 재순위·TF-IDF sparse로 동작 | 대형 모델 설치·CPU 시간 판단 | 04(선택), 07 |
