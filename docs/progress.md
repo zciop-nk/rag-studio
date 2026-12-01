@@ -33,3 +33,5 @@
 | 3 | Hobby 비상업 조항 약관 원문 확인 | 약관 판단 | 14 |
 | 4 | Xenova/multilingual-e5-small ONNX 변환본 라이선스(카드 미표기) — 직접 변환 여부 | 출처·라이선스 판단 | 04 |
 | 5 | 빈 Windows PC에서 `scripts\setup.ps1` 1회 실행 확인 (이 PC는 도구가 이미 설치돼 있어 '빈 PC' 조건을 재현할 수 없음) | 다른 기기 실기 | 01, 16 |
+| 6 | ADR 0012: Tailwind 대신 토큰 CSS + Radix로 UI 구성(PLAN PART 10 변경) 승인 여부 | 기술 선택 변경 | 02 이후 |
+| 7 | 다크 모드 토큰 정의(design/tokens.css에 없음) | 디자인 결정 | 15 |

@@ -1,0 +1,161 @@
+// G02 새 프로젝트 (모달 2단계)
+import { useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorMessage, type BudgetSettings, type NameCheck, type Project, type ProjectLanguage, type ProjectMode } from "../api/client";
+import { Button, Notice, SelectField, TextField } from "../components/ui";
+import { Modal } from "../components/Modal";
+
+const CHOICES: { value: ProjectMode; title: string; body: string }[] = [
+  { value: "build", title: "자료 추가부터", body: "문서를 넣고 구성을 만들어요" },
+  { value: "evaluate", title: "외부 RAG 연결부터", body: "이미 만든 RAG를 평가해요" },
+  { value: "template", title: "템플릿부터", body: "저장한 구성으로 시작해요" },
+];
+
+function newKey() {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+}
+
+export function NewProjectModal({ mode, onClose }: { mode: ProjectMode | null; onClose: () => void }) {
+  // 열 때마다 새로 마운트해 입력·멱등 키를 초기화한다(취소 시 아무것도 만들지 않음).
+  return mode === null ? null : <NewProjectDialog initialMode={mode} onClose={onClose} />;
+}
+
+function NewProjectDialog({ initialMode, onClose }: { initialMode: ProjectMode; onClose: () => void }) {
+  const open = true;
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [step, setStep] = useState<1 | 2>(1);
+  const [name, setName] = useState("");
+  const [start, setStart] = useState<ProjectMode>(initialMode);
+  const [language, setLanguage] = useState<ProjectLanguage>("ko");
+  const [budget, setBudget] = useState("0");
+  const [created, setCreated] = useState<Project | null>(null);
+  const idem = useRef(newKey());
+
+
+  const appBudget = useQuery({ queryKey: ["settings", "budget"], queryFn: () => api.get<BudgetSettings>("/settings/budget"), enabled: open });
+  const check = useQuery({
+    queryKey: ["check-name", name],
+    queryFn: () => api.get<NameCheck>(`/projects:check-name?name=${encodeURIComponent(name)}`),
+    enabled: open && name.length > 0,
+  });
+
+  const budgetNum = Number(budget);
+  const appLimit = appBudget.data?.app_limit ?? 0;
+  const budgetError = useMemo(() => {
+    if (budget.trim() === "" || Number.isNaN(budgetNum) || budgetNum < 0) return "0 이상의 숫자를 입력하세요";
+    if (budgetNum > appLimit) return `앱 한도(${appLimit.toLocaleString("ko-KR")}원)보다 클 수 없어요`;
+    return null;
+  }, [budget, budgetNum, appLimit]);
+
+  const nameError = name.length > 0 && check.data && !check.data.valid ? check.data.message : name.trim() === "" && name.length > 0 ? "이름을 입력하세요" : null;
+  const canNext = name.trim().length > 0 && !nameError && !budgetError && !check.isFetching;
+
+  const create = useMutation({
+    mutationFn: () =>
+      api.post<Project>("/projects", { name, modes: [start], language, budget_limit: budgetNum }, { "Idempotency-Key": idem.current }),
+    onSuccess: (p) => {
+      qc.invalidateQueries({ queryKey: ["projects"] });
+      setCreated(p);
+      if (start === "build") setStep(2);
+      else {
+        onClose();
+        nav(`/projects/${p.id}`);
+      }
+    },
+  });
+
+  const submit = () => {
+    if (canNext && !create.isPending) create.mutate();
+  };
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => !o && onClose()}
+      title={step === 1 ? "새 프로젝트 (1/2)" : "자료 추가 (2/2)"}
+      description={step === 1 ? "이름과 시작 방식만 정하면 바로 시작해요. 나머지는 나중에 바꿀 수 있어요." : undefined}
+      footer={
+        step === 1 ? (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              취소
+            </Button>
+            <Button variant="primary" onClick={submit} disabled={!canNext || create.isPending}>
+              {create.isPending ? "만드는 중…" : start === "build" ? "다음: 자료 추가" : "만들기"}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={() => { onClose(); if (created) nav(`/projects/${created.id}`); }}>
+              나중에 추가
+            </Button>
+          </>
+        )
+      }
+    >
+      {step === 1 ? (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <TextField
+            id="project-name"
+            label="이름"
+            autoFocus
+            maxLength={200}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            error={nameError}
+            warning={!nameError && check.data?.duplicate ? check.data.message : null}
+          />
+          <fieldset className="field">
+            <legend className="field__label">무엇부터 할까요?</legend>
+            <div className="grid-3">
+              {CHOICES.map((c) => (
+                <button key={c.value} type="button" className="choice" aria-pressed={start === c.value} onClick={() => setStart(c.value)}>
+                  <span className="choice__title">{c.title}</span>
+                  <span className="choice__body">{c.body}</span>
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <div className="grid-3">
+            <SelectField
+              id="project-language"
+              label="자료 언어"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as ProjectLanguage)}
+              options={[
+                { value: "ko", label: "한국어" },
+                { value: "en", label: "영어" },
+                { value: "mixed", label: "한국어·영어 섞임" },
+              ]}
+            />
+            <TextField
+              id="project-budget"
+              label="비용 한도(원)"
+              inputMode="numeric"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value)}
+              error={budgetError}
+              hint="기본 0원 — 유료 API를 부르지 않아요"
+            />
+          </div>
+          {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
+          <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
+        </form>
+      ) : (
+        <div className="drop" role="note">
+          <p>
+            ‘{created?.name}’을 만들었어요. 파일 업로드·파싱은 <strong>STEP 03</strong>에서 이 자리에 연결돼요.
+          </p>
+          <p className="muted">지금은 ‘나중에 추가’로 프로젝트 홈으로 갈 수 있어요.</p>
+        </div>
+      )}
+    </Modal>
+  );
+}

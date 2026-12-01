@@ -1,7 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "../../design/tokens.css";
 import "./styles/base.css";
+import "./styles/ui.css";
 import { App } from "./App";
 
 const root = document.getElementById("root");

@@ -1,38 +1,56 @@
-import { useEffect, useState } from "react";
-import { ApiError, apiGet, type Health } from "./api/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+import { createBrowserRouter, Link, RouterProvider } from "react-router-dom";
+import { AppShell } from "./app/AppShell";
+import { EmptyState } from "./components/ui";
+import { ToastProvider } from "./components/Toast";
+import { AppSettings } from "./routes/AppSettings";
+import { ProjectHome } from "./routes/ProjectHome";
+import { ProjectSettings } from "./routes/ProjectSettings";
+import { ProjectsPage } from "./routes/ProjectsPage";
 
-type State = { kind: "loading" } | { kind: "ok"; health: Health } | { kind: "error"; message: string };
-
-// STEP 01 셸: 앱 틀과 백엔드 연결 상태만 보여 준다. 화면(G01 등)은 STEP 02부터.
-export function App() {
-  const [state, setState] = useState<State>({ kind: "loading" });
-
-  useEffect(() => {
-    let alive = true;
-    apiGet<Health>("/health")
-      .then((health) => alive && setState({ kind: "ok", health }))
-      .catch((e: unknown) => {
-        const message = e instanceof ApiError ? e.body.message : "백엔드에 연결하지 못했어요. rag-studio가 실행 중인지 확인하세요.";
-        if (alive) setState({ kind: "error", message });
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
+function NotReady({ what, step }: { what: string; step: string }) {
   return (
-    <div className="shell">
-      <aside className="shell__sidebar" aria-label="전역 메뉴">
-        <div className="shell__brand">RAG Studio</div>
-      </aside>
-      <main className="shell__main">
-        <h1 className="shell__title">모든 프로젝트</h1>
-        <p className="shell__status" role="status">
-          {state.kind === "loading" && "백엔드 확인 중…"}
-          {state.kind === "ok" && `연결됨 · ${state.health.mode === "local" ? "로컬" : "Vercel"} 모드 · DB ${state.health.db}`}
-          {state.kind === "error" && state.message}
-        </p>
-      </main>
+    <div className="page">
+      <EmptyState title={`${what} 화면은 ${step}에서 만들어요`} body="지금은 아직 동작하는 기능이 없어 화면을 비워 뒀어요." actions={<Link to="..">프로젝트 홈으로</Link>} />
     </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="page">
+      <EmptyState title="찾을 수 없는 화면이에요" body="주소를 확인하거나 모든 프로젝트로 돌아가세요." actions={<Link to="/">모든 프로젝트</Link>} />
+    </div>
+  );
+}
+
+export function routes() {
+  return [
+    {
+      element: <AppShell />,
+      children: [
+        { path: "/", element: <ProjectsPage /> },
+        { path: "/settings", element: <AppSettings /> },
+        { path: "/settings/:section", element: <AppSettings /> },
+        { path: "/projects/:pid", element: <ProjectHome /> },
+        { path: "/projects/:pid/settings", element: <ProjectSettings /> },
+        { path: "/projects/:pid/sources", element: <NotReady what="자료" step="STEP 03" /> },
+        { path: "/projects/:pid/builder", element: <NotReady what="Builder" step="STEP 04" /> },
+        { path: "*", element: <NotFound /> },
+      ],
+    },
+  ];
+}
+
+export function App() {
+  const [qc] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } }));
+  const [router] = useState(() => createBrowserRouter(routes()));
+  return (
+    <QueryClientProvider client={qc}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>
   );
 }

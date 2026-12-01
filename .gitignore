@@ -35,3 +35,6 @@ htmlcov/
 .spike-log.txt
 .pytest-tmp/
 *.tsbuildinfo
+.e2e-data/
+frontend/e2e-results/
+frontend/test-results/
