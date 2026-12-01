@@ -1,0 +1,191 @@
+"""/api/v1/projects/{pid}/sources · /jobs (P02·P03·P18)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..adapters.parsers import MAX_BYTES
+from ..application import jobs as job_svc
+from ..application import sources as svc
+from ..application.projects import get_project
+from ..errors import DomainError
+from ..storage.files import FileStore
+from ..storage.models_data import Job, JobEvent
+from .deps import db_session, file_store
+
+router = APIRouter(prefix="/api/v1", tags=["sources", "jobs"])
+DB = Annotated[Session, Depends(db_session)]
+FS = Annotated[FileStore | None, Depends(file_store)]
+
+
+def _need_files(fs: FileStore | None) -> FileStore:
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", status_code=503)
+    return fs
+
+
+@router.post("/projects/{pid}/sources", status_code=201)
+async def upload(
+    pid: str, s: DB, fs: FS, request: Request, files: Annotated[list[UploadFile], File()]
+) -> dict[str, Any]:
+    store = _need_files(fs)
+    length = int(request.headers.get("content-length") or 0)
+    if length > MAX_BYTES * max(len(files), 1) + 1_000_000:
+        raise DomainError("FILE_TOO_LARGE", "200 MB를 넘는 파일은 올릴 수 없어요", status_code=413)
+    items: list[tuple[str, bytes]] = []
+    for f in files:
+        data = await f.read(MAX_BYTES + 1)
+        items.append((f.filename or "unnamed", data))
+    return {"data": svc.upload_many(s, store, pid, items)}
+
+
+@router.get("/projects/{pid}/sources")
+def list_sources(pid: str, s: DB, status: str | None = None) -> dict[str, Any]:
+    return {"data": svc.list_documents(s, pid, status)}
+
+
+@router.get("/projects/{pid}/sources/{doc_id}")
+def get_source(pid: str, doc_id: str, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    doc = svc.get_document(s, pid, doc_id)
+    from ..storage.models_data import DocumentRevision
+
+    revs = s.scalars(
+        select(DocumentRevision).where(DocumentRevision.document_id == doc.id).order_by(DocumentRevision.seq)
+    )
+    return {
+        "data": {
+            "id": doc.id,
+            "name": doc.name,
+            "current_revision_id": doc.current_revision_id,
+            "revisions": [svc.revision_out(r) for r in revs],
+        }
+    }
+
+
+@router.get("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/blocks")
+def get_blocks(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, page: int | None = Query(None, ge=1)
+) -> dict[str, Any]:
+    get_project(s, pid)
+    rev = svc.get_revision(s, pid, doc_id, rev_id)
+    blocks = svc.read_blocks(_need_files(fs), pid, rev.id)
+    if page is not None:
+        blocks = [b for b in blocks if b.get("page") == page]
+    return {"data": {"revision": svc.revision_out(rev), "blocks": blocks}}
+
+
+@router.get("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/text")
+def get_text(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, start: int = Query(0, ge=0), end: int | None = Query(None, ge=0)
+) -> dict[str, Any]:
+    """정규화 텍스트(또는 locator 범위). locator 역추적에 쓴다."""
+    get_project(s, pid)
+    rev = svc.get_revision(s, pid, doc_id, rev_id)
+    text = svc.read_text(_need_files(fs), pid, rev.id)
+    return {
+        "data": {
+            "text": text[start:end],
+            "start": start,
+            "end": end if end is not None else len(text),
+            "length": len(text),
+        }
+    }
+
+
+@router.post("/projects/{pid}/sources/{doc_id}:reparse", status_code=202)
+def reparse(pid: str, doc_id: str, s: DB, body: Annotated[dict[str, Any], Body()] = {}) -> dict[str, Any]:  # noqa: B006
+    get_project(s, pid)
+    return {"data": {"job_id": svc.reparse(s, pid, doc_id, body)}}
+
+
+# ---------------------------------------------------------------- Job
+
+
+def job_out(j: Job) -> dict[str, Any]:
+    return {
+        "id": j.id,
+        "project_id": j.project_id,
+        "kind": j.kind,
+        "status": j.status,
+        "params": j.params,
+        "progress_done": j.progress_done,
+        "progress_total": j.progress_total,
+        "failed_items": j.failed_items,
+        "cancel_requested": j.cancel_requested,
+        "error": j.error,
+        "retry_of": j.retry_of,
+        "created_at": j.created_at,
+        "started_at": j.started_at,
+        "ended_at": j.ended_at,
+        "heartbeat_at": j.heartbeat_at,
+    }
+
+
+@router.get("/projects/{pid}/jobs")
+def list_jobs(pid: str, s: DB, status: str | None = None, limit: int = Query(100, le=500)) -> dict[str, Any]:
+    get_project(s, pid)
+    q = select(Job).where(Job.project_id == pid)
+    if status:
+        q = q.where(Job.status == status)
+    return {"data": [job_out(j) for j in s.scalars(q.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit))]}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, s: DB) -> dict[str, Any]:
+    return {"data": job_out(job_svc.get_job(s, job_id))}
+
+
+@router.post("/jobs/{job_id}:cancel")
+def cancel(job_id: str, s: DB) -> dict[str, Any]:
+    return {"data": job_out(job_svc.cancel(s, job_id))}
+
+
+@router.post("/jobs/{job_id}:retry", status_code=202)
+def retry(job_id: str, s: DB) -> dict[str, Any]:
+    return {"data": job_out(job_svc.retry(s, job_id))}
+
+
+def _events(s: Session, job_id: str, after: int) -> list[dict[str, Any]]:
+    rows = s.scalars(
+        select(JobEvent).where(JobEvent.job_id == job_id, JobEvent.id > after).order_by(JobEvent.id).limit(500)
+    )
+    return [
+        {"id": e.id, "type": e.type, "message": e.message, "data": e.data, "created_at": e.created_at.isoformat()}
+        for e in rows
+    ]
+
+
+@router.get("/jobs/{job_id}/events")
+async def events(job_id: str, request: Request, after: int = 0, stream: bool = False) -> Any:
+    """기본은 JSON(폴링). stream=true면 SSE(로컬 모드)."""
+    db = request.app.state.db
+    with db.session() as s:
+        job_svc.get_job(s, job_id)
+        first = _events(s, job_id, after)
+    if not stream:
+        return {"data": first}
+
+    async def gen():  # type: ignore[no-untyped-def]
+        last = after
+        batch = first
+        while True:
+            for e in batch:
+                last = e["id"]
+                yield f"id: {e['id']}\nevent: {e['type']}\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+                if e["type"] == "status" and e["message"] in job_svc.TERMINAL:
+                    return
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(0.5)
+            with db.session() as s:
+                batch = _events(s, job_id, last)
+
+    return StreamingResponse(gen(), media_type="text/event-stream")

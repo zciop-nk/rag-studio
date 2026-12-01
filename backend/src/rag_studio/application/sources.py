@@ -1,0 +1,250 @@
+"""자료 수집·파싱(P02·P03). 업로드 → Document/Revision(sha256) → ingest Job → 파싱 결과 저장."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..adapters import parsers
+from ..errors import DomainError, NotFoundError
+from ..storage.files import FileStore
+from ..storage.models_data import Document, DocumentRevision
+from . import jobs
+from .projects import get_project
+
+
+def safe_name(name: str) -> str:
+    """경로 성분을 버리고 파일 이름만 남긴다(../ 조작 방지)."""
+    base = re.split(r"[\\/]", name)[-1].strip()
+    base = re.sub(r'[<>:"|?*\x00-\x1f]', "_", base)
+    if not base or base in (".", ".."):
+        raise DomainError("FILE_NAME_INVALID", "파일 이름이 올바르지 않아요", status_code=422)
+    return base[:255]
+
+
+def parsed_key(rev_id: str, what: str) -> str:
+    return f"parsed/{rev_id}/{what}"
+
+
+def upload(s: Session, files: FileStore, pid: str, filename: str, data: bytes) -> dict[str, Any]:
+    """한 파일 업로드. 같은 내용(sha256)이 이미 있으면 저장하지 않고 duplicate로 알린다."""
+    get_project(s, pid)
+    name = safe_name(filename)
+    try:
+        kind = parsers.detect_kind(name, data)
+    except parsers.ParseError as e:
+        return {"name": name, "status": "rejected", "error": {"code": e.code, "message": e.message}}
+    sha = hashlib.sha256(data).hexdigest()
+    dup = s.scalars(
+        select(DocumentRevision).where(DocumentRevision.project_id == pid, DocumentRevision.sha256 == sha)
+    ).first()
+    if dup is not None:
+        doc = s.get(Document, dup.document_id)
+        return {
+            "name": name,
+            "status": "duplicate",
+            "document_id": dup.document_id,
+            "revision_id": dup.id,
+            "message": f"같은 내용의 파일이 이미 있어요 — ‘{doc.name if doc else dup.document_id}’",
+        }
+    doc = s.scalars(
+        select(Document).where(Document.project_id == pid, Document.name == name, Document.deleted_at.is_(None))
+    ).first()
+    is_new_doc = doc is None
+    if doc is None:
+        doc = Document(id=jobs.new_id("doc"), project_id=pid, name=name)
+        s.add(doc)
+        s.flush()
+    seq = (s.scalar(select(func.max(DocumentRevision.seq)).where(DocumentRevision.document_id == doc.id)) or 0) + 1
+    rev = DocumentRevision(
+        id=jobs.new_id("rev"),
+        project_id=pid,
+        document_id=doc.id,
+        seq=seq,
+        sha256=sha,
+        size=len(data),
+        kind=kind,
+        storage_key="",
+        parse_status="pending",
+        parse_options={},
+    )
+    rev.storage_key = files.put(pid, f"sources/{doc.id}/{rev.id}.{kind}", data)
+    s.add(rev)
+    doc.current_revision_id = rev.id
+    s.flush()
+    return {
+        "name": name,
+        "status": "accepted",
+        "document_id": doc.id,
+        "revision_id": rev.id,
+        "new_document": is_new_doc,
+        "revision_seq": seq,
+    }
+
+
+def upload_many(s: Session, files: FileStore, pid: str, items: list[tuple[str, bytes]]) -> dict[str, Any]:
+    results = [upload(s, files, pid, n, d) for n, d in items]
+    accepted = [r["revision_id"] for r in results if r["status"] == "accepted"]
+    job = jobs.submit(s, pid, "ingest", {"revision_ids": accepted}) if accepted else None
+    return {"results": results, "job_id": job.id if job else None}
+
+
+def reparse(s: Session, pid: str, doc_id: str, options: dict[str, Any]) -> str:
+    doc = get_document(s, pid, doc_id)
+    rev = s.get(DocumentRevision, doc.current_revision_id or "")
+    if rev is None:
+        raise NotFoundError("리비전")
+    allowed = {"csv_header"}
+    rev.parse_options = {**(rev.parse_options or {}), **{k: v for k, v in options.items() if k in allowed}}
+    rev.parse_status = "pending"
+    return jobs.submit(s, pid, "ingest", {"revision_ids": [rev.id]}).id
+
+
+def get_document(s: Session, pid: str, doc_id: str) -> Document:
+    doc = s.get(Document, doc_id)
+    if doc is None or doc.project_id != pid or doc.deleted_at is not None:
+        raise NotFoundError("문서")
+    return doc
+
+
+def get_revision(s: Session, pid: str, doc_id: str, rev_id: str) -> DocumentRevision:
+    rev = s.get(DocumentRevision, rev_id)
+    if rev is None or rev.project_id != pid or rev.document_id != doc_id:
+        raise NotFoundError("리비전")
+    return rev
+
+
+def document_count(s: Session, pid: str) -> int:
+    return (
+        s.scalar(
+            select(func.count()).select_from(Document).where(Document.project_id == pid, Document.deleted_at.is_(None))
+        )
+        or 0
+    )
+
+
+def list_documents(s: Session, pid: str, status: str | None = None) -> list[dict[str, Any]]:
+    get_project(s, pid)
+    docs = list(
+        s.scalars(
+            select(Document)
+            .where(Document.project_id == pid, Document.deleted_at.is_(None))
+            .order_by(Document.created_at, Document.id)
+        )
+    )
+    revs = {r.id: r for r in s.scalars(select(DocumentRevision).where(DocumentRevision.project_id == pid))}
+    counts: dict[str, int] = {}
+    for r in revs.values():
+        counts[r.document_id] = counts.get(r.document_id, 0) + 1
+    out = []
+    for d in docs:
+        r = revs.get(d.current_revision_id or "")
+        st = r.parse_status if r else "pending"
+        if status and st != status:
+            continue
+        out.append(
+            {
+                "id": d.id,
+                "name": d.name,
+                "revision_count": counts.get(d.id, 0),
+                "current_revision": revision_out(r) if r else None,
+                "status": st,
+                "created_at": d.created_at,
+                "updated_at": d.updated_at,
+            }
+        )
+    return out
+
+
+def revision_out(r: DocumentRevision) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "seq": r.seq,
+        "sha256": r.sha256,
+        "size": r.size,
+        "kind": r.kind,
+        "parse_status": r.parse_status,
+        "parse_error": r.parse_error,
+        "parser": r.parser,
+        "page_count": r.page_count,
+        "char_count": r.char_count,
+        "block_count": r.block_count,
+        "parse_options": r.parse_options,
+        "created_at": r.created_at,
+    }
+
+
+def read_blocks(files: FileStore, pid: str, rev_id: str) -> list[dict[str, Any]]:
+    if not files.exists(pid, parsed_key(rev_id, "blocks.json")):
+        return []
+    return json.loads(files.get(pid, parsed_key(rev_id, "blocks.json")))
+
+
+def read_text(files: FileStore, pid: str, rev_id: str) -> str:
+    if not files.exists(pid, parsed_key(rev_id, "text.txt")):
+        return ""
+    return files.get(pid, parsed_key(rev_id, "text.txt")).decode("utf-8")
+
+
+# ---------------------------------------------------------------- ingest Job
+
+
+@jobs.handler("ingest")
+def ingest(ctx: jobs.JobContext) -> None:
+    files = ctx.files
+    if files is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", stage="ingest")
+    for rev_id in ctx.items(ctx.params.get("revision_ids", [])):
+        with ctx.db.session() as s:
+            rev = s.get(DocumentRevision, rev_id)
+            if rev is None or rev.project_id != ctx.project_id:
+                ctx.item_failed()
+                continue
+            data = files.get(ctx.project_id, rev.storage_key.split("/", 2)[2])
+            try:
+                res = parsers.parse(rev.kind, data, rev.parse_options)
+            except parsers.ParseError as e:
+                rev.parse_status, rev.parse_error = "error", {"code": e.code, "message": e.message}
+                ctx.event("log", f"{rev_id}: {e.code}")
+                ctx.item_failed()
+                continue
+            blocks = [
+                {
+                    "text": b.text,
+                    "kind": b.kind,
+                    "page": b.page,
+                    "meta": b.meta,
+                    "locator": {
+                        "document_id": rev.document_id,
+                        "revision_id": rev.id,
+                        "page": b.page,
+                        "char_start": b.char_start,
+                        "char_end": b.char_end,
+                    },
+                }
+                for b in res.blocks
+            ]
+            files.put(ctx.project_id, parsed_key(rev.id, "text.txt"), res.text.encode("utf-8"))
+            files.put(
+                ctx.project_id,
+                parsed_key(rev.id, "blocks.json"),
+                json.dumps(blocks, ensure_ascii=False).encode("utf-8"),
+            )
+            ocr_all = res.page_count is not None and len(res.needs_ocr_pages) == res.page_count
+            rev.parse_status = "needs_ocr" if ocr_all or (res.needs_ocr_pages and not res.blocks) else "parsed"
+            rev.parse_error = (
+                {
+                    "code": "OCR_NEEDED",
+                    "message": f"텍스트 층이 없는 쪽이 있어요: {res.needs_ocr_pages[:20]}",
+                    "pages": res.needs_ocr_pages,
+                }
+                if res.needs_ocr_pages
+                else None
+            )
+            rev.parser, rev.page_count = res.parser, res.page_count
+            rev.char_count, rev.block_count = len(res.text), len(res.blocks)

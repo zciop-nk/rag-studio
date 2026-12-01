@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from . import __version__
 from .domain.schemas import SCHEMA_VERSION, ErrorBody, ErrorResponse
 from .errors import DomainError
 from .settings import Mode, Settings
+from .storage import models_data  # noqa: F401 — 테이블 등록
 from .storage.db import Database
 from .storage.files import LocalFileStore
 
@@ -31,10 +33,34 @@ def _error(request: Request, status: int, code: str, message: str, **kw: Any) ->
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    app = FastAPI(title="RAG Studio", version=__version__, openapi_url=f"{API}/openapi.json", docs_url=f"{API}/docs")
+    db = Database(settings.database_url)
+    files = LocalFileStore(settings.data_dir) if settings.mode == Mode.LOCAL else None
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
+        from .application import jobs
+
+        jobs.mark_interrupted(db)
+        worker = jobs.LocalWorker(db, files) if settings.run_worker and settings.mode == Mode.LOCAL else None
+        if worker:
+            worker.start()
+        app.state.worker = worker
+        try:
+            yield
+        finally:
+            if worker:
+                worker.stop()
+
+    app = FastAPI(
+        title="RAG Studio",
+        version=__version__,
+        openapi_url=f"{API}/openapi.json",
+        docs_url=f"{API}/docs",
+        lifespan=lifespan,
+    )
     app.state.settings = settings
-    app.state.db = Database(settings.database_url)
-    app.state.files = LocalFileStore(settings.data_dir) if settings.mode == Mode.LOCAL else None
+    app.state.db = db
+    app.state.files = files
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -76,9 +102,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     from .api import projects as projects_api
     from .api import settings as settings_api
+    from .api import sources as sources_api
 
     app.include_router(projects_api.router)
     app.include_router(settings_api.router)
+    app.include_router(sources_api.router)
 
     @app.get(f"{API}/health")
     def health() -> dict[str, Any]:
