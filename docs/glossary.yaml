@@ -107,3 +107,21 @@ dry_run:
   short: "저장하지 않은 초안 구성으로 질문 하나를 실제 엔진에 돌려 보는 것"
   analogy: "리허설"
   when_to_change: "노드 설정을 바꿀 때마다 결과 차이를 바로 확인"
+
+multi_query:
+  term: "질의 확장 (Multi-query)"
+  short: "질문을 여러 형태(원문·핵심어 등)로 바꿔 각각 검색한 뒤 순위를 합치는 방법"
+  analogy: "같은 질문을 말을 바꿔 여러 번 물어보기"
+  when_to_change: "질문 표현과 문서 표현이 달라 놓치는 문단이 많을 때"
+
+parent_child:
+  term: "부모 문맥 확장 (Parent-child)"
+  short: "작은 청크로 찾고, 답할 때는 앞뒤 청크까지 함께 읽게 하는 방법. 겹치는 후보는 하나로 묶음"
+  analogy: "검색은 문장 단위, 읽기는 문단 단위"
+  when_to_change: "찾은 청크가 너무 짧아 답에 필요한 맥락이 잘릴 때"
+
+sparse:
+  term: "Sparse 검색 (희소 벡터)"
+  short: "단어별 가중치 벡터로 질문과 문서를 비교. 기본은 TF-IDF, 학습형(BGE-M3 sparse)은 선택 설치"
+  analogy: "단어 중요도 표끼리 맞대기"
+  when_to_change: "키워드 검색(BM25)과 다른 신호를 하나 더 섞고 싶을 때"
