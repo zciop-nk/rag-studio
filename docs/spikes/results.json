@@ -1,0 +1,509 @@
+{
+  "spikes": {
+    "core_backend": {
+      "name": "core_backend",
+      "install_steps": [
+        {
+          "pkgs": [
+            "fastapi",
+            "pydantic",
+            "sqlalchemy",
+            "alembic",
+            "psycopg[binary]",
+            "argon2-cffi",
+            "httpx"
+          ],
+          "seconds": 3.7,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 3.7,
+      "venv_mb": 31.7,
+      "freeze": [
+        "alembic==1.20.1",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "argon2-cffi==25.1.0",
+        "argon2-cffi-bindings==26.2.0",
+        "certifi==2026.11.20",
+        "cffi==2.1.1",
+        "fastapi==0.165.0",
+        "h11==0.16.0",
+        "httpcore==1.0.9",
+        "httpx==0.29.0",
+        "idna==3.20",
+        "mako==1.4.3",
+        "markupsafe==3.0.4",
+        "opentelemetry-api==1.45.3",
+        "psycopg==3.3.9",
+        "psycopg-binary==3.3.9",
+        "pycparser==3.12",
+        "pydantic==2.14.4",
+        "pydantic-core==2.50.5",
+        "sqlalchemy==2.1.9",
+        "starlette==1.10.0",
+        "typing-extensions==4.16.0",
+        "typing-inspection==0.4.5",
+        "tzdata==2026.6"
+      ],
+      "smoke_seconds": 3.7,
+      "smoke_peak_rss_mb": 83.6,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "versions": {
+          "fastapi": "0.165.0",
+          "pydantic": "2.14.4",
+          "sqlalchemy": "2.1.9",
+          "alembic": "1.20.1",
+          "psycopg": "3.3.9"
+        },
+        "wal": "wal"
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:51:22"
+    },
+    "pypdf": {
+      "name": "pypdf",
+      "install_steps": [
+        {
+          "pkgs": [
+            "pypdf",
+            "fpdf2"
+          ],
+          "seconds": 3.3,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 3.3,
+      "venv_mb": 32.1,
+      "freeze": [
+        "fonttools==4.69.1",
+        "fpdf2==2.9.0",
+        "pillow==13.0.0",
+        "pypdf==7.2.0"
+      ],
+      "smoke_seconds": 1.5,
+      "smoke_peak_rss_mb": 89.7,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "pages": 2,
+        "extract_ms": 20.3
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:51:27"
+    },
+    "kiwi": {
+      "name": "kiwi",
+      "install_steps": [
+        {
+          "pkgs": [
+            "kiwipiepy"
+          ],
+          "seconds": 3.7,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 3.7,
+      "venv_mb": 170.1,
+      "freeze": [
+        "colorama==0.4.6",
+        "kiwipiepy==0.25.1",
+        "kiwipiepy-model==0.25.0",
+        "numpy==2.5.5",
+        "tqdm==4.70.1"
+      ],
+      "smoke_seconds": 2.0,
+      "smoke_peak_rss_mb": 592.9,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "tokens": [
+          "작년",
+          "휴가",
+          "규정",
+          "은",
+          "올해",
+          "개정",
+          "본",
+          "과",
+          "무엇",
+          "이",
+          "다르",
+          "ᆫ가",
+          "요",
+          "?"
+        ],
+        "load_ms": 683.2,
+        "tokenize_ms": 660.9
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:51:33"
+    },
+    "lancedb": {
+      "name": "lancedb",
+      "install_steps": [
+        {
+          "pkgs": [
+            "lancedb",
+            "numpy",
+            "pyarrow"
+          ],
+          "seconds": 28.9,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 28.9,
+      "venv_mb": 415.9,
+      "freeze": [
+        "annotated-types==0.8.0",
+        "colorama==0.4.6",
+        "deprecation==2.1.0",
+        "lance-namespace==0.13.0",
+        "lance-namespace-urllib3-client==0.13.0",
+        "lancedb==0.42.1",
+        "numpy==2.5.5",
+        "packaging==26.4",
+        "pyarrow==26.0.1",
+        "pydantic==2.14.4",
+        "pydantic-core==2.50.5",
+        "python-dateutil==4.0.0",
+        "tqdm==4.70.1",
+        "typing-extensions==4.16.0",
+        "typing-inspection==0.4.5",
+        "tzdata==2026.6",
+        "urllib3==2.8.0"
+      ],
+      "smoke_seconds": 2.4,
+      "smoke_peak_rss_mb": 209.2,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "lance_top5": [
+          42,
+          4729,
+          9040,
+          472,
+          4734
+        ],
+        "numpy_top5": [
+          42,
+          4729,
+          9040,
+          472,
+          4734
+        ],
+        "build_ms": 63.6,
+        "search_ms": 25.6
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:52:04"
+    },
+    "sentence_transformers": {
+      "name": "sentence_transformers",
+      "install_steps": [
+        {
+          "pkgs": [
+            "torch",
+            "--index-url",
+            "https://download.pytorch.org/whl/cpu"
+          ],
+          "seconds": 38.1,
+          "returncode": 0
+        },
+        {
+          "pkgs": [
+            "sentence-transformers"
+          ],
+          "seconds": 15.8,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 53.9,
+      "venv_mb": 769.6,
+      "freeze": [
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "click==8.5.1",
+        "cloudpickle==3.1.3",
+        "colorama==0.4.6",
+        "filelock==4.2.4",
+        "fsspec==2026.9.0",
+        "h11==0.16.0",
+        "hf-xet==1.8.0",
+        "httpcore2==2.17.0",
+        "httpx2==2.17.0",
+        "huggingface-hub==2.5.0",
+        "idna==3.20",
+        "jinja2==3.1.6",
+        "joblib==1.6.0",
+        "markdown-it-py==4.3.0",
+        "markupsafe==3.0.3",
+        "mdurl==0.1.2",
+        "mpmath==1.3.0",
+        "narwhals==2.30.0",
+        "networkx==3.7",
+        "numpy==2.5.5",
+        "packaging==26.4",
+        "pydantic==2.14.4",
+        "pydantic-core==2.50.5",
+        "pygments==2.21.0",
+        "pyyaml==6.0.4",
+        "regex==2026.11.30",
+        "rich==15.0.0",
+        "safetensors==0.8.0",
+        "scikit-learn==1.9.1",
+        "scipy==1.18.1",
+        "sentence-transformers==6.3.0",
+        "setuptools==78.1.0",
+        "shellingham==1.5.4",
+        "sympy==1.14.0",
+        "threadpoolctl==3.8.0",
+        "tokenizers==0.23.3",
+        "torch==2.15.0+cpu",
+        "tqdm==4.70.1",
+        "transformers==5.24.1",
+        "truststore==0.10.5",
+        "typer==0.29.3",
+        "typing-extensions==4.16.0",
+        "typing-inspection==0.4.5"
+      ],
+      "smoke_seconds": 100.7,
+      "smoke_peak_rss_mb": 1242.2,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "model": "intfloat/multilingual-e5-small",
+        "dim": 384,
+        "load_s": 85.9,
+        "encode_ms_for_texts": 52.4,
+        "n_texts": 5,
+        "scores": [
+          0.8791,
+          0.7876,
+          0.7565,
+          0.678
+        ],
+        "best": 0
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:54:41"
+    },
+    "onnx_embed": {
+      "name": "onnx_embed",
+      "install_steps": [
+        {
+          "pkgs": [
+            "onnxruntime",
+            "tokenizers",
+            "huggingface_hub",
+            "numpy"
+          ],
+          "seconds": 5.0,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 5.0,
+      "venv_mb": 116.7,
+      "freeze": [
+        "anyio==4.16.0",
+        "click==8.5.1",
+        "colorama==0.4.6",
+        "filelock==4.3.2",
+        "flatbuffers==25.12.19",
+        "fsspec==2026.9.0",
+        "h11==0.16.0",
+        "hf-xet==1.8.0",
+        "httpcore2==2.17.0",
+        "httpx2==2.17.0",
+        "huggingface-hub==2.5.0",
+        "idna==3.20",
+        "numpy==2.5.5",
+        "onnxruntime==1.32.0",
+        "packaging==26.4",
+        "protobuf==7.36.2",
+        "pyyaml==6.0.4",
+        "tokenizers==0.23.3",
+        "tqdm==4.70.1",
+        "truststore==0.10.5",
+        "typing-extensions==4.16.0"
+      ],
+      "smoke_seconds": 107.3,
+      "smoke_peak_rss_mb": 1091.3,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "repo": "Xenova/multilingual-e5-small",
+        "download_s": 102.9,
+        "model_quantized_mb": 112.8,
+        "model_fp32_mb": 448.5,
+        "quantized_encode_ms": 1206.4,
+        "quantized_scores": [
+          0.8873,
+          0.7868,
+          0.762,
+          0.7002
+        ],
+        "quantized_best": 0,
+        "quantized_cos_vs_pytorch_min": 0.9924,
+        "fp32_encode_ms": 2062.9,
+        "fp32_scores": [
+          0.8791,
+          0.7876,
+          0.7565,
+          0.678
+        ],
+        "fp32_best": 0,
+        "fp32_cos_vs_pytorch_min": 1.0
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:56:33"
+    },
+    "docling": {
+      "name": "docling",
+      "install_steps": [
+        {
+          "pkgs": [
+            "docling",
+            "fpdf2"
+          ],
+          "seconds": 61.7,
+          "returncode": 0
+        }
+      ],
+      "install_seconds": 61.7,
+      "venv_mb": 1079.8,
+      "freeze": [
+        "accelerate==1.16.0",
+        "annotated-doc==0.0.7",
+        "annotated-types==0.8.0",
+        "anyio==4.16.0",
+        "attrs==26.1.0",
+        "beautifulsoup4==4.15.0",
+        "certifi==2026.11.20",
+        "charset-normalizer==3.5.3",
+        "click==8.5.1",
+        "colorama==0.4.6",
+        "colorlog==6.12.0",
+        "defusedxml==0.7.1",
+        "dill==0.4.1",
+        "doclang==0.10.1",
+        "docling==2.155.0",
+        "docling-core==2.108.0",
+        "docling-ibm-models==4.0.5",
+        "docling-parse==7.28.0",
+        "docling-slim==2.155.0",
+        "et-xmlfile==2.0.0",
+        "faker==40.63.0",
+        "filelock==4.3.2",
+        "filetype==1.2.0",
+        "fonttools==4.69.1",
+        "fpdf2==2.9.0",
+        "fsspec==2026.9.0",
+        "h11==0.16.0",
+        "hf-xet==1.8.0",
+        "httpcore==1.0.9",
+        "httpcore2==2.17.0",
+        "httpx==0.29.0",
+        "httpx2==2.17.0",
+        "huggingface-hub==2.5.0",
+        "idna==3.20",
+        "jinja2==3.1.6",
+        "jsonref==1.1.0",
+        "jsonschema==4.26.0",
+        "jsonschema-specifications==2025.9.1",
+        "langcodes==3.5.1",
+        "latex2mathml==3.81.1",
+        "lxml==6.2.1",
+        "mail-parser==4.12.0",
+        "markdown-it-py==4.3.0",
+        "marko==2.2.5",
+        "markupsafe==3.0.4",
+        "mdurl==0.1.2",
+        "mpire==2.10.2",
+        "mpmath==1.3.0",
+        "multiprocess==0.70.19",
+        "networkx==3.7",
+        "numpy==2.5.5",
+        "olefile==0.47",
+        "omegaconf==2.4.0",
+        "opencv-python-headless==5.1.0.95",
+        "openpyxl==3.1.5",
+        "packaging==26.4",
+        "pandas==3.1.2",
+        "pillow==13.0.0",
+        "pluggy==1.7.0",
+        "polyfactory==3.5.0",
+        "psutil==7.2.2",
+        "pyclipper==1.4.0",
+        "pydantic==2.14.4",
+        "pydantic-core==2.50.5",
+        "pydantic-settings==2.16.3",
+        "pygments==2.21.0",
+        "pylatexenc==2.11",
+        "pypdfium2==5.15.2",
+        "python-dateutil==4.0.0",
+        "python-docx==1.2.0",
+        "python-dotenv==1.2.4",
+        "python-oxmsg==0.0.2",
+        "python-pptx==1.0.2",
+        "pywin32==312",
+        "pyyaml==6.0.4",
+        "rapidocr==3.10.0",
+        "referencing==0.37.0",
+        "regex==2026.11.30",
+        "requests==2.34.2",
+        "rich==15.0.0",
+        "rpds-py==2026.9.1",
+        "rtree==1.4.1",
+        "safetensors==0.8.0",
+        "scipy==1.18.1",
+        "semchunk==3.2.5",
+        "setuptools==84.2.1",
+        "shapely==2.2.0",
+        "shellingham==1.5.4",
+        "six==1.17.0",
+        "soupsieve==4.1.3",
+        "sympy==1.14.0",
+        "tabulate==0.10.0",
+        "tokenizers==0.23.3",
+        "torch==2.15.0",
+        "torchvision==0.29.2",
+        "tqdm==4.70.1",
+        "transformers==5.24.1",
+        "tree-sitter==0.26.1",
+        "tree-sitter-c==0.24.2",
+        "tree-sitter-javascript==0.25.0",
+        "tree-sitter-python==0.25.0",
+        "tree-sitter-typescript==0.23.2",
+        "truststore==0.10.5",
+        "typer==0.27.3",
+        "typing-extensions==4.16.0",
+        "typing-inspection==0.4.5",
+        "tzdata==2026.6",
+        "urllib3==2.8.0",
+        "websockets==17.4",
+        "xlsxwriter==3.3.5"
+      ],
+      "smoke_seconds": 136.0,
+      "smoke_peak_rss_mb": 1089.7,
+      "smoke_returncode": 0,
+      "smoke_result": {
+        "ok": true,
+        "convert_s": 126.4,
+        "chars": 73
+      },
+      "status": "통과",
+      "measured_at": "2026-12-01 19:59:52"
+    }
+  },
+  "machine": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu_count": 24,
+    "ram_gb": 31.4,
+    "python": "3.12 (uv venv)"
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "additionalProperties": false,
+  "description": "문항별 MetricValue를 모은 결과. 분모 5종과 N을 항상 함께 저장한다.",
+  "properties": {
+    "eligible": {
+      "minimum": 0,
+      "title": "Eligible",
+      "type": "integer"
+    },
+    "excluded": {
+      "minimum": 0,
+      "title": "Excluded",
+      "type": "integer"
+    },
+    "failed": {
+      "minimum": 0,
+      "title": "Failed",
+      "type": "integer"
+    },
+    "k": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "K"
+    },
+    "metric_def_version": {
+      "default": "1.0",
+      "title": "Metric Def Version",
+      "type": "string"
+    },
+    "metric_id": {
+      "title": "Metric Id",
+      "type": "string"
+    },
+    "n": {
+      "minimum": 0,
+      "title": "N",
+      "type": "integer"
+    },
+    "scored": {
+      "minimum": 0,
+      "title": "Scored",
+      "type": "integer"
+    },
+    "unsupported": {
+      "minimum": 0,
+      "title": "Unsupported",
+      "type": "integer"
+    },
+    "value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "eligible=0이면 null(—)",
+      "title": "Value"
+    }
+  },
+  "required": [
+    "metric_id",
+    "value",
+    "n",
+    "eligible",
+    "scored",
+    "failed",
+    "unsupported",
+    "excluded"
+  ],
+  "title": "MetricResult",
+  "type": "object"
+}

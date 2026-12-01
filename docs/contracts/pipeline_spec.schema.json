@@ -1,0 +1,97 @@
+{
+  "$defs": {
+    "Lanes": {
+      "additionalProperties": false,
+      "properties": {
+        "offline": {
+          "description": "구축 레인 노드 ID(색인까지)",
+          "items": {
+            "type": "string"
+          },
+          "title": "Offline",
+          "type": "array"
+        },
+        "online": {
+          "description": "질문 레인 노드 ID",
+          "items": {
+            "type": "string"
+          },
+          "title": "Online",
+          "type": "array"
+        }
+      },
+      "title": "Lanes",
+      "type": "object"
+    },
+    "NodeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": true,
+          "title": "Params",
+          "type": "object"
+        },
+        "type": {
+          "description": "예: chunk.paragraph, retrieve.hybrid",
+          "pattern": "^[a-z]+(\\.[a-z0-9_]+)+$",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "title": "NodeSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Builder 캔버스가 저장하고, 엔진과 내보내기 패키지가 그대로 읽는 단일 실행 명세.",
+  "properties": {
+    "edges": {
+      "items": {
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "type": "array"
+      },
+      "title": "Edges",
+      "type": "array"
+    },
+    "lanes": {
+      "$ref": "#/$defs/Lanes"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/$defs/NodeSpec"
+      },
+      "title": "Nodes",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "nodes",
+    "lanes"
+  ],
+  "title": "PipelineSpec",
+  "type": "object"
+}

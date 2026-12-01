@@ -1,0 +1,35 @@
+# 런타임 데이터·비밀·모델 (CLAUDE.md 절대 규칙 8)
+runtime/
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+models/
+cache/
+*.onnx
+*.safetensors
+*.bin
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+
+# 도구
+.vercel/
+.spike-envs/
+.spike-work/
+.coverage
+htmlcov/
+.spike-log.txt

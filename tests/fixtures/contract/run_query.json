@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "run_id": "run_0001",
+  "project_id": "prj_a",
+  "kind": "query",
+  "target": "plv_0001",
+  "config_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "status": "succeeded",
+  "question": "연차 휴가는 1년에 며칠인가요?",
+  "answer": "직원은 매년 15일의 연차 유급휴가를 받는다.",
+  "answer_status": "answered",
+  "citations": [
+    {"id": "c1", "chunk_id": "chk_07", "locator": {"document_id": "doc_hr", "revision_id": "rev_2025", "page": 3, "char_start": 120, "char_end": 168}}
+  ],
+  "stages": [
+    {"name": "retrieve.bm25", "latency_ms": 4.2, "candidates": [
+      {"chunk_id": "chk_07", "rank": 1, "score": 7.31, "score_type": "bm25"},
+      {"chunk_id": "chk_02", "rank": 2, "score": 3.05, "score_type": "bm25"}
+    ]},
+    {"name": "fuse.rrf", "latency_ms": 0.3, "candidates": [
+      {"chunk_id": "chk_07", "rank": 1, "score": 0.0328, "score_type": "rrf",
+       "locator": {"document_id": "doc_hr", "revision_id": "rev_2025", "page": 3, "char_start": 100, "char_end": 900}},
+      {"chunk_id": "chk_02", "rank": 2, "score": 0.0161, "score_type": "rrf"}
+    ]}
+  ],
+  "latency_ms": 18.5,
+  "tokens": null,
+  "cost": null,
+  "cost_is_estimate": false,
+  "error": null
+}

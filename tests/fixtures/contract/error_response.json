@@ -1,0 +1,10 @@
+{
+  "error": {
+    "code": "INDEX_MODEL_MISMATCH",
+    "message": "색인을 만든 임베딩 모델과 지금 모델이 달라 실행할 수 없어요. 재색인하거나 BM25만 사용하세요.",
+    "stage": "retrieve.dense",
+    "retryable": false,
+    "request_id": "req_42",
+    "details": {"index_model": "BAAI/bge-m3", "current_model": "intfloat/multilingual-e5-small"}
+  }
+}
