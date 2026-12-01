@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "MetricStatus": {
+      "enum": [
+        "scored",
+        "failed",
+        "unsupported",
+        "excluded"
+      ],
+      "title": "MetricStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "status": {
+      "$ref": "#/$defs/MetricStatus"
+    },
+    "value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Value"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "MetricValue",
+  "type": "object"
+}

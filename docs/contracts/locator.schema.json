@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "description": "정답 근거·인용·청크의 원문 범위. 청크 ID가 아니라 원문 위치로 저장한다(절대 규칙 4).",
+  "properties": {
+    "char_end": {
+      "description": "끝 오프셋(제외)",
+      "exclusiveMinimum": 0,
+      "title": "Char End",
+      "type": "integer"
+    },
+    "char_start": {
+      "description": "리비전 정규화 텍스트 기준 시작 오프셋(포함)",
+      "minimum": 0,
+      "title": "Char Start",
+      "type": "integer"
+    },
+    "document_id": {
+      "minLength": 1,
+      "title": "Document Id",
+      "type": "string"
+    },
+    "page": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "1부터 시작. 쪽 개념이 없는 형식은 null",
+      "title": "Page"
+    },
+    "revision_id": {
+      "minLength": 1,
+      "title": "Revision Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "document_id",
+    "revision_id",
+    "char_start",
+    "char_end"
+  ],
+  "title": "Locator",
+  "type": "object"
+}

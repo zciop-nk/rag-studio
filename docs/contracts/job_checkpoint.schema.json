@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "description": "긴 작업 조각마다 남기는 체크포인트(PART 11 '긴 작업'). 재실행은 (job_id, seq) 기준 멱등.",
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "cursor": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "다음 조각 시작 위치. null이면 완료",
+      "title": "Cursor"
+    },
+    "done_keys": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Done Keys",
+      "type": "array"
+    },
+    "job_id": {
+      "title": "Job Id",
+      "type": "string"
+    },
+    "partial_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "부분 결과 위치(파일 키 등)",
+      "title": "Partial Ref"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "job_id",
+    "seq",
+    "cursor",
+    "created_at"
+  ],
+  "title": "JobCheckpoint",
+  "type": "object"
+}

@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {"id": "src", "type": "source.snapshot", "params": {"snapshot_id": "snap_001"}},
+    {"id": "chunk", "type": "chunk.paragraph", "params": {"max_chars": 800, "overlap": 100}},
+    {"id": "embed", "type": "embed.st", "params": {"model_id": "intfloat/multilingual-e5-small", "revision": "main"}},
+    {"id": "index", "type": "index.hybrid", "params": {"bm25_tokenizer": "kiwi"}},
+    {"id": "q", "type": "query.input", "params": {}},
+    {"id": "ret", "type": "retrieve.hybrid", "params": {"k": 10, "fusion": "rrf", "rrf_k": 60}},
+    {"id": "ans", "type": "answer.extractive", "params": {"max_sentences": 3}}
+  ],
+  "edges": [["src", "chunk"], ["chunk", "embed"], ["embed", "index"], ["index", "ret"], ["q", "ret"], ["ret", "ans"]],
+  "lanes": {"offline": ["src", "chunk", "embed", "index"], "online": ["q", "ret", "ans"]}
+}
