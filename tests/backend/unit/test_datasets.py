@@ -1,0 +1,233 @@
+"""STEP 06 평가셋: 샘플 가져오기(인용문→locator), 검수 규칙, split 누수 0(완료 조건), 잠금, gold 재매핑, 가져오기, 격리."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs
+from rag_studio.settings import Settings
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def drain(app) -> None:
+    jobs.run_pending(app.state.db, app.state.files)
+
+
+def sample(client: TestClient, app) -> str:
+    pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
+    drain(app)
+    return pid
+
+
+def new_ds(client: TestClient, pid: str, name: str = "기준 평가셋", seed: int = 42) -> str:
+    return client.post(f"/api/v1/projects/{pid}/datasets", json={"name": name, "seed": seed}).json()["data"]["id"]
+
+
+def text_at(client: TestClient, pid: str, g: dict) -> str:
+    return client.get(
+        f"/api/v1/projects/{pid}/sources/{g['document_id']}/revisions/{g['revision_id']}/text",
+        params={"start": g["char_start"], "end": g["char_end"]},
+    ).json()["data"]["text"]
+
+
+def test_import_sample_quotes_to_locators(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    r = client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample").json()["data"]
+    assert r == {"added": 20, "missing_question_rows": 0, "unresolved_quotes": []}
+    cases = client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]
+    q04 = next(c for c in cases if "2024년과 2025년" in c["question"])
+    assert len(q04["gold_locators"]) == 2  # 비교 문항: 두 리비전 문서의 근거
+    for c in cases:
+        assert c["origin"] == "imported" and c["review_status"] == "draft"
+        for g in c["gold_locators"]:
+            assert text_at(client, pid, g).strip()  # 저장된 locator로 원문을 다시 열 수 있다
+    unans = [c for c in cases if not c["answerable"]]
+    assert len(unans) == 2 and all(c["gold_locators"] == [] for c in unans)
+
+
+def test_review_rules(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    c = client.post(f"/api/v1/projects/{pid}/datasets/{did}/cases", json={"question": "연차는 며칠?"}).json()["data"]
+    r = client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "GOLD_REQUIRED"
+    assert (
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "excluded"}).status_code == 422
+    )
+    ok = client.patch(
+        f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "excluded", "exclude_reason": "중복"}
+    )
+    assert ok.json()["data"]["review_status"] == "excluded"
+    u = client.post(
+        f"/api/v1/projects/{pid}/datasets/{did}/cases", json={"question": "주차 요금?", "answerable": False}
+    ).json()["data"]
+    assert (
+        client.patch(f"/api/v1/projects/{pid}/cases/{u['id']}", json={"review_status": "reviewed"}).status_code == 200
+    )
+    doc = client.get(f"/api/v1/projects/{pid}/sources").json()["data"][0]
+    gold = {
+        "document_id": doc["id"],
+        "revision_id": doc["current_revision"]["id"],
+        "page": None,
+        "char_start": 0,
+        "char_end": 5,
+    }
+    r2 = client.post(f"/api/v1/projects/{pid}/cases/{u['id']}/gold-locators", json=gold)
+    assert r2.status_code == 422  # '자료에 없음' 문항에는 근거 불가
+    too_long = gold | {"char_end": 10_000_000}
+    assert client.post(f"/api/v1/projects/{pid}/cases/{c['id']}/gold-locators", json=too_long).status_code == 422
+
+
+def test_split_has_no_leak_and_is_deterministic(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    doc = client.get(f"/api/v1/projects/{pid}/sources").json()["data"][0]
+    gold = {
+        "document_id": doc["id"],
+        "revision_id": doc["current_revision"]["id"],
+        "page": None,
+        "char_start": 0,
+        "char_end": 5,
+    }
+    rows = []
+    for i in range(24):
+        rows.append(
+            {"question": f"질문 {i}번: 규정 {i * 7}조의 적용 범위와 예외는 무엇인가요?", "group_id": f"conv{i // 3}"}
+        )
+    rows.append({"question": "연차 유급휴가는 1년에 며칠을 받나요?"})
+    rows.append({"question": "연차 유급휴가는 1년에 며칠을 받나요??"})  # 거의 같은 질문(누수 후보)
+    ids = []
+    for r in rows:
+        c = client.post(f"/api/v1/projects/{pid}/datasets/{did}/cases", json=r).json()["data"]
+        client.post(f"/api/v1/projects/{pid}/cases/{c['id']}/gold-locators", json=gold)
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
+        ids.append(c["id"])
+    counts = client.post(f"/api/v1/projects/{pid}/datasets/{did}:split").json()["data"]
+    assert sum(counts.values()) == 26 and all(v > 0 for v in counts.values())
+    cases = {c["id"]: c for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]}
+    for g in range(8):
+        assert len({c["split"] for c in cases.values() if c["group_id"] == f"conv{g}"}) == 1  # 대화 그룹은 같은 split
+    assert cases[ids[-1]]["split"] == cases[ids[-2]]["split"]  # 거의 같은 질문도 같은 split
+    assert client.get(f"/api/v1/projects/{pid}/datasets/{did}/leaks").json()["data"]["leaks"] == 0  # split 누수 0
+    first = {i: cases[i]["split"] for i in ids}
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:split")
+    again = {c["id"]: c["split"] for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]}
+    assert again == first  # seed 고정 → 결정적
+
+
+def test_freeze_makes_immutable_and_next_version(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    assert client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["error"]["code"] == "DATASET_EMPTY"
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample")
+    for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]:
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
+    out = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]
+    assert out["frozen"]["frozen"] is True and out["next"]["version"] == 2 and out["next"]["frozen"] is False
+    assert sum(out["frozen"]["splits"].values()) == 20
+    one = client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"][0]
+    r = client.patch(f"/api/v1/projects/{pid}/cases/{one['id']}", json={"question": "바꿈"})
+    assert r.status_code == 423 and r.json()["error"]["code"] == "DATASET_FROZEN"
+    assert client.post(f"/api/v1/projects/{pid}/datasets/{did}/cases", json={"question": "x"}).status_code == 423
+    nxt = out["next"]["id"]
+    assert len(client.get(f"/api/v1/projects/{pid}/datasets/{nxt}/cases").json()["data"]) == 20
+
+
+def test_gold_survives_rechunking(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample")
+    case = next(
+        c for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"] if c["gold_locators"]
+    )
+    maps = []
+    for size in (400, 120):
+        client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": size}})
+        drain(app)
+        snap = client.get(f"/api/v1/projects/{pid}/snapshots").json()["data"][0]["id"]
+        maps.append(
+            client.get(f"/api/v1/projects/{pid}/cases/{case['id']}/mapping", params={"snapshot_id": snap}).json()[
+                "data"
+            ]
+        )
+    assert all(m["status"] == "ok" and m["chunks"] for mm in maps for m in mm)
+    assert maps[0][0]["gold"] == maps[1][0]["gold"]  # gold(원문 범위)는 그대로, 매핑만 다시 계산
+    assert (
+        client.get(f"/api/v1/projects/{pid}/cases/{case['id']}").json()["data"]["gold_locators"]
+        == case["gold_locators"]
+    )
+    # 원문이 바뀌어 새 리비전만 담은 스냅샷 → 재매핑 필요
+    g = case["gold_locators"][0]
+    docs = client.get(f"/api/v1/projects/{pid}/sources").json()["data"]
+    name = next(d["name"] for d in docs if d["id"] == g["document_id"])
+    client.post(
+        f"/api/v1/projects/{pid}/sources", files=[("files", (name, "# 바뀐 원문\n완전히 새 내용입니다.".encode()))]
+    )
+    drain(app)
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={})
+    drain(app)
+    snap = client.get(f"/api/v1/projects/{pid}/snapshots").json()["data"][0]["id"]
+    m = client.get(f"/api/v1/projects/{pid}/cases/{case['id']}/mapping", params={"snapshot_id": snap}).json()["data"]
+    assert m[0]["status"] == "remap_needed"
+
+
+def test_import_csv_jsonl_reports_missing(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    csv_text = (
+        "question,answerable,type,gold_doc,gold_quote\n"
+        "출장 숙박비 한도는?,true,table,03_출장비_정산.md,국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.\n"
+        ",true,fact,,\n"
+        "없는 근거 질문,true,fact,03_출장비_정산.md,이 문장은 문서에 없습니다\n"
+    )
+    r = client.post(f"/api/v1/projects/{pid}/datasets/{did}:import", json={"format": "csv", "text": csv_text}).json()[
+        "data"
+    ]
+    assert r["added"] == 2 and r["missing_question_rows"] == 1 and len(r["unresolved_quotes"]) == 1
+    jl = '{"question": "재택근무는 주 몇 회?", "gold_quotes": [{"doc": "05_재택근무_지침.md", "quote": "재택근무는 주 2회까지"}]}\n{"question": ""}\n'
+    r2 = client.post(f"/api/v1/projects/{pid}/datasets/{did}:import", json={"format": "jsonl", "text": jl}).json()[
+        "data"
+    ]
+    assert r2["added"] == 1 and r2["missing_question_rows"] == 1 and r2["unresolved_quotes"] == []
+    assert (
+        client.post(
+            f"/api/v1/projects/{pid}/datasets/{did}:import", json={"format": "jsonl", "text": "{bad"}
+        ).status_code
+        == 422
+    )
+
+
+def test_isolation(client: TestClient, app):
+    a = sample(client, app)
+    b = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
+    did = new_ds(client, a)
+    c = client.post(f"/api/v1/projects/{a}/datasets/{did}/cases", json={"question": "q"}).json()["data"]
+    assert client.get(f"/api/v1/projects/{b}/cases/{c['id']}").status_code == 404
+    assert client.get(f"/api/v1/projects/{b}/datasets/{did}").status_code == 404
+    bd = new_ds(client, b)
+    bc = client.post(f"/api/v1/projects/{b}/datasets/{bd}/cases", json={"question": "q"}).json()["data"]
+    doc = client.get(f"/api/v1/projects/{a}/sources").json()["data"][0]
+    gold = {
+        "document_id": doc["id"],
+        "revision_id": doc["current_revision"]["id"],
+        "page": None,
+        "char_start": 0,
+        "char_end": 3,
+    }
+    assert client.post(f"/api/v1/projects/{b}/cases/{bc['id']}/gold-locators", json=gold).status_code == 404
