@@ -62,21 +62,25 @@ def check_css(path: Path, text: str) -> list[str]:
     return errs
 
 
+STYLE_OBJ = re.compile(r"style=\{\{(.*?)\}\}", re.S)
+
+
 def check_js(path: Path, text: str) -> list[str]:
+    """TS/TSX는 인라인 스타일 객체(style={{…}}) 안만 검사한다 — 라이브러리 옵션(padding: 0.1 등)은 CSS가 아니다."""
     errs = []
-    for i, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("//"):
-            continue
-        for m in JS_DECL.finditer(line):
+    for sm in STYLE_OBJ.finditer(text):
+        line_no = text.count("\n", 0, sm.start()) + 1
+        body = sm.group(1)
+        for m in JS_DECL.finditer(body):
             prop, val = m.group(1), m.group(2).strip("'\"")
             if "var(--" in val or val in ("0", "auto", "inherit"):
                 continue
             if re.fullmatch(r"-?\d+(\.\d+)?", val) or NUM_LITERAL.search(val):
-                errs.append(f"{path}:{i}: 인라인 {prop}: {m.group(2)} — 토큰 변수 사용")
-        for m in JS_COLOR.finditer(line):
+                errs.append(f"{path}:{line_no}: 인라인 {prop}: {m.group(2)} — 토큰 변수 사용")
+        for m in JS_COLOR.finditer(body):
             val = m.group(2)
             if HEX.search(val) or FUNC_COLOR.search(val) or NAMED.fullmatch(val.strip()):
-                errs.append(f"{path}:{i}: 인라인 {m.group(1)} 색 리터럴 '{val}' — var(--color-*) 사용")
+                errs.append(f"{path}:{line_no}: 인라인 {m.group(1)} 색 리터럴 '{val}' — var(--color-*) 사용")
     return errs
 
 

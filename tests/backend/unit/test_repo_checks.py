@@ -66,6 +66,16 @@ def test_token_lint_allows_token_vars(tmp_path: Path):
     assert lint_tokens.lint([f]) == []
 
 
+def test_token_lint_ignores_non_style_options(tmp_path: Path):
+    # 라이브러리 옵션 객체의 padding(비율)은 CSS가 아니므로 잡지 않는다
+    f = write(
+        tmp_path / "Flow.tsx", "export const X = () => <Flow fitViewOptions={{ padding: 0.1, minZoom: 0.5 }} />;\n"
+    )
+    assert lint_tokens.lint([f]) == []
+    g = write(tmp_path / "Multi.tsx", "export const Y = () => <div\n  style={{\n    fontSize: 13,\n  }}\n/>;\n")
+    assert len(lint_tokens.lint([g])) == 1  # 여러 줄 style 객체도 검사
+
+
 def test_tokens_file_itself_is_skipped(tmp_path: Path):
     f = write(tmp_path / "tokens.css", ":root { --color-bg: #F5F6F7; --fs-body: 13px; }\n")
     assert lint_tokens.lint([tmp_path]) == []

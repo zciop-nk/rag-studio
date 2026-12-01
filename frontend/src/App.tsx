@@ -8,6 +8,7 @@ import { AppSettings } from "./routes/AppSettings";
 import { ProjectHome } from "./routes/ProjectHome";
 import { ProjectSettings } from "./routes/ProjectSettings";
 import { ProjectsPage } from "./routes/ProjectsPage";
+import { BuilderPage } from "./routes/BuilderPage";
 import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
 import { SourcesPage } from "./routes/SourcesPage";
@@ -41,7 +42,8 @@ export function routes() {
         { path: "/projects/:pid/sources", element: <SourcesPage /> },
         { path: "/projects/:pid/sources/:doc/review", element: <ReviewPage /> },
         { path: "/projects/:pid/jobs", element: <JobsPage /> },
-        { path: "/projects/:pid/builder", element: <NotReady what="Builder" step="STEP 04" /> },
+        { path: "/projects/:pid/builder", element: <BuilderPage /> },
+        { path: "/projects/:pid/playground", element: <NotReady what="Playground" step="STEP 05" /> },
         { path: "*", element: <NotFound /> },
       ],
     },
