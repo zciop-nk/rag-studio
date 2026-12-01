@@ -136,8 +136,10 @@ def update_project(s: Session, pid: str, data: ProjectUpdate) -> Project:
 
 
 def has_running_jobs(s: Session, pid: str) -> bool:
-    """실행 중 작업 여부. Job 테이블은 STEP 03에서 생기며, 그 전에는 실행 중 작업이 존재할 수 없다."""
-    return False
+    from ..storage.models_data import Job
+
+    q = select(func.count()).select_from(Job).where(Job.project_id == pid, Job.status.in_(("queued", "running")))
+    return (s.scalar(q) or 0) > 0
 
 
 def archive_project(s: Session, pid: str) -> Project:
@@ -208,20 +210,24 @@ def create_sample(s: Session, files: FileStore | None) -> Project:
         s, files, ProjectCreate(name="샘플 · 가상 사내 규정", modes=["build"], language="ko"), is_sample=True
     )
     if files is not None:
+        from .sources import upload_many
+
         root = resources.files(SAMPLE_PKG)
-        for item in sorted(root.joinpath("docs").iterdir(), key=lambda x: x.name):
-            files.put(p.id, f"sources/{item.name}", item.read_bytes())
+        docs = sorted(root.joinpath("docs").iterdir(), key=lambda x: x.name)
+        upload_many(s, files, p.id, [(d.name, d.read_bytes()) for d in docs])
         files.put(p.id, "datasets/sample_questions.json", root.joinpath("questions.json").read_bytes())
     return p
 
 
-def source_count(files: FileStore | None, pid: str) -> int:
-    return 0 if files is None else len(files.list(pid, "sources/"))
+def source_count(s: Session, pid: str) -> int:
+    from .sources import document_count
+
+    return document_count(s, pid)
 
 
 def overview(s: Session, files: FileStore | None, pid: str) -> Overview:
     p = get_project(s, pid)
-    n_src = source_count(files, pid)
+    n_src = source_count(s, pid)
     base = f"/projects/{pid}"
     if n_src == 0:
         nxt = NextAction(

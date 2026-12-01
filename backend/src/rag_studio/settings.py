@@ -37,6 +37,7 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8765
     static_dir: Path | None = None
+    run_worker: bool = True  # 테스트는 False로 두고 run_pending으로 동기 실행
 
     def __post_init__(self) -> None:
         if self.mode == Mode.LOCAL and self.host not in LOOPBACK:
