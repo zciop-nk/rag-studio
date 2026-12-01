@@ -1,0 +1,320 @@
+// P07 Playground · P08 실행 추적 드로어 · P09 비교 모드
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import * as Dialog from "@radix-ui/react-dialog";
+import { api, ApiError, errorMessage, type CompareResult, type QueryResult, type RunRecord } from "../api/client";
+import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField } from "../components/ui";
+import { Modal } from "../components/Modal";
+import type { VersionInfo } from "../features/builder/types";
+
+const ANSWER_STATUS: Record<string, { tone: "ok" | "warn" | "err" | "neutral"; label: string }> = {
+  answered: { tone: "ok", label: "근거 있음" },
+  abstained: { tone: "warn", label: "보류 — 근거 부족" },
+  error: { tone: "err", label: "생성 오류" },
+};
+
+type CostAsk = { message: string; estimate?: number; remaining?: number };
+
+export function PlaygroundPage() {
+  const { pid = "" } = useParams();
+  const [question, setQuestion] = useState("");
+  const [retrieveOnly, setRetrieveOnly] = useState(false);
+  const [mode, setMode] = useState<"single" | "compare">("single");
+  const [versionId, setVersionId] = useState("");
+  const [compareIds, setCompareIds] = useState<[string, string]>(["", ""]);
+  const [result, setResult] = useState<QueryResult | null>(null);
+  const [compare, setCompare] = useState<CompareResult | null>(null);
+  const [selectedCite, setSelectedCite] = useState<string | null>(null);
+  const [trace, setTrace] = useState<QueryResult | null>(null);
+  const [costAsk, setCostAsk] = useState<CostAsk | null>(null);
+  const [failure, setFailure] = useState<ApiError | null>(null);
+
+  const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<VersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
+  const run = useMutation({
+    mutationFn: (confirm: boolean) =>
+      api.post<QueryResult>(`/projects/${pid}/query`, { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, confirm_cost: confirm }),
+    onMutate: () => {
+      setFailure(null);
+      setSelectedCite(null);
+    },
+    onSuccess: (r) => {
+      setResult(r);
+      setCostAsk(null);
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.body.code === "COST_CONFIRM_REQUIRED") {
+        const d = (e.body.details ?? {}) as { estimate?: number; remaining?: number };
+        setCostAsk({ message: e.body.message, estimate: d.estimate, remaining: d.remaining });
+      } else if (e instanceof ApiError) setFailure(e);
+      else setFailure(new ApiError(0, { code: "NETWORK", message: errorMessage(e), retryable: true, request_id: "-" }));
+    },
+  });
+  const cmp = useMutation({
+    mutationFn: () => api.post<CompareResult>(`/projects/${pid}/query:compare`, { question, version_ids: compareIds, mode: retrieveOnly ? "retrieve" : "answer" }),
+    onSuccess: setCompare,
+    onError: (e) => setFailure(e instanceof ApiError ? e : null),
+  });
+
+  const versionOptions = [{ value: "", label: "활성 버전(없으면 초안)" }, ...(versions.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq}${v.active ? " · 활성" : ""}` }))];
+  const submit = () => {
+    if (!question.trim()) return;
+    if (mode === "compare") cmp.mutate();
+    else run.mutate(false);
+  };
+
+  return (
+    <div className="page page--wide">
+      <header className="page__head">
+        <div>
+          <h1 className="page__title">Playground</h1>
+          <p className="page__sub">질문을 실제 구성으로 실행하고, 답의 근거를 원문에서 확인해요. 모든 실행은 기록으로 남아요.</p>
+        </div>
+        <Segmented<"single" | "compare">
+          label="보기"
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: "single", label: "하나로 실행" },
+            { value: "compare", label: "두 구성 비교" },
+          ]}
+        />
+      </header>
+
+      <Card>
+        <form
+          className="row console"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <input className="input console__q" aria-label="질문" placeholder="예: 연차 휴가는 1년에 며칠인가요?" value={question} onChange={(e) => setQuestion(e.target.value)} />
+          <Button type="submit" variant="primary" disabled={!question.trim() || run.isPending || cmp.isPending}>
+            {run.isPending || cmp.isPending ? "실행 중…" : "실행"}
+          </Button>
+        </form>
+        <div className="row wrap">
+          {mode === "single" ? (
+            <SelectField id="pg-version" label="구성" value={versionId} onChange={(e) => setVersionId(e.target.value)} options={versionOptions} />
+          ) : (
+            <>
+              <SelectField id="pg-a" label="A" value={compareIds[0]} onChange={(e) => setCompareIds([e.target.value, compareIds[1]])} options={[{ value: "", label: "버전 선택" }, ...versionOptions.slice(1)]} />
+              <SelectField id="pg-b" label="B" value={compareIds[1]} onChange={(e) => setCompareIds([compareIds[0], e.target.value])} options={[{ value: "", label: "버전 선택" }, ...versionOptions.slice(1)]} />
+            </>
+          )}
+          <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
+        </div>
+      </Card>
+
+      {failure && <FailureNotice e={failure} pid={pid} />}
+
+      {mode === "single" && result && (
+        <div className="grid-2">
+          <AnswerCard r={result} selected={selectedCite} onCite={setSelectedCite} onTrace={() => setTrace(result)} />
+          <EvidencePanel r={result} selected={selectedCite} pid={pid} />
+        </div>
+      )}
+      {mode === "single" && !result && !failure && (
+        <Card>
+          <EmptyState title="질문을 입력해 실행하세요" body="Builder에서 색인을 만든 구성으로 실행해요. 답이 없으면 지어내지 않고 보류해요." />
+        </Card>
+      )}
+
+      {mode === "compare" && compare && (
+        <>
+          {compare.warning && <Notice tone="warn">{compare.warning}</Notice>}
+          <p className="muted">
+            고정 조건: 같은 질문 · {compare.same_snapshot ? "같은 스냅샷" : "스냅샷 다름"} · 캐시 없음 · 묶음 {compare.group_id}
+          </p>
+          <div className="grid-cols-2">
+            {compare.results.map((res, i) => (
+              <div key={i}>
+                <h2 className="section-title">{i === 0 ? "A" : "B"}</h2>
+                {res.ok ? (
+                  <AnswerCard r={res} selected={null} onCite={() => {}} onTrace={() => setTrace(res)} />
+                ) : (
+                  <Notice tone="err">
+                    {res.error.message} ({res.error.code})
+                  </Notice>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      <TraceDrawer r={trace} onClose={() => setTrace(null)} />
+      <Modal
+        open={!!costAsk}
+        onOpenChange={(o) => !o && setCostAsk(null)}
+        title="비용이 드는 호출이에요"
+        description={costAsk?.message}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCostAsk(null)}>
+              취소
+            </Button>
+            <Button onClick={() => { setCostAsk(null); setRetrieveOnly(true); }}>검색만 실행으로 바꾸기</Button>
+            <Button variant="primary" onClick={() => run.mutate(true)}>
+              약 {costAsk?.estimate?.toLocaleString("ko-KR") ?? "—"}원 쓰고 실행
+            </Button>
+          </>
+        }
+      >
+        <p className="muted">추정값이에요. 실제 비용은 제공자가 돌려준 토큰 수로 기록해요. 남은 한도 {costAsk?.remaining?.toLocaleString("ko-KR") ?? "—"}원.</p>
+      </Modal>
+    </div>
+  );
+}
+
+function FailureNotice({ e, pid }: { e: ApiError; pid: string }) {
+  const code = e.body.code;
+  const next =
+    code === "INDEX_REQUIRED" ? <Link to={`/projects/${pid}/builder`}>Builder에서 색인 만들기</Link> :
+    code === "BUDGET_ZERO" || code === "BUDGET_EXCEEDED" ? <Link to="/settings/budget">비용 한도 보기</Link> :
+    code === "EXTERNAL_BLOCKED" ? <Link to="/settings/security">외부 전송 설정</Link> :
+    code === "PRICE_UNKNOWN" ? <Link to="/settings/models">단가 입력</Link> : null;
+  return (
+    <Notice tone="err">
+      {e.body.message} <span className="mono">({code})</span> {next}
+    </Notice>
+  );
+}
+
+function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected: string | null; onCite: (id: string) => void; onTrace: () => void }) {
+  const run: RunRecord = r.run;
+  const st = run.answer_status ? ANSWER_STATUS[run.answer_status] : null;
+  return (
+    <Card
+      title="답"
+      actions={
+        <>
+          {st ? <Badge tone={st.tone}>{st.label}</Badge> : <Badge>검색만</Badge>}
+          <Button size="sm" onClick={onTrace}>
+            실행 추적
+          </Button>
+        </>
+      }
+    >
+      <p className="muted">{run.question}</p>
+      {run.answer && <p className="answer">{run.answer}</p>}
+      {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}
+      {run.answer_status === "error" && run.error && (
+        <Notice tone="err">
+          {run.error.message} <span className="mono">({run.error.code})</span>
+        </Notice>
+      )}
+      {run.citations.length > 0 && (
+        <div className="row wrap" aria-label="인용">
+          {run.citations.map((c, i) => (
+            <button key={c.id} type="button" className={`cite ${selected === c.chunk_id ? "is-selected" : ""}`} onClick={() => onCite(c.chunk_id)}>
+              [{i + 1}] {c.locator.page ? `${c.locator.page}쪽` : "원문"}
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="muted mono">
+        {run.run_id} · {run.target} · {run.latency_ms?.toFixed(0) ?? "—"} ms · 비용 {run.cost === null ? "0원(유료 호출 없음)" : `${run.cost.toLocaleString("ko-KR")}원${run.cost_is_estimate ? "(추정)" : ""}`}
+      </p>
+    </Card>
+  );
+}
+
+function EvidencePanel({ r, selected, pid }: { r: QueryResult; selected: string | null; pid: string }) {
+  const last = r.run.stages.at(-1);
+  const cited = new Set(r.run.citations.map((c) => c.chunk_id));
+  return (
+    <Card title={r.mode === "retrieve" ? "검색 결과" : "근거"}>
+      <ol className="result-list" aria-label="근거 후보">
+        {(last?.candidates ?? []).map((c) => {
+          const cite = r.run.citations.find((x) => x.chunk_id === c.chunk_id);
+          return (
+            <li key={c.chunk_id} className={selected === c.chunk_id ? "is-selected" : ""}>
+              <span className="row">
+                <Badge>#{c.rank}</Badge>
+                {cited.has(c.chunk_id) && <Badge tone="ok">인용됨</Badge>}
+                {cite && (
+                  <Link to={`/projects/${pid}/sources/${cite.locator.document_id}/review?rev=${cite.locator.revision_id}${cite.locator.page ? `&page=${cite.locator.page}` : ""}`}>원문에서 보기</Link>
+                )}
+              </span>
+              <p className={`result-text ${selected === c.chunk_id ? "evidence" : ""}`}>{r.texts[c.chunk_id] ?? "—"}</p>
+            </li>
+          );
+        })}
+      </ol>
+    </Card>
+  );
+}
+
+function TraceDrawer({ r, onClose }: { r: QueryResult | null; onClose: () => void }) {
+  const [json, setJson] = useState(false);
+  return (
+    <Dialog.Root open={!!r} onOpenChange={(o) => !o && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal__overlay" />
+        <Dialog.Content className="drawer" aria-describedby={undefined}>
+          <Dialog.Title className="modal__title">실행 추적</Dialog.Title>
+          {r && (
+            <>
+              <dl className="kv">
+                <dt>run</dt>
+                <dd className="mono">{r.run.run_id}</dd>
+                <dt>구성</dt>
+                <dd className="mono">{r.run.target}</dd>
+                <dt>config hash</dt>
+                <dd className="mono">{r.run.config_hash.slice(0, 16)}…</dd>
+                <dt>스냅샷·색인</dt>
+                <dd className="mono">
+                  {r.snapshot_id} · {r.index_id}
+                </dd>
+              </dl>
+              <Segmented<"stages" | "json"> label="보기" value={json ? "json" : "stages"} onChange={(v) => setJson(v === "json")} options={[{ value: "stages", label: "단계" }, { value: "json", label: "원시 JSON" }]} />
+              {json ? (
+                <pre className="json">{JSON.stringify(r.run, null, 1)}</pre>
+              ) : (
+                <ol className="stage-list" aria-label="실행 단계">
+                  {r.run.stages.map((st) => (
+                    <li key={st.name} className="stage">
+                      <div className="row">
+                        <strong>{st.name}</strong>
+                        <span className="muted">
+                          후보 {st.candidates.length}개 · {st.latency_ms.toFixed(1)} ms
+                        </span>
+                      </div>
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>순위</th>
+                            <th>점수</th>
+                            <th>청크</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {st.candidates.slice(0, 10).map((c) => (
+                            <tr key={c.chunk_id}>
+                              <td>{c.rank}</td>
+                              <td className="mono">
+                                {c.score_type} {c.score.toFixed(4)}
+                              </td>
+                              <td className="muted">{(r.texts[c.chunk_id] ?? c.chunk_id).slice(0, 60)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <div className="modal__footer">
+                <Dialog.Close asChild>
+                  <Button>닫기</Button>
+                </Dialog.Close>
+              </div>
+            </>
+          )}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

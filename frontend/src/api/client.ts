@@ -291,3 +291,70 @@ export interface JobEventItem {
   data: Record<string, unknown> | null;
   created_at: string;
 }
+
+// ---------------------------------------------------------------- STEP 05 질의·실행 기록
+
+export interface RunCitation {
+  id: string;
+  chunk_id: string;
+  locator: Locator;
+}
+
+export interface RunStage {
+  name: string;
+  latency_ms: number;
+  candidates: { chunk_id: string; rank: number; score: number; score_type: string }[];
+}
+
+export interface RunRecord {
+  run_id: string;
+  project_id: string;
+  kind: string;
+  target: string;
+  config_hash: string;
+  status: "succeeded" | "failed" | "timeout" | "partial" | "cancelled";
+  question: string;
+  answer: string | null;
+  answer_status: "answered" | "abstained" | "error" | null;
+  citations: RunCitation[];
+  stages: RunStage[];
+  latency_ms: number | null;
+  tokens: { tokens_in: number; tokens_out: number } | null;
+  cost: number | null;
+  cost_is_estimate: boolean;
+  error: ApiErrorBody | null;
+}
+
+export interface QueryResult {
+  run: RunRecord;
+  snapshot_id: string;
+  index_id: string;
+  mode: "answer" | "retrieve";
+  notes: Record<string, unknown>[];
+  generation: Record<string, unknown>;
+  texts: Record<string, string>;
+  group_id?: string | null;
+}
+
+export interface CompareResult {
+  group_id: string;
+  same_snapshot: boolean;
+  warning: string | null;
+  results: ({ ok: true } & QueryResult | { ok: false; version_id: string; error: { code: string; message: string } })[];
+}
+
+export interface ProviderItem {
+  id: string;
+  kind: "ollama" | "openai_compat" | "anthropic";
+  base_url: string;
+  api_key_env: string | null;
+  enabled: boolean;
+}
+
+export interface PriceItem {
+  provider_kind: "openai_compat" | "anthropic";
+  model: string;
+  input_per_1k: number;
+  output_per_1k: number;
+  updated_at: string;
+}

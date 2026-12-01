@@ -9,17 +9,10 @@ import { ProjectHome } from "./routes/ProjectHome";
 import { ProjectSettings } from "./routes/ProjectSettings";
 import { ProjectsPage } from "./routes/ProjectsPage";
 import { BuilderPage } from "./routes/BuilderPage";
+import { PlaygroundPage } from "./routes/PlaygroundPage";
 import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
 import { SourcesPage } from "./routes/SourcesPage";
-
-function NotReady({ what, step }: { what: string; step: string }) {
-  return (
-    <div className="page">
-      <EmptyState title={`${what} 화면은 ${step}에서 만들어요`} body="지금은 아직 동작하는 기능이 없어 화면을 비워 뒀어요." actions={<Link to="..">프로젝트 홈으로</Link>} />
-    </div>
-  );
-}
 
 function NotFound() {
   return (
@@ -43,7 +36,7 @@ export function routes() {
         { path: "/projects/:pid/sources/:doc/review", element: <ReviewPage /> },
         { path: "/projects/:pid/jobs", element: <JobsPage /> },
         { path: "/projects/:pid/builder", element: <BuilderPage /> },
-        { path: "/projects/:pid/playground", element: <NotReady what="Playground" step="STEP 05" /> },
+        { path: "/projects/:pid/playground", element: <PlaygroundPage /> },
         { path: "*", element: <NotFound /> },
       ],
     },
