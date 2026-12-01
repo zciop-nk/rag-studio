@@ -16,7 +16,7 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
     items: [
       { path: "", label: "홈" },
       { path: "sources", label: "자료" },
-      { path: "builder", label: "Builder", step: "STEP 04" },
+      { path: "builder", label: "Builder" },
       { path: "playground", label: "Playground", step: "STEP 05" },
     ],
   },

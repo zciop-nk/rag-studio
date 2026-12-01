@@ -502,3 +502,94 @@ legend {
 .kv + .section-title {
   margin-top: var(--space-4);
 }
+
+.builder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: var(--space-5);
+  align-items: start;
+  margin-bottom: var(--space-5);
+}
+
+.builder__canvas {
+  position: relative;
+  height: 520px;
+  padding: 0;
+  overflow: hidden;
+  background-image: radial-gradient(var(--color-canvas-dot) 1px, transparent 1px);
+}
+
+.builder__inspector {
+  max-height: 640px;
+  overflow: auto;
+}
+
+.lane-label {
+  position: absolute;
+  left: var(--space-4);
+  z-index: 5;
+  font-size: var(--fs-caption);
+  color: var(--color-ink-3);
+}
+
+.lane-label--offline {
+  top: var(--space-2);
+}
+
+.lane-label--online {
+  top: 50%;
+}
+
+.flow-node {
+  min-width: 140px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: var(--fs-small);
+}
+
+.flow-node--offline {
+  border-left: 3px solid var(--color-ink-3);
+}
+
+.flow-node--online {
+  border-left: 3px solid var(--color-accent);
+}
+
+.flow-node.is-selected {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.flow-node.is-error {
+  border-color: var(--color-err);
+}
+
+.console {
+  margin-bottom: var(--space-4);
+}
+
+.console__q {
+  flex: 1;
+  height: var(--control-query);
+  font-size: var(--fs-reading);
+}
+
+.stage-list,
+.result-list {
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+}
+
+.stage,
+.result-list li {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.result-text {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-2);
+}
