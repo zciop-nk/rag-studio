@@ -1,0 +1,55 @@
+/* 기본 스타일. 색·글자 크기·간격은 design/tokens.css 변수만 쓴다(scripts/lint_tokens.py로 강제). */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.shell {
+  display: flex;
+  min-width: 1280px;
+  height: 100%;
+}
+
+.shell__sidebar {
+  width: var(--sidebar-w);
+  background: var(--color-sidebar);
+  border-right: 1px solid var(--color-line);
+  padding: var(--space-4);
+}
+
+.shell__brand {
+  color: var(--color-sidebar-ink);
+  font-size: var(--fs-section);
+  line-height: var(--lh-section);
+}
+
+.shell__main {
+  flex: 1;
+  padding: var(--space-7);
+}
+
+.shell__title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+}
+
+.shell__status {
+  margin: 0;
+  color: var(--color-ink-2);
+}
