@@ -1,5 +1,5 @@
 # 런타임 데이터·비밀·모델 (CLAUDE.md 절대 규칙 8)
-runtime/
+/runtime/
 .env
 .env.*
 !.env.example
