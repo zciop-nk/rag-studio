@@ -89,3 +89,21 @@ snapshot:
   short: "특정 시점 문서 묶음의 고정본. 평가·색인의 기준"
   analogy: "사진 찍어 둔 자료"
   when_to_change: "같은 스냅샷끼리만 비교"
+
+metadata_filter:
+  term: "메타데이터 필터"
+  short: "문서 이름·연도 같은 속성 조건에 맞지 않는 후보를 빼는 단계. 뺀 후보와 이유는 실행 추적에 남음"
+  analogy: "검색 결과에서 '2025년 자료만' 체크"
+  when_to_change: "개정본이 섞여 옛 규정이 답에 끼어들 때"
+
+snapshot:
+  term: "스냅샷"
+  short: "자료 버전과 청킹 설정을 고정한 불변 묶음. 색인·평가는 스냅샷 기준으로 실행"
+  analogy: "실험용 교재 판본을 고정해 두기"
+  when_to_change: "자료나 청킹 설정을 바꾼 뒤 새로 만든다"
+
+dry_run:
+  term: "dry-run (시험 실행)"
+  short: "저장하지 않은 초안 구성으로 질문 하나를 실제 엔진에 돌려 보는 것"
+  analogy: "리허설"
+  when_to_change: "노드 설정을 바꿀 때마다 결과 차이를 바로 확인"

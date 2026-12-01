@@ -150,3 +150,23 @@ class VectorIndex:
         meta = json.loads((directory / "vectors.json").read_text(encoding="utf-8"))
         m = np.load(directory / "vectors.npy")
         return cls(meta["model_id"], meta["revision"], meta["dim"], meta["ids"], m)
+
+
+def index_to_bytes(vi: VectorIndex) -> bytes:
+    """VectorIndex → bytes(npz: 행렬 + 메타 JSON). 파일 저장소(로컬·Blob) 공통 형식."""
+    import io
+
+    buf = io.BytesIO()
+    meta = json.dumps(
+        {"v": 1, "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim, "ids": vi.ids}, ensure_ascii=False
+    )
+    np.savez(buf, matrix=vi.matrix, meta=np.frombuffer(meta.encode("utf-8"), dtype=np.uint8))
+    return buf.getvalue()
+
+
+def index_from_bytes(data: bytes) -> VectorIndex:
+    import io
+
+    z = np.load(io.BytesIO(data), allow_pickle=False)
+    meta = json.loads(bytes(z["meta"]).decode("utf-8"))
+    return VectorIndex(meta["model_id"], meta["revision"], meta["dim"], meta["ids"], z["matrix"])

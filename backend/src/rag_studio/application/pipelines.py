@@ -1,0 +1,399 @@
+"""파이프라인 초안·버전·색인·dry-run(P04·P05, STEP 04).
+
+- 프로젝트마다 기본 파이프라인 하나(가이드 모드 템플릿으로 시작). 초안은 etag로 동시 수정을 막는다.
+- 색인은 (스냅샷, 구축 레인 hash)로 식별해 다시 쓴다. 임베딩 모델 ID·revision·차원을 기록하고,
+  실행 때 지금 모델과 다르면 막는다(INDEX_MODEL_MISMATCH).
+- dry-run: 초안을 그대로 실행 엔진(rag_runtime)에 넣어 결과를 보여 준다 → UI 설정 = 엔진 입력(절대 규칙 3).
+"""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import PipelineSpec
+from ..errors import DomainError, NotFoundError
+from ..runtime import engine
+from ..runtime.bm25 import BM25Index
+from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
+from ..runtime.nodes import REGISTRY, SpecError, validate_spec
+from ..storage.files import FileStore
+from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
+from . import jobs
+from .projects import get_project
+
+DEFAULT_NAME = "기본 파이프라인"
+
+
+def guided_template(embedder: str = "onnx.e5_small_q8") -> dict[str, Any]:
+    """가이드 모드 기본 구성: 스냅샷 → BM25·Dense 색인 / 질문 → BM25·Dense 검색 → RRF."""
+    return {
+        "schema_version": 1,
+        "nodes": [
+            {"id": "src", "type": "source.snapshot", "params": {"snapshot_id": ""}},
+            {"id": "bm25_idx", "type": "index.bm25", "params": {"tokenizer": "kiwi", "k1": 1.2, "b": 0.75}},
+            {"id": "dense_idx", "type": "index.dense", "params": {"embedder": embedder}},
+            {"id": "q", "type": "query.input", "params": {}},
+            {"id": "bm25", "type": "retrieve.bm25", "params": {"k": 20}},
+            {"id": "dense", "type": "retrieve.dense", "params": {"k": 20}},
+            {"id": "fuse", "type": "fuse.rrf", "params": {"k": 60, "top": 10}},
+        ],
+        "edges": [
+            ["src", "bm25_idx"],
+            ["src", "dense_idx"],
+            ["q", "bm25"],
+            ["bm25_idx", "bm25"],
+            ["q", "dense"],
+            ["dense_idx", "dense"],
+            ["bm25", "fuse"],
+            ["dense", "fuse"],
+        ],
+        "lanes": {"offline": ["src", "bm25_idx", "dense_idx"], "online": ["q", "bm25", "dense", "fuse"]},
+    }
+
+
+@lru_cache(maxsize=4)
+def _embedder(name: str) -> Embedder:
+    return get_embedder(name)
+
+
+def embedder_factory(name: str) -> Embedder:
+    try:
+        return _embedder(name)
+    except Exception as e:  # noqa: BLE001 — 모델 다운로드·로딩 실패를 사용자 문구로
+        raise DomainError(
+            "MODEL_UNAVAILABLE",
+            f"임베딩 모델을 불러오지 못했어요({name}) — 인터넷 연결을 확인하거나 BM25만 쓰세요",
+            stage="embed",
+            retryable=True,
+            status_code=503,
+        ) from e
+
+
+def parse_spec(raw: dict[str, Any]) -> PipelineSpec:
+    try:
+        return PipelineSpec.model_validate(raw)
+    except ValidationError as e:
+        issues = [
+            {"node": None, "code": "SPEC_INVALID", "message": str(x["msg"]), "loc": [str(v) for v in x["loc"]]}
+            for x in e.errors()
+        ]
+        raise DomainError(
+            "SPEC_INVALID", "파이프라인 구조가 올바르지 않아요", status_code=422, details={"issues": issues}
+        ) from e
+
+
+def get_pipeline(s: Session, pid: str, pl: str = "default") -> Pipeline:
+    get_project(s, pid)
+    if pl == "default":
+        p = s.scalars(select(Pipeline).where(Pipeline.project_id == pid).order_by(Pipeline.id)).first()
+        if p is None:
+            p = Pipeline(
+                id=jobs.new_id("pl"), project_id=pid, name=DEFAULT_NAME, draft_spec=guided_template(), draft_etag=1
+            )
+            s.add(p)
+            s.flush()
+        return p
+    p = s.get(Pipeline, pl)
+    if p is None or p.project_id != pid:
+        raise NotFoundError("파이프라인")
+    return p
+
+
+def draft_out(p: Pipeline) -> dict[str, Any]:
+    spec = parse_spec(p.draft_spec)
+    return {
+        "pipeline_id": p.id,
+        "name": p.name,
+        "etag": p.draft_etag,
+        "spec": p.draft_spec,
+        "config_hash": spec.config_hash(),
+        "offline_hash": spec.config_hash("offline"),
+        "issues": validate_spec(spec),
+        "active_version_id": p.active_version_id,
+    }
+
+
+def put_draft(s: Session, pid: str, pl: str, raw: dict[str, Any], if_match: int | None) -> Pipeline:
+    p = get_pipeline(s, pid, pl)
+    if if_match is not None and if_match != p.draft_etag:
+        raise DomainError(
+            "DRAFT_CONFLICT",
+            "다른 창에서 초안이 바뀌었어요 — 차이를 확인한 뒤 다시 저장하세요",
+            status_code=409,
+            details={"current_etag": p.draft_etag, "current_spec": p.draft_spec},
+        )
+    parse_spec(raw)  # 구조 오류는 저장하지 않는다(레지스트리 문제는 issues로 보여 줌)
+    p.draft_spec, p.draft_etag = raw, p.draft_etag + 1
+    return p
+
+
+def freeze(s: Session, pid: str, pl: str, note: str | None) -> PipelineVersion:
+    p = get_pipeline(s, pid, pl)
+    spec = parse_spec(p.draft_spec)
+    issues = validate_spec(spec)
+    if issues:
+        raise DomainError(
+            "SPEC_INVALID",
+            "검증 오류가 있는 초안은 버전으로 저장할 수 없어요",
+            status_code=422,
+            details={"issues": issues},
+        )
+    seq = (s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0) + 1
+    v = PipelineVersion(
+        id=jobs.new_id("plv"),
+        project_id=pid,
+        pipeline_id=p.id,
+        seq=seq,
+        spec=p.draft_spec,
+        config_hash=spec.config_hash(),
+        offline_hash=spec.config_hash("offline"),
+        note=note,
+    )
+    s.add(v)
+    s.flush()
+    return v
+
+
+def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
+    p = get_pipeline(s, pid, pl)
+    v = s.get(PipelineVersion, version_id)
+    if v is None or v.pipeline_id != p.id:
+        raise NotFoundError("버전")
+    p.active_version_id = v.id
+    return p
+
+
+# ---------------------------------------------------------------- 색인
+
+
+def latest_snapshot(s: Session, pid: str) -> Snapshot:
+    snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+    if snap is None:
+        raise DomainError(
+            "SNAPSHOT_REQUIRED", "스냅샷이 없어요 — 자료 화면에서 스냅샷을 먼저 만드세요", status_code=422
+        )
+    return snap
+
+
+def resolve_snapshot(s: Session, pid: str, spec: PipelineSpec, snapshot_id: str | None) -> Snapshot:
+    sid = (
+        snapshot_id or next((n.params.get("snapshot_id") for n in spec.nodes if n.type == "source.snapshot"), "") or ""
+    )
+    if not sid:
+        return latest_snapshot(s, pid)
+    snap = s.get(Snapshot, sid)
+    if snap is None or snap.project_id != pid:
+        raise NotFoundError("스냅샷")
+    return snap
+
+
+def corpus_of(s: Session, snap: Snapshot) -> list[engine.ChunkRecord]:
+    names = dict(s.execute(select(Document.id, Document.name).where(Document.project_id == snap.project_id)).all())
+    rows = s.scalars(
+        select(Chunk)
+        .where(Chunk.revision_id.in_(snap.revision_ids), Chunk.config_hash == snap.chunk_config_hash)
+        .order_by(Chunk.revision_id, Chunk.seq)
+    )
+    return [
+        engine.ChunkRecord(
+            c.id, c.text, {"document_id": c.document_id, "document": names.get(c.document_id), "page": c.page}
+        )
+        for c in rows
+    ]
+
+
+def find_index(s: Session, pid: str, snapshot_id: str, offline_hash: str) -> IndexRow | None:
+    return s.scalars(
+        select(IndexRow)
+        .where(
+            IndexRow.project_id == pid,
+            IndexRow.snapshot_id == snapshot_id,
+            IndexRow.offline_hash == offline_hash,
+            IndexRow.status == "ready",
+        )
+        .order_by(IndexRow.created_at.desc())
+    ).first()
+
+
+def request_index(s: Session, pid: str, raw_spec: dict[str, Any], snapshot_id: str | None) -> dict[str, Any]:
+    spec = parse_spec(raw_spec)
+    issues = validate_spec(spec)
+    if issues:
+        raise DomainError("SPEC_INVALID", "검증 오류를 먼저 고치세요", status_code=422, details={"issues": issues})
+    snap = resolve_snapshot(s, pid, spec, snapshot_id)
+    existing = find_index(s, pid, snap.id, spec.config_hash("offline"))
+    if existing:
+        return {"index_id": existing.id, "job_id": None, "reused": True}
+    row = IndexRow(
+        id=jobs.new_id("idx"),
+        project_id=pid,
+        snapshot_id=snap.id,
+        offline_hash=spec.config_hash("offline"),
+        offline_spec=raw_spec,
+        status="building",
+        models=[],
+        chunk_count=0,
+    )
+    s.add(row)
+    s.flush()
+    job = jobs.submit(s, pid, "index.build", {"index_id": row.id})
+    row.job_id = job.id
+    return {"index_id": row.id, "job_id": job.id, "reused": False}
+
+
+def _key(index_id: str, name: str) -> str:
+    return f"indexes/{index_id}/{name}"
+
+
+@jobs.handler("index.build")
+def _build(ctx: jobs.JobContext) -> None:
+    files = ctx.files
+    if files is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", stage="index")
+    with ctx.db.session() as s:
+        row = s.get(IndexRow, ctx.params["index_id"])
+        assert row is not None
+        spec = PipelineSpec.model_validate(row.offline_spec)
+        snap = s.get(Snapshot, row.snapshot_id)
+        assert snap is not None
+        corpus = corpus_of(s, snap)
+    if not corpus:
+        raise DomainError("SNAPSHOT_EMPTY", "스냅샷에 청크가 없어요", stage="index", retryable=False)
+    art = engine.new_artifacts(spec, corpus)
+    try:
+        for nid in ctx.items(engine.offline_order(spec)):  # 노드 단위 진행·취소·체크포인트
+            engine.build_node(spec, nid, art, embedder_factory)
+    except Exception:
+        with ctx.db.session() as s:
+            r = s.get(IndexRow, ctx.params["index_id"])
+            if r:
+                r.status = "failed"
+        raise
+    models = []
+    for nid, bm in art.bm25.items():
+        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.bm25.json"), bm.to_json().encode("utf-8"))
+        models.append(
+            {"node": nid, "kind": "bm25", "tokenizer": bm.tokenizer_name, "tokenizer_version": bm.tokenizer_version}
+        )
+    for nid, vi in art.dense.items():
+        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.dense.npz"), index_to_bytes(vi))
+        models.append({"node": nid, "kind": "dense", "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim})
+    files.put(
+        ctx.project_id,
+        _key(ctx.params["index_id"], "corpus.json"),
+        json.dumps([{"id": c.id, "text": c.text, "meta": c.meta} for c in corpus], ensure_ascii=False).encode("utf-8"),
+    )
+    with ctx.db.session() as s:
+        r = s.get(IndexRow, ctx.params["index_id"])
+        assert r is not None
+        r.status, r.models, r.chunk_count = "ready", models, len(corpus)
+    ctx.event("log", f"색인 완료 — 청크 {len(corpus)}개, 산출물 {len(models)}개")
+
+
+def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
+    art = engine.Artifacts(offline_hash=row.offline_hash)
+    for m in row.models:
+        if m["kind"] == "bm25":
+            art.bm25[m["node"]] = BM25Index.from_json(
+                files.get(row.project_id, _key(row.id, f"{m['node']}.bm25.json")).decode()
+            )
+        else:
+            art.dense[m["node"]] = index_from_bytes(files.get(row.project_id, _key(row.id, f"{m['node']}.dense.npz")))
+    corpus = json.loads(files.get(row.project_id, _key(row.id, "corpus.json")))
+    art.corpus = {c["id"]: engine.ChunkRecord(c["id"], c["text"], c["meta"]) for c in corpus}
+    return art
+
+
+def index_out(r: IndexRow) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "snapshot_id": r.snapshot_id,
+        "offline_hash": r.offline_hash,
+        "status": r.status,
+        "models": r.models,
+        "chunk_count": r.chunk_count,
+        "job_id": r.job_id,
+        "created_at": r.created_at,
+    }
+
+
+# ---------------------------------------------------------------- dry-run
+
+
+def dry_run(
+    s: Session, files: FileStore, pid: str, raw_spec: dict[str, Any], question: str, snapshot_id: str | None = None
+) -> dict[str, Any]:
+    spec = parse_spec(raw_spec)
+    issues = validate_spec(spec)
+    base = {
+        "config_hash": spec.config_hash(),
+        "offline_hash": spec.config_hash("offline"),
+        "issues": issues,
+        "order": spec.topological_order(),
+    }
+    if issues:
+        return {**base, "status": "invalid"}
+    snap = resolve_snapshot(s, pid, spec, snapshot_id)
+    row = find_index(s, pid, snap.id, spec.config_hash("offline"))
+    if row is None:
+        return {
+            **base,
+            "status": "needs_index",
+            "snapshot_id": snap.id,
+            "message": "구축 레인에 맞는 색인이 없어요 — 색인을 만들면 바로 실행할 수 있어요",
+        }
+    art = load_artifacts(files, row)
+    try:
+        cands, stages, dropped = engine.run_online(spec, art, question, embedder_factory)
+    except IndexMismatchError as e:
+        raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
+    except SpecError as e:
+        raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
+    return {
+        **base,
+        "status": "ok",
+        "snapshot_id": snap.id,
+        "index_id": row.id,
+        "stages": [
+            {
+                "name": st.name,
+                "latency_ms": st.latency_ms,
+                "candidates": [
+                    {
+                        "chunk_id": c.chunk_id,
+                        "rank": c.rank,
+                        "score": round(c.score, 6),
+                        "score_type": c.score_type.value,
+                        "text": art.corpus[c.chunk_id].text[:300],
+                        "meta": art.corpus[c.chunk_id].meta,
+                    }
+                    for c in st.candidates
+                ],
+            }
+            for st in stages
+        ],
+        "candidates": [c.chunk_id for c in cands],
+        "filter_dropped": dropped,
+    }
+
+
+def node_types() -> list[dict[str, Any]]:
+    return [
+        {
+            "type": n.type,
+            "lane": n.lane,
+            "label": n.label,
+            "description": n.description,
+            "inputs": list(n.inputs),
+            "output": n.output,
+            "glossary": n.glossary,
+            "params_schema": n.schema(),
+        }
+        for n in REGISTRY.values()
+    ]
