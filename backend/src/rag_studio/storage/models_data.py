@@ -209,3 +209,41 @@ class RunRow(Base):
     question: Mapped[str] = mapped_column(Text)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class Dataset(Base):
+    """평가셋 버전. frozen=True면 수정 불가(새 버전으로 잠그기)."""
+
+    __tablename__ = "datasets"
+    __table_args__ = (UniqueConstraint("project_id", "name", "version", name="uq_dataset_name_version"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    frozen: Mapped[bool] = mapped_column(default=False)
+    parent_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    split_seed: Mapped[int] = mapped_column(Integer, default=42)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EvalCaseRow(Base):
+    __tablename__ = "eval_cases"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    dataset_id: Mapped[str] = mapped_column(String(40), ForeignKey("datasets.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    question: Mapped[str] = mapped_column(Text)
+    answerable: Mapped[bool] = mapped_column(default=True)
+    gold_locators: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
+    qtype: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    group_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    split: Mapped[str | None] = mapped_column(String(8), nullable=True)  # train | dev | test
+    origin: Mapped[str] = mapped_column(String(16), default="human")  # human | generated | imported
+    review_status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | reviewed | excluded
+    exclude_reason: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

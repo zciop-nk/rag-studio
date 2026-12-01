@@ -1,0 +1,152 @@
+"""/api/v1/projects/{pid}/datasets · cases (P10·P11)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+from importlib import resources
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends
+from sqlalchemy.orm import Session
+
+from ..application import datasets as svc
+from ..application.projects import get_project
+from ..errors import DomainError
+from ..storage.files import FileStore
+from .deps import db_session, file_store
+
+router = APIRouter(prefix="/api/v1", tags=["datasets"])
+DB = Annotated[Session, Depends(db_session)]
+FS = Annotated[FileStore | None, Depends(file_store)]
+BODY = Annotated[dict[str, Any], Body()]
+
+
+def _fs(fs: FileStore | None) -> FileStore:
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", status_code=503)
+    return fs
+
+
+@router.get("/projects/{pid}/datasets")
+def list_datasets(pid: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.list_datasets(s, pid)}
+
+
+@router.post("/projects/{pid}/datasets", status_code=201)
+def create_dataset(pid: str, s: DB, body: BODY) -> dict[str, Any]:
+    d = svc.create_dataset(s, pid, str(body.get("name", "")), int(body.get("seed", 42)))
+    return {"data": svc.dataset_out(s, d)}
+
+
+@router.get("/projects/{pid}/datasets/{did}")
+def get_dataset(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.dataset_out(s, svc.get_dataset(s, pid, did))}
+
+
+@router.get("/projects/{pid}/datasets/{did}/cases")
+def list_cases(pid: str, did: str, s: DB, status: str | None = None, split: str | None = None) -> dict[str, Any]:
+    svc.get_dataset(s, pid, did)
+    rows = [
+        c for c in svc.cases_of(s, did) if (not status or c.review_status == status) and (not split or c.split == split)
+    ]
+    return {"data": [svc.case_out(c) for c in rows]}
+
+
+@router.post("/projects/{pid}/datasets/{did}/cases", status_code=201)
+def add_case(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": svc.case_out(svc.add_case(s, pid, did, body))}
+
+
+@router.get("/projects/{pid}/cases/{cid}")
+def get_case(pid: str, cid: str, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.case_out(svc.get_case(s, pid, cid))}
+
+
+@router.patch("/projects/{pid}/cases/{cid}")
+def patch_case(pid: str, cid: str, s: DB, body: BODY) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.case_out(svc.update_case(s, pid, cid, body))}
+
+
+@router.post("/projects/{pid}/cases/{cid}/gold-locators", status_code=201)
+def add_gold(pid: str, cid: str, s: DB, body: BODY) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.case_out(svc.add_gold(s, pid, cid, body))}
+
+
+@router.delete("/projects/{pid}/cases/{cid}/gold-locators/{index}")
+def remove_gold(pid: str, cid: str, index: int, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.case_out(svc.remove_gold(s, pid, cid, index))}
+
+
+@router.get("/projects/{pid}/cases/{cid}/mapping")
+def mapping(pid: str, cid: str, snapshot_id: str, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.gold_mapping(s, pid, cid, snapshot_id)}
+
+
+def _rows_from(body: dict[str, Any]) -> list[dict[str, Any]]:
+    if "rows" in body:
+        return list(body["rows"])
+    fmt, text = body.get("format"), str(body.get("text", ""))
+    if fmt == "jsonl":
+        out = []
+        for n, line in enumerate(text.splitlines(), 1):
+            if line.strip():
+                try:
+                    out.append(json.loads(line))
+                except json.JSONDecodeError as e:
+                    raise DomainError("IMPORT_INVALID", f"{n}행이 JSON이 아니에요", status_code=422) from e
+        return out
+    if fmt == "csv":
+        out = []
+        for r in csv.DictReader(io.StringIO(text)):
+            row: dict[str, Any] = {
+                "question": r.get("question"),
+                "type": r.get("type") or None,
+                "group": r.get("group") or None,
+                "reference_answer": r.get("reference_answer") or None,
+                "answerable": str(r.get("answerable", "true")).strip().lower() not in ("false", "0", "no", "아니오"),
+            }
+            if r.get("gold_doc") and r.get("gold_quote"):
+                row["gold_quotes"] = [{"doc": r["gold_doc"], "quote": r["gold_quote"]}]
+            out.append(row)
+        return out
+    raise DomainError("VALIDATION_ERROR", "rows 또는 format(jsonl|csv)+text를 보내세요", status_code=422)
+
+
+@router.post("/projects/{pid}/datasets/{did}:import")
+def import_rows(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str, Any]:
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, _rows_from(body))}
+
+
+@router.post("/projects/{pid}/datasets/{did}:import-sample")
+def import_sample(pid: str, did: str, s: DB, fs: FS) -> dict[str, Any]:
+    """샘플 프로젝트용: 앱에 들어 있는 가상 규정 평가 질문 20개를 가져온다(인용문 → 원문 위치)."""
+    data = json.loads(resources.files("rag_studio.samples").joinpath("questions.json").read_text(encoding="utf-8"))
+    rows = [
+        {"question": q["question"], "answerable": q["answerable"], "type": q["type"], "gold_quotes": q["gold_quotes"]}
+        for q in data["questions"]
+    ]
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:split")
+def split(pid: str, did: str, s: DB) -> dict[str, Any]:
+    d = svc.get_dataset(s, pid, did)
+    svc.editable(d)
+    return {"data": svc.assign_splits(s, d)}
+
+
+@router.get("/projects/{pid}/datasets/{did}/leaks")
+def leaks(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.leak_report(s, pid, did)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:freeze")
+def freeze(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.freeze(s, pid, did)}

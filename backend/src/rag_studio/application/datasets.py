@@ -1,0 +1,428 @@
+"""평가셋(P10·P11, Benchmark Engine): 버전·잠금, 문항, gold locator, split(누수 방지), 가져오기, 청크 재매핑.
+
+- 잠근(frozen) 버전은 수정할 수 없다(423). '새 버전으로 잠그기'는 지금 버전을 잠그고 편집용 다음 버전을 복사해 만든다.
+- split은 그룹 단위: group_id가 같거나 질문이 거의 같은(MinHash 0.9 이상) 문항은 한 그룹으로 묶어 같은 split에 둔다.
+  seed로 결정적이다. 검수 전(draft) 자동 생성 문항은 split·기준 평가에서 빠진다.
+- gold는 원문 범위(locator)로만 저장하고(절대 규칙 4), 청크 매핑은 스냅샷별로 계산한다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import Locator
+from ..errors import DomainError, NotFoundError
+from ..storage.files import FileStore
+from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
+from . import jobs, similarity
+from .projects import get_project
+from .sources import read_text
+
+SPLITS = ("train", "dev", "test")
+SIMILAR_SPLIT = 0.9
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+# ---------------------------------------------------------------- 평가셋
+
+
+def create_dataset(s: Session, pid: str, name: str, seed: int = 42) -> Dataset:
+    get_project(s, pid)
+    name = name.strip()
+    if not name or len(name) > 100:
+        raise DomainError("VALIDATION_ERROR", "평가셋 이름은 1~100자예요", status_code=422)
+    if s.scalars(select(Dataset).where(Dataset.project_id == pid, Dataset.name == name)).first():
+        raise DomainError("DATASET_EXISTS", "같은 이름의 평가셋이 있어요", status_code=409)
+    d = Dataset(id=jobs.new_id("ds"), project_id=pid, name=name, version=1, frozen=False, split_seed=seed)
+    s.add(d)
+    s.flush()
+    return d
+
+
+def get_dataset(s: Session, pid: str, did: str) -> Dataset:
+    d = s.get(Dataset, did)
+    if d is None or d.project_id != pid:
+        raise NotFoundError("평가셋")
+    return d
+
+
+def editable(d: Dataset) -> None:
+    if d.frozen:
+        raise DomainError(
+            "DATASET_FROZEN",
+            f"v{d.version}은 잠긴 버전이라 고칠 수 없어요 — 편집용 다음 버전에서 고치세요",
+            status_code=423,
+        )
+
+
+def cases_of(s: Session, did: str) -> list[EvalCaseRow]:
+    return list(s.scalars(select(EvalCaseRow).where(EvalCaseRow.dataset_id == did).order_by(EvalCaseRow.seq)))
+
+
+def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
+    cs = cases_of(s, d.id)
+    count = {st: sum(1 for c in cs if c.review_status == st) for st in ("draft", "reviewed", "excluded")}
+    splits = {sp: sum(1 for c in cs if c.split == sp and c.review_status == "reviewed") for sp in SPLITS}
+    return {
+        "id": d.id,
+        "name": d.name,
+        "version": d.version,
+        "frozen": d.frozen,
+        "parent_id": d.parent_id,
+        "split_seed": d.split_seed,
+        "created_at": d.created_at,
+        "frozen_at": d.frozen_at,
+        "case_count": len(cs),
+        "review": count,
+        "splits": splits,
+        "generated": sum(1 for c in cs if c.origin == "generated"),
+        "no_gold": sum(1 for c in cs if c.answerable and not c.gold_locators and c.review_status != "excluded"),
+    }
+
+
+def list_datasets(s: Session, pid: str) -> list[dict[str, Any]]:
+    get_project(s, pid)
+    rows = s.scalars(select(Dataset).where(Dataset.project_id == pid).order_by(Dataset.name, Dataset.version.desc()))
+    return [dataset_out(s, d) for d in rows]
+
+
+def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
+    """이 버전을 잠그고(split 고정), 편집용 다음 버전을 복사해 만든다."""
+    d = get_dataset(s, pid, did)
+    editable(d)
+    reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
+    if not reviewed:
+        raise DomainError("DATASET_EMPTY", "검수 완료된 문항이 없어 잠글 수 없어요", status_code=422)
+    assign_splits(s, d)
+    d.frozen, d.frozen_at = True, now()
+    nxt = Dataset(
+        id=jobs.new_id("ds"),
+        project_id=pid,
+        name=d.name,
+        version=d.version + 1,
+        frozen=False,
+        parent_id=d.id,
+        split_seed=d.split_seed,
+    )
+    s.add(nxt)
+    s.flush()
+    for c in cases_of(s, d.id):
+        s.add(
+            EvalCaseRow(
+                id=jobs.new_id("case"),
+                project_id=pid,
+                dataset_id=nxt.id,
+                seq=c.seq,
+                question=c.question,
+                answerable=c.answerable,
+                gold_locators=list(c.gold_locators),
+                reference_answer=c.reference_answer,
+                qtype=c.qtype,
+                group_id=c.group_id,
+                split=c.split,
+                origin=c.origin,
+                review_status=c.review_status,
+                exclude_reason=c.exclude_reason,
+                reviewed_at=c.reviewed_at,
+            )
+        )
+    s.flush()
+    return {"frozen": dataset_out(s, d), "next": dataset_out(s, nxt)}
+
+
+# ---------------------------------------------------------------- 문항
+
+
+def case_out(c: EvalCaseRow) -> dict[str, Any]:
+    return {
+        "id": c.id,
+        "dataset_id": c.dataset_id,
+        "seq": c.seq,
+        "question": c.question,
+        "answerable": c.answerable,
+        "gold_locators": c.gold_locators,
+        "reference_answer": c.reference_answer,
+        "qtype": c.qtype,
+        "group_id": c.group_id,
+        "split": c.split,
+        "origin": c.origin,
+        "review_status": c.review_status,
+        "exclude_reason": c.exclude_reason,
+        "reviewed_at": c.reviewed_at,
+    }
+
+
+def get_case(s: Session, pid: str, cid: str) -> EvalCaseRow:
+    c = s.get(EvalCaseRow, cid)
+    if c is None or c.project_id != pid:
+        raise NotFoundError("문항")
+    return c
+
+
+def add_case(s: Session, pid: str, did: str, data: dict[str, Any], origin: str = "human") -> EvalCaseRow:
+    d = get_dataset(s, pid, did)
+    editable(d)
+    q = str(data.get("question", "")).strip()
+    if not q:
+        raise DomainError("VALIDATION_ERROR", "질문을 입력하세요", status_code=422)
+    seq = (s.scalar(select(func.max(EvalCaseRow.seq)).where(EvalCaseRow.dataset_id == did)) or 0) + 1
+    c = EvalCaseRow(
+        id=jobs.new_id("case"),
+        project_id=pid,
+        dataset_id=did,
+        seq=seq,
+        question=q,
+        answerable=bool(data.get("answerable", True)),
+        gold_locators=[],
+        qtype=data.get("qtype"),
+        reference_answer=data.get("reference_answer"),
+        group_id=data.get("group_id"),
+        origin=origin,
+        review_status="draft",
+    )
+    s.add(c)
+    s.flush()
+    for g in data.get("gold_locators", []) or []:
+        add_gold(s, pid, c.id, g)
+    return c
+
+
+EDITABLE_FIELDS = {"question", "answerable", "reference_answer", "qtype", "group_id"}
+
+
+def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCaseRow:
+    c = get_case(s, pid, cid)
+    editable(s.get(Dataset, c.dataset_id))  # type: ignore[arg-type]
+    for k, v in patch.items():
+        if k in EDITABLE_FIELDS:
+            setattr(c, k, v.strip() if isinstance(v, str) else v)
+        elif k == "review_status":
+            if v not in ("draft", "reviewed", "excluded"):
+                raise DomainError("VALIDATION_ERROR", "검수 상태는 draft·reviewed·excluded예요", status_code=422)
+            if v == "excluded" and not str(patch.get("exclude_reason") or c.exclude_reason or "").strip():
+                raise DomainError("VALIDATION_ERROR", "제외 사유를 입력하세요", status_code=422)
+            if v == "reviewed" and c.answerable and not c.gold_locators:
+                raise DomainError(
+                    "GOLD_REQUIRED",
+                    "답변 가능 문항은 정답 근거를 하나 이상 지정해야 검수를 마칠 수 있어요",
+                    status_code=422,
+                )
+            c.review_status = v
+            c.reviewed_at = now() if v == "reviewed" else c.reviewed_at
+        elif k == "exclude_reason":
+            c.exclude_reason = v
+    if c.answerable is False:
+        c.gold_locators = []
+    _demote_if_gold_missing(c)
+    return c
+
+
+def _demote_if_gold_missing(c: EvalCaseRow) -> None:
+    """검수 완료였더라도 답변 가능인데 근거가 없어지면 다시 검수 전(draft)으로."""
+    if c.review_status == "reviewed" and c.answerable and not c.gold_locators:
+        c.review_status, c.split = "draft", None
+
+
+def add_gold(s: Session, pid: str, cid: str, raw: dict[str, Any]) -> EvalCaseRow:
+    """gold locator 추가: 같은 프로젝트의 리비전이어야 하고, 범위가 원문 길이 안이어야 한다."""
+    c = get_case(s, pid, cid)
+    editable(s.get(Dataset, c.dataset_id))  # type: ignore[arg-type]
+    if not c.answerable:
+        raise DomainError("VALIDATION_ERROR", "‘자료에 없음’ 문항에는 근거를 넣을 수 없어요", status_code=422)
+    loc = Locator.model_validate(raw)
+    rev = s.get(DocumentRevision, loc.revision_id)
+    if rev is None or rev.project_id != pid or rev.document_id != loc.document_id:
+        raise NotFoundError("리비전")
+    if rev.char_count is not None and loc.char_end > rev.char_count:
+        raise DomainError("VALIDATION_ERROR", "근거 범위가 원문 길이를 넘어요", status_code=422)
+    gl = list(c.gold_locators)
+    d = loc.model_dump()
+    if d not in gl:
+        gl.append(d)
+    c.gold_locators = gl
+    return c
+
+
+def remove_gold(s: Session, pid: str, cid: str, index: int) -> EvalCaseRow:
+    c = get_case(s, pid, cid)
+    editable(s.get(Dataset, c.dataset_id))  # type: ignore[arg-type]
+    gl = list(c.gold_locators)
+    if not 0 <= index < len(gl):
+        raise NotFoundError("근거")
+    gl.pop(index)
+    c.gold_locators = gl
+    _demote_if_gold_missing(c)
+    return c
+
+
+def gold_mapping(s: Session, pid: str, cid: str, snapshot_id: str) -> list[dict[str, Any]]:
+    """gold별로 이 스냅샷에서 겹치는 청크(재매핑). 스냅샷에 리비전이 없으면 '재매핑 필요'."""
+    c = get_case(s, pid, cid)
+    snap = s.get(Snapshot, snapshot_id)
+    if snap is None or snap.project_id != pid:
+        raise NotFoundError("스냅샷")
+    out = []
+    for g in c.gold_locators:
+        loc = Locator.model_validate(g)
+        if loc.revision_id not in snap.revision_ids:
+            out.append({"gold": g, "status": "remap_needed", "chunks": []})
+            continue
+        rows = s.scalars(
+            select(Chunk)
+            .where(
+                Chunk.revision_id == loc.revision_id,
+                Chunk.config_hash == snap.chunk_config_hash,
+                Chunk.char_start < loc.char_end,
+                Chunk.char_end > loc.char_start,
+            )
+            .order_by(Chunk.seq)
+        )
+        out.append({"gold": g, "status": "ok", "chunks": [{"id": r.id, "seq": r.seq} for r in rows]})
+    return out
+
+
+# ---------------------------------------------------------------- split (누수 방지)
+
+
+def _groups(cases: list[EvalCaseRow]) -> dict[str, str]:
+    """case_id → 그룹 키. group_id가 같거나 질문이 거의 같으면 같은 그룹(union-find)."""
+    parent = {c.id: c.id for c in cases}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    by_group: dict[str, str] = {}
+    for c in cases:
+        if c.group_id:
+            if c.group_id in by_group:
+                union(c.id, by_group[c.group_id])
+            else:
+                by_group[c.group_id] = c.id
+    sigs = {c.id: similarity.minhash(c.question) for c in cases}
+    ids = [c.id for c in cases]
+    for i, a in enumerate(ids):
+        for b in ids[i + 1 :]:
+            if similarity.estimate_jaccard(sigs[a], sigs[b]) >= SIMILAR_SPLIT:
+                union(a, b)
+    return {c.id: find(c.id) for c in cases}
+
+
+def assign_splits(s: Session, d: Dataset, ratios: tuple[float, float, float] = (0.6, 0.2, 0.2)) -> dict[str, int]:
+    """검수 완료 문항에 split을 정한다(그룹 단위, seed 결정적). 검수 전·제외 문항은 split 없음."""
+    reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
+    for c in cases_of(s, d.id):
+        if c.review_status != "reviewed":
+            c.split = None
+    groups = _groups(reviewed)
+    keys = sorted(set(groups.values()), key=lambda g: hashlib.sha256(f"{d.split_seed}:{g}".encode()).hexdigest())
+    n = len(keys)
+    cut1, cut2 = round(n * ratios[0]), round(n * (ratios[0] + ratios[1]))
+    split_of = {g: ("train" if i < cut1 else "dev" if i < cut2 else "test") for i, g in enumerate(keys)}
+    for c in reviewed:
+        c.split = split_of[groups[c.id]]
+    s.flush()
+    return {sp: sum(1 for c in reviewed if c.split == sp) for sp in SPLITS}
+
+
+def leak_report(s: Session, pid: str, did: str) -> dict[str, Any]:
+    """split 누수 검사: 같은 그룹이 여러 split에 있거나 거의 같은 질문(0.9 이상)이 다른 split에 있으면 보고."""
+    d = get_dataset(s, pid, did)
+    rows = [c for c in cases_of(s, d.id) if c.split]
+    group_split: dict[str, set[str]] = {}
+    for c in rows:
+        if c.group_id:
+            group_split.setdefault(c.group_id, set()).add(c.split or "")
+    groups = {g: sorted(v) for g, v in group_split.items() if len(v) > 1}
+    sigs = {c.id: similarity.minhash(c.question) for c in rows}
+    similar = []
+    for i, a in enumerate(rows):
+        for b in rows[i + 1 :]:
+            if a.split != b.split and similarity.estimate_jaccard(sigs[a.id], sigs[b.id]) >= SIMILAR_SPLIT:
+                similar.append({"a": a.id, "b": b.id, "splits": [a.split, b.split]})
+    return {"group_leaks": groups, "similar_across_splits": similar, "leaks": len(groups) + len(similar)}
+
+
+# ---------------------------------------------------------------- 가져오기 (인용문 → locator)
+
+
+def locate_quote(s: Session, files: FileStore, pid: str, doc_name: str, quote: str) -> dict[str, Any] | None:
+    """문서 이름 + 인용문으로 현재 리비전 정규화 텍스트에서 위치를 찾는다(공백 차이 무시). 못 찾으면 None."""
+    doc = s.scalars(
+        select(Document).where(Document.project_id == pid, Document.name == doc_name, Document.deleted_at.is_(None))
+    ).first()
+    if doc is None or not doc.current_revision_id:
+        return None
+    rev = s.get(DocumentRevision, doc.current_revision_id)
+    if rev is None or rev.parse_status != "parsed":
+        return None
+    text = read_text(files, pid, rev.id)
+    words = quote.split()
+    if not words:
+        return None
+    m = re.search(r"\s+".join(re.escape(w) for w in words), text)  # 줄바꿈·공백 차이는 무시하고 원문 위치를 그대로
+    if m is None:
+        return None
+    start, end = m.start(), m.end()
+    page = None
+    blocks = (
+        json.loads(files.get(pid, f"parsed/{rev.id}/blocks.json"))
+        if files.exists(pid, f"parsed/{rev.id}/blocks.json")
+        else []
+    )
+    for b in blocks:
+        if b["locator"]["char_start"] <= start < b["locator"]["char_end"]:
+            page = b.get("page")
+            break
+    return {"document_id": doc.id, "revision_id": rev.id, "page": page, "char_start": start, "char_end": end}
+
+
+def import_rows(s: Session, files: FileStore, pid: str, did: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """행: {question, answerable?, type?, group?, reference_answer?, gold_quotes?[{doc, quote}]}.
+    질문 없는 행은 건너뛰고 수를 보고한다. 찾지 못한 인용문도 보고한다(문항은 근거 없이 draft로)."""
+    d = get_dataset(s, pid, did)
+    editable(d)
+    added, missing_q, unresolved = 0, 0, []
+    for i, r in enumerate(rows, 1):
+        q = str(r.get("question") or "").strip()
+        if not q:
+            missing_q += 1
+            continue
+        c = add_case(
+            s,
+            pid,
+            did,
+            {
+                "question": q,
+                "answerable": r.get("answerable", True),
+                "qtype": r.get("type"),
+                "group_id": r.get("group") or r.get("group_id"),
+                "reference_answer": r.get("reference_answer"),
+            },
+            origin="imported",
+        )
+        for gq in r.get("gold_quotes") or []:
+            loc = locate_quote(s, files, pid, str(gq.get("doc", "")), str(gq.get("quote", "")))
+            if loc is None:
+                unresolved.append({"row": i, "doc": gq.get("doc"), "quote": str(gq.get("quote", ""))[:60]})
+            elif c.answerable:
+                add_gold(s, pid, c.id, loc)
+        added += 1
+    return {"added": added, "missing_question_rows": missing_q, "unresolved_quotes": unresolved}
