@@ -1,0 +1,260 @@
+"""질의 실행(P07·P08·P09): 검색(rag_runtime 엔진) → 답변 생성 → 인용 검증 → Run·Trace 저장(추가만).
+
+- 대상 구성: version_id → 활성 버전 → 초안 순.
+- 유료 LLM은 budget.gate를 통과해야만 호출한다(통과 못 하면 Run 없이 오류, 호출 0회).
+- 생성 단계도 Trace의 마지막 Stage로 남기며, 그 후보 = 생성 입력(근거). 인용은 이 안에 있어야 한다.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import (
+    AnswerStatus,
+    Candidate,
+    Citation,
+    ErrorBody,
+    Locator,
+    Run,
+    RunKind,
+    RunStatus,
+    ScoreType,
+    Stage,
+    TokenUsage,
+)
+from ..errors import DomainError, NotFoundError
+from ..runtime import engine, llm
+from ..runtime import generate as gen
+from ..runtime.dense import IndexMismatchError
+from ..runtime.nodes import SpecError, params_of, validate_spec
+from ..storage.files import FileStore
+from ..storage.models_data import Chunk, Pipeline, PipelineVersion, RunRow
+from . import budget, jobs, pipelines
+from .pipelines import find_index, get_pipeline, load_artifacts, parse_spec, resolve_snapshot
+
+TRANSPORT: httpx.BaseTransport | None = None  # 테스트에서 제공자 HTTP 응답을 재현할 때만 바꾼다
+
+
+def resolve_target(s: Session, pid: str, version_id: str | None) -> tuple[dict[str, Any], str]:
+    if version_id:
+        v = s.get(PipelineVersion, version_id)
+        if v is None or v.project_id != pid:
+            raise NotFoundError("파이프라인 버전")
+        return v.spec, v.id
+    p: Pipeline = get_pipeline(s, pid)
+    if p.active_version_id:
+        v = s.get(PipelineVersion, p.active_version_id)
+        if v:
+            return v.spec, v.id
+    return p.draft_spec, f"draft:{p.draft_etag}"
+
+
+def _evidence(
+    cands: list[Candidate], art: engine.Artifacts, notes: list[dict[str, Any]], k: int
+) -> list[gen.EvidenceItem]:
+    ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
+    out = []
+    for c in cands[:k]:
+        ids = ctx.get(c.chunk_id, [c.chunk_id])
+        out.append(gen.EvidenceItem(c.chunk_id, "\n".join(art.corpus[i].text for i in ids if i in art.corpus)))
+    return out
+
+
+def run_query(
+    s: Session,
+    files: FileStore,
+    pid: str,
+    question: str,
+    *,
+    version_id: str | None = None,
+    mode: str = "answer",
+    confirm_cost: bool = False,
+    group_id: str | None = None,
+) -> dict[str, Any]:
+    question = question.strip()
+    if not question:
+        raise DomainError("VALIDATION_ERROR", "질문을 입력하세요", status_code=422)
+    raw, target = resolve_target(s, pid, version_id)
+    spec = parse_spec(raw)
+    issues = validate_spec(spec)
+    if issues:
+        raise DomainError(
+            "SPEC_INVALID",
+            "구성에 검증 오류가 있어요 — Builder에서 고치세요",
+            status_code=422,
+            details={"issues": issues},
+        )
+    snap = resolve_snapshot(s, pid, spec, None)
+    row = find_index(s, pid, snap.id, spec.config_hash("offline"))
+    if row is None:
+        raise DomainError(
+            "INDEX_REQUIRED",
+            "이 구성에 맞는 색인이 없어요 — Builder에서 색인을 만든 뒤 실행하세요",
+            status_code=409,
+            stage="retrieve",
+        )
+    art = load_artifacts(files, row)
+    t0 = time.perf_counter()
+    try:
+        cands, stages, notes = engine.run_online(spec, art, question, pipelines.embedder_factory)
+    except IndexMismatchError as e:
+        raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
+    except SpecError as e:
+        raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
+
+    answer_node = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
+    answer: str | None = None
+    ans_status: AnswerStatus | None = None
+    cites: list[str] = []
+    err: dict[str, Any] | None = None
+    tokens: TokenUsage | None = None
+    cost: float | None = None
+    gen_notes: dict[str, Any] = {}
+    if mode == "answer" and answer_node is not None:
+        p: Any = params_of(spec, answer_node.id)
+        evidence = _evidence(cands, art, notes, p.evidence_k)
+        g0 = time.perf_counter()
+        if answer_node.type == "answer.extractive":
+            res = gen.extractive(question, evidence, p.max_sentences, p.min_overlap)
+        else:
+            prov = budget.provider(s, p.provider_id)
+            msgs = gen.build_messages(question, evidence)
+            info = budget.gate(s, pid, prov, p.model, "\n".join(m["content"] for m in msgs), p.max_tokens, confirm_cost)
+            cfg = llm.ProviderConfig(prov.kind, prov.base_url, p.model, prov.api_key_env)
+            try:
+                reply = llm.chat(cfg, msgs, p.max_tokens, p.temperature, transport=TRANSPORT)
+                res = gen.parse_llm_answer(reply.text, evidence)
+                if reply.tokens_in is not None and reply.tokens_out is not None:
+                    tokens = TokenUsage(tokens_in=reply.tokens_in, tokens_out=reply.tokens_out)
+                cost = budget.record(s, pid, prov, p.model, reply.tokens_in, reply.tokens_out)
+                if prov.paid and cost is None:
+                    gen_notes["cost_note"] = "토큰 수를 받지 못해 비용은 미측정(—)"
+            except llm.LLMError as e:
+                res = gen.GenResult(
+                    None,
+                    [],
+                    "error",
+                    error={"code": e.code, "message": e.message, "stage": "generate", "retryable": e.retryable},
+                )
+            gen_notes["budget"] = info
+        forged = gen.verify_citations(res.citations, [e.chunk_id for e in evidence])
+        if forged:
+            res = gen.GenResult(
+                None,
+                [],
+                "error",
+                error={
+                    "code": "CITATION_FORGED",
+                    "message": "검색 후보에 없는 근거를 인용해 답을 막았어요",
+                    "stage": "generate",
+                    "retryable": True,
+                },
+            )
+        answer, cites, err = res.answer, res.citations, res.error
+        ans_status = AnswerStatus(res.status)
+        gen_notes.update(res.notes)
+        stages.append(
+            Stage(
+                name=f"{answer_node.id}:{answer_node.type}",
+                latency_ms=round((time.perf_counter() - g0) * 1000, 3),
+                candidates=[
+                    Candidate(chunk_id=e.chunk_id, rank=i, score=0.0, score_type=ScoreType.RRF)
+                    for i, e in enumerate(evidence, 1)
+                ],
+            )
+        )
+
+    locs = {c.id: c for c in s.scalars(select(Chunk).where(Chunk.id.in_(cites)))} if cites else {}
+    citations = [
+        Citation(
+            id=f"c{i}",
+            chunk_id=cid,
+            locator=Locator(
+                document_id=locs[cid].document_id,
+                revision_id=locs[cid].revision_id,
+                page=locs[cid].page,
+                char_start=locs[cid].char_start,
+                char_end=locs[cid].char_end,
+            ),
+        )
+        for i, cid in enumerate(cites, 1)
+        if cid in locs
+    ]
+    run_id = jobs.new_id("run")
+    status = RunStatus.PARTIAL if ans_status == AnswerStatus.ERROR else RunStatus.SUCCEEDED
+    run = Run(
+        run_id=run_id,
+        project_id=pid,
+        kind=RunKind.QUERY,
+        target=target,
+        config_hash=spec.config_hash(),
+        status=status,
+        question=question,
+        answer=answer,
+        answer_status=ans_status,
+        citations=citations,
+        stages=stages,
+        latency_ms=round((time.perf_counter() - t0) * 1000, 3),
+        tokens=tokens,
+        cost=cost,
+        cost_is_estimate=cost is not None,
+        error=ErrorBody(
+            request_id=run_id, **{k: v for k, v in err.items() if k in ("code", "message", "stage", "retryable")}
+        )
+        if err
+        else None,
+    )
+    payload = run.model_dump(mode="json")
+    extra = {
+        "snapshot_id": snap.id,
+        "index_id": row.id,
+        "mode": mode,
+        "notes": notes,
+        "generation": gen_notes,
+        "texts": {
+            c.chunk_id: art.corpus[c.chunk_id].text for st in stages for c in st.candidates if c.chunk_id in art.corpus
+        },
+    }
+    s.add(
+        RunRow(
+            id=run_id,
+            project_id=pid,
+            kind="query",
+            group_id=group_id,
+            target=target,
+            config_hash=run.config_hash,
+            status=status.value,
+            answer_status=ans_status.value if ans_status else None,
+            question=question,
+            payload={"run": payload, **extra},
+        )
+    )
+    return {"run": payload, **extra}
+
+
+def get_run(s: Session, pid: str, run_id: str) -> dict[str, Any]:
+    r = s.get(RunRow, run_id)
+    if r is None or r.project_id != pid:
+        raise NotFoundError("실행 기록")
+    return {**r.payload, "group_id": r.group_id, "created_at": r.created_at}
+
+
+def list_runs(s: Session, pid: str, limit: int = 50) -> list[dict[str, Any]]:
+    rows = s.scalars(select(RunRow).where(RunRow.project_id == pid).order_by(RunRow.created_at.desc()).limit(limit))
+    return [
+        {
+            "id": r.id,
+            "question": r.question,
+            "status": r.status,
+            "answer_status": r.answer_status,
+            "target": r.target,
+            "group_id": r.group_id,
+            "created_at": r.created_at,
+        }
+        for r in rows
+    ]

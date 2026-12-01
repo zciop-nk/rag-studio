@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .providers import PricingSettings, ProvidersSettings
+
 HOST_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$")
 
 
@@ -57,8 +59,10 @@ class SecuritySettings(_Section):
         return sorted(set(out))
 
 
-SECTIONS: dict[str, type[_Section]] = {
+SECTIONS: dict[str, type[BaseModel]] = {
     "general": GeneralSettings,
     "budget": BudgetSettings,
     "security": SecuritySettings,
+    "providers": ProvidersSettings,
+    "pricing": PricingSettings,
 }
