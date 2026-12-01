@@ -1,6 +1,6 @@
-# RAG STUDIO — 통합 제품 기획 및 개발 명세 v3.0
+# RAG STUDIO — 통합 제품 기획 및 개발 명세 v3.1
 
-> 2026.12.01 · 개발 기준안 · zciop-nk/rag-studio · Claude Code 개발 + 소유자 검수 · Windows 로컬 + 개인 원격 서버
+> 2026.12.01 · 개발 기준안 · zciop-nk/rag-studio · Claude Code 개발 + 소유자 검수 · Windows 로컬 + Vercel 배포(나만 사용) · v3.1: 배포 방식 변경(개인 원격 서버 → Vercel)
 > 디자인 A 확정 · P0/P1/P2 구분 없이 전 기능 구현 · 화면 시안의 데이터는 모두 가상 예시이며 실측이 아니다. 시안 이미지는 인계 패키지 design/screens에 있다.
 
 **표기**: 유지 / 개정·구체화 / 신규 / 가설·부분 / 미검증 / ✓(이번 조사에서 공식 출처로 확인)
@@ -40,10 +40,10 @@
 | 제품 기능 | Builder · Evaluator · Optimizer · Exporter (4) | 유지 |
 | 공통 엔진 | Data · Retrieval · Context · Reasoning · Benchmark · Evaluation · Experiment · Operation (8) — 단일 Python 앱 안의 모듈 | 유지 |
 | 차별점(가설) | ① UI 노드 설정과 실행 엔진이 같은 PipelineSpec을 쓴다 ② 근거를 청크가 아니라 원문 위치로 저장해 청킹 실험에도 정답이 깨지지 않는다 ③ 내보낸 결과물이 Studio와 같은 결과를 내는지 실행으로 검증한다 ④ 학습 중인 사용자를 위한 추천·도움말·통계 검정이 작업 흐름 안에 있다 | 신규 |
-| 사용 형태 | 로컬(내 PC) + 개인 원격 서버(어디서든 접속, 소유자 1명). 같은 코드·같은 저장 방식 | 신규 |
+| 사용 형태 | 로컬(내 PC · SQLite · 로컬 모델 · 127.0.0.1) + Vercel 배포(나 혼자 어디서든 사용, 소유자 1명). 같은 코드, 저장·작업 백엔드와 접근 계층만 어댑터로 교체 | 개정(v3.1) |
 | 완료의 정의 | 프로젝트 하나에서 구축(또는 외부 연결) → 기준 평가 → 실패 분석 → 실험 → 승인 → 독립 실행 검증까지 실제 기록이 남는 것 | 유지 |
 | 하지 않는 것 | 다중 사용자·팀·조직·결제, 실시간 로컬↔서버 동기화, 외부 RAG 내부 설정 변경, 특정 대회 전용 기능(어댑터로만) | 개정 |
-| 비용 정책 | API 기본 0원. 로컬 검색·추출형 답변만으로 핵심 흐름 동작. 원격 서버는 집 PC면 추가 0원, VM이면 호스팅비 별도. 유료 API는 한도와 실행 전 확인 | 개정 |
+| 비용 정책 | API 기본 0원. 로컬 검색·추출형 답변만으로 핵심 흐름 동작. Vercel은 Hobby 무료 한도 안에서만 사용(유료 플랜 자동 전환 없음). 한도에 가까워지면 앱이 경고(Active CPU 사용량, Blob·DB 용량 — PART 11 기준). 유료 API(임베딩 API 포함)는 기존 규칙대로 한도와 실행 전 확인 | 개정(v3.1) |
 | 개발 방식 | Claude Code가 STEP 단위로 전체 개발, 소유자가 STEP마다 검수·승인. 저장소 zciop-nk/rag-studio(비공개, 현재 비어 있음) | 개정 |
 
 > 태그 범례 — 유지: v1.0 결정 그대로 · 구체화/개정: 내용을 바꾸거나 상세화 · 신규: v2.0 이후 추가 · 가설: 검증 전 · 미검증: 설치·실행으로 확인하지 않음
@@ -81,7 +81,7 @@ v3.0부터 P0·P1·P2 구분을 없앴다. 요청서의 모든 기능이 구현 
 | 4 | UI 설정 = 실행 엔진 입력 = 내보내기 입력 (같은 PipelineSpec) |
 | 5 | 정답 근거는 원문 위치(locator)로 저장 |
 | 6 | 유료 호출·외부 전송은 기본 차단, 실행 전 확인 |
-| 7 | 로컬과 원격은 같은 코드·같은 저장 방식, 차이는 접속·인증 계층뿐 |
+| 7 | 로컬과 Vercel은 같은 코드. 차이는 저장 어댑터(SQLite+폴더 ↔ Postgres+Blob)·작업 백엔드(로컬 worker ↔ Queues/Workflows)·접근 계층뿐 |
 | 8 | 확인하지 않은 사실·실행하지 않은 테스트를 완료로 쓰지 않는다 |
 
 #### 기능 × 구현 STEP
@@ -95,7 +95,7 @@ v3.0부터 P0·P1·P2 구분을 없앴다. 요청서의 모든 기능이 구현 
 | 맥락·추론 | 대화 이력·재작성·주제 전환, 시간 필터·분해·충돌·multi-hop·적응형 검색 | 10 |
 | 학습 지원 | 추천 구성 마법사, 개념 도움말, 지표 해설 | 11 |
 | 공통·운영 | 프로젝트·Job·이력, 앱 설정 11개 영역, 모델 라이브러리, 백업, 템플릿, ⌘K | 02 · 03 · 12 · 13 |
-| 원격 접속 | 소유자 인증(패스키·TOTP), 사설망/HTTPS 배포, 보안 기준 | 14 |
+| Vercel 배포 | Deployment Protection + 앱 소유자 세션, 저장 어댑터(Postgres·Blob), 300초 단위 작업 분할·체크포인트, .rsproj 업로드, Hobby 한도 경고, 일일 백업 | 01 · 14 |
 
 
 ## PART 02. 사용자 과업 및 UX 리서치
@@ -316,7 +316,7 @@ v3.0부터 P0·P1·P2 구분을 없앴다. 요청서의 모든 기능이 구현 
 
 전역(이 PC 전체)과 프로젝트 내부를 분리했다. 프로젝트 내부 메뉴는 ‘작업 · 품질 · 운영’ 세 그룹으로 과업 순서를 따른다.
 
-전역: A01 로그인(원격), G01(+G01-E) 모든 프로젝트, G02 새 프로젝트(모달), G03 템플릿, G04 명령 팔레트, G05 개념 도움말, ST01~ST11 앱 설정
+전역: A01 소유자 확인(Vercel), G01(+G01-E) 모든 프로젝트, G02 새 프로젝트(모달), G03 템플릿, G04 명령 팔레트, G05 개념 도움말, ST01~ST11 앱 설정
 프로젝트·작업: P01 홈, P02 자료(P03 Split View), P04 Builder(P04-W 추천 구성, P05 인스펙터, P06 버전 비교), P07 Playground(P08 추적, P09 비교)
 프로젝트·품질: P10 평가셋(P11 검수), P12 평가 실행, P13 결과, P14 실패 분석, P15 실험, P16 최적화, P17 외부 RAG
 프로젝트·운영: P18 실행 이력(P18-E), P19 내보내기, P20 프로젝트 설정
@@ -326,7 +326,7 @@ v3.0부터 P0·P1·P2 구분을 없앴다. 요청서의 모든 기능이 구현 
 | 무엇 | 이 PC의 자원·연결·정책·기본값 | 이 프로젝트의 선택 |
 | 예 | 제공자 연결, 키 위치, 모델 설치/삭제, 전체 비용 한도, 외부 전송 정책, 데이터 폴더, 백업 | 자료 언어, 사용할 모델(설치된 것 중), 프로젝트 비용 한도(≤ 앱 한도), 보관 기간, 보관·삭제 |
 | 변경 영향 | 여러 프로젝트에 영향 → 영향받는 프로젝트 목록 표시 | 이 프로젝트에만, 다른 프로젝트로 전파 금지 |
-| 원격 모드 | 접속 방식·로그인 수단·세션은 ST11. 휴대폰은 읽기 전용 | 같음 |
+| Vercel 모드 | 배포·접근 상태·앱 세션·Hobby 사용량은 ST11. 휴대폰은 읽기 전용 | 같음 |
 
 ### v1.0 → v2.0 화면 대응표
 
@@ -463,7 +463,7 @@ C. Technical Studio: 차콜 사이드바·블루그레이 작업면. 청록 주 
 
 ### 간격 · 레이아웃 · 반응형 · 아이콘
 
-1440×900을 기준으로 그리고, Windows 배율을 반영해 최소 1280×720까지 지원한다. 휴대폰은 원격 접속 시 결과·이력 읽기 전용 화면만 제공한다.
+1440×900을 기준으로 그리고, Windows 배율을 반영해 최소 1280×720까지 지원한다. 휴대폰은 Vercel 배포로 접속할 때 결과·이력 읽기 전용 화면만 제공한다.
 
 #### 간격·모양
 
@@ -638,25 +638,25 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 주요 화면은 두 쪽으로 구성한다. 첫 쪽은 실제 제품 UI만 그린 1440×900 시안과 짧은 ‘읽는 법’, 둘째 쪽은 개발 명세(목적·정보 우선순위·컴포넌트·버튼별 동작·인터랙션·연결·예외·API·데이터·완료 기준·QA)다. 시안의 모든 데이터는 가상 예시이며 실측이 아니다. 전체 화면은 확정된 A 방향과 v3.0 토큰(7단계 글자·4px 간격)으로 그렸다. 원격 접속 화면(A01·ST11)을 뺀 나머지는 로컬·원격에서 같다.
 
 
-### A01 로그인 (원격 접속 시)  
-*화면 시안: PDF p.32 · design/screens/A01.png · v1.0 신규 · STEP 14*
+### A01 소유자 확인 (Vercel 배포 시)
+*화면 시안: PDF p.32 · design/screens/A01.png (v3.0 패스키 시안 — 구버전, 카드 배치만 참고) · v3.1 개정 · STEP 14*
 
 | 항목 | 내용 |
 |---|---|
-| 진입 목적 | 서버에 올린 내 RAG Studio에 어디서든 접속하되, 소유자 한 명만 들어올 수 있게 한다. |
-| 정보 우선순위 | ① 패스키 로그인 ② 이메일+비밀번호 → 인증 앱 코드 ③ 접속 경로와 마지막 로그인 |
-| 컴포넌트 | 로그인 카드, 주 버튼(패스키), 입력 2개, 보조 버튼, 상태 문구 |
-| 버튼별 동작 | 패스키로 로그인 → WebAuthn 인증 → G01 / 다음: 인증 앱 코드 입력 → TOTP 6자리 → G01 / 복구 코드로 로그인(링크) |
-| 인터랙션 | 로컬 모드(127.0.0.1 전용)에서는 이 화면이 없다. 원격 모드에서 첫 실행 시 소유자 계정 생성 마법사(패스키 등록 + TOTP + 복구 코드 발급)를 거친다. |
-| 이전·다음 화면 | 이전: 없음 / 다음: G01 |
-| 예외 상태 | 5회 실패 → 15분 잠금 안내. 사설망 밖 접근(설정 시) → 연결 자체 거부. 세션 만료 → 작업 중이던 화면 주소를 기억했다가 로그인 후 복귀. |
-| 필요한 API | POST /api/v1/auth/webauthn/options · POST …/verify · POST /api/v1/auth/password · POST /api/v1/auth/totp · POST /api/v1/auth/logout |
-| 저장·변경 데이터 | Owner(email, password_hash(argon2id), totp_secret(암호화), webauthn_credentials[]), Session(device, created_at, last_seen, expires_at), AuthEvent |
-| 개발 완료 기준 | 소유자 외 로그인 불가, 비밀번호만으로는 로그인 불가(2단계 필수), 세션 쿠키는 HttpOnly·Secure·SameSite=Strict. |
-| QA 시나리오 | 무차별 대입 잠금 / 세션 탈취 시 기기 로그아웃 / CSRF / 복구 코드 1회용 / 로컬 모드에서 인증 우회 경로가 원격에 노출되지 않음 |
+| 진입 목적 | Vercel 인증(1차)을 통과한 뒤, 이 앱의 소유자인지 한 번 더 확인하고 기기 세션을 만든다. |
+| 정보 우선순위 | ① 소유자 암호 입력 ② 이 기기 기억(세션 기간) ③ 접속 정보(배포 URL·마지막 확인 시각·기기) |
+| 컴포넌트 | 확인 카드, 입력 1개, 주 버튼, 상태 문구 |
+| 버튼별 동작 | 확인 → POST /api/v1/auth/session → 기억해 둔 화면 또는 G01 |
+| 인터랙션 | 로컬 모드(127.0.0.1 전용)에서는 이 화면이 없다. Vercel 인증을 통과하지 못한 요청은 앱에 도달하지 않으므로 이 화면도 보이지 않는다. 소유자 암호 해시는 첫 배포 때 Vercel 환경 변수(OWNER_PASSWORD_HASH, argon2id)로 넣는다 — 앱 안 가입·계정 생성 화면은 없다. |
+| 이전·다음 화면 | 이전: Vercel 로그인(Vercel이 제공) / 다음: G01 또는 기억한 주소 |
+| 예외 상태 | 5회 실패 → 15분 잠금 안내. 세션 만료 → 작업 중이던 화면 주소를 기억했다가 확인 후 복귀. OWNER_PASSWORD_HASH 미설정 → ‘Vercel 환경 변수 OWNER_PASSWORD_HASH가 없어요’와 설정 방법 안내, 앱 기능 전부 차단. |
+| 필요한 API | POST /api/v1/auth/session · POST /api/v1/auth/logout · GET /api/v1/auth/sessions · DELETE /api/v1/auth/sessions/{sid} |
+| 저장·변경 데이터 | Session(device, created_at, last_seen, expires_at), AuthEvent. 소유자 비밀은 DB가 아니라 환경 변수에 둔다. |
+| 개발 완료 기준 | Vercel 인증 없이 접근 불가, 앱 세션 없이 API 401, 세션 쿠키는 HttpOnly·Secure·SameSite=Strict. |
+| QA 시나리오 | Vercel 인증 없는 요청 차단(curl) / 앱 세션 없는 API 401 / 무차별 대입 잠금 / CSRF / 로컬 모드의 무인증 경로가 Vercel 빌드에 포함되지 않음 |
 
 - 개인용이므로 회원가입·조직·권한 체계가 없다. 소유자 1명 + 기기별 세션이다.
-- 기본 접속은 사설망(Tailscale 등)이고, 공개 도메인은 선택이다. 공개 시에도 이 로그인과 2단계 인증은 필수다.
+- v3.0의 패스키·TOTP·복구 코드와 사설망(Tailscale)·공개 도메인(Caddy) 구성은 v3.1에서 삭제했다. 계정 수준 2단계 인증은 1차인 Vercel 계정이 맡고(Vercel 계정에 2단계 인증 설정 권장), 앱은 2차로 소유자 확인만 한다.
 - Brother 기획안과 같은 ‘무엇 → 왜 → 다음 행동’ 문구 원칙을 잠금·만료 안내에 적용한다.
 
 ### G01 모든 프로젝트 · 이어서 작업  
@@ -1282,7 +1282,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 
 | 항목 | 내용 |
 |---|---|
-| 범위 | 앱 SQLite 상태·무결성 검사, 벡터 백엔드 선택, 외부 DB 연결 |
+| 범위 | 앱 DB 상태·무결성 검사(로컬 SQLite / Vercel Postgres), 벡터 백엔드 선택(로컬 NumPy·LanceDB / Vercel pgvector), 외부 DB 연결 |
 | 규칙·예외 | 백엔드 변경 시 재색인 필요 안내 · 외부 DB는 전송 동의 |
 | API | GET /api/v1/storage/db · POST …:check |
 | 데이터 | AppSettings.vector_backend, ExternalStore |
@@ -1302,7 +1302,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 
 | 항목 | 내용 |
 |---|---|
-| 범위 | 월 사용액(추정)·앱 전체 한도·프로젝트별 사용·한도 도달 시 동작 |
+| 범위 | 월 사용액(추정)·앱 전체 한도·프로젝트별 사용·한도 도달 시 동작 · Vercel 모드: Hobby 사용량(Active CPU·Blob·DB, ST11과 같은 값) |
 | 규칙·예외 | 한도 도달 시 부분 결과 저장 후 정지 |
 | API | GET /api/v1/usage · PATCH /api/v1/settings/budget |
 | 데이터 | UsageRecord(provider, tokens_in/out, cost_est), Budget |
@@ -1322,7 +1322,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 
 | 항목 | 내용 |
 |---|---|
-| 범위 | 데이터 폴더, 용량 분해, 캐시 비우기, 자동 백업, 복원 |
+| 범위 | 데이터 폴더(Vercel: Blob), 용량 분해, 캐시 비우기, 자동 백업(Vercel: 하루 1회 크론 DB 덤프 → Blob), .rsproj 수동 백업, 복원 |
 | 규칙·예외 | 복원 전 현재 상태 자동 백업 |
 | API | POST /api/v1/backups · POST …/{b}:restore |
 | 데이터 | Backup(path, created_at, projects[], size, sha256) |
@@ -1332,7 +1332,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 
 | 항목 | 내용 |
 |---|---|
-| 범위 | 외부 전송 정책, 127.0.0.1 바인드, 로그 범위, 원격 URL 허용 목록, 사용 통계 |
+| 범위 | 외부 전송 정책, 127.0.0.1 바인드(로컬 모드), 로그 범위, 원격 URL 허용 목록, 사용 통계 |
 | 규칙·예외 | 비밀값은 어떤 설정에서도 로그 불가 · 사설 IP 차단 |
 | API | PATCH /api/v1/settings/security |
 | 데이터 | AppSettings.security |
@@ -1347,16 +1347,15 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 | API | GET /api/v1/system/info · POST /api/v1/system:diagnose |
 | 데이터 | 읽기 전용 |
 
-### ST11 앱 설정 · 원격 접근  
-*화면 시안: PDF p.100*
+### ST11 앱 설정 · 배포·접근
+*화면 시안: PDF p.100 (v3.0 ‘원격 접근’ 시안 — 구버전, 참고만) · v3.1 개정 · STEP 14*
 
 | 항목 | 내용 |
 |---|---|
-| 범위 | 접속 방식(이 PC만·사설망·공개 HTTPS), 패스키·TOTP·복구 코드, 세션, 기기 목록, 접속 기록, 휴대폰 읽기 전용 |
-| 규칙·예외 | 공개 도메인 선택 시 2단계 인증 필수 · 로컬 모드에서는 비활성 |
-| API | GET/PATCH /api/v1/settings/remote · GET /api/v1/auth/sessions · DELETE …/{sid} |
-| 데이터 | Owner, Session, AuthEvent, AppSettings.remote |
-
+| 범위 | 현재 모드(로컬/Vercel), 배포 URL, Deployment Protection 점검(범위가 All Deployments인지 확인 체크리스트), 앱 세션·기기 목록·접속 기록, Hobby 사용량(Active CPU·Blob·DB)과 경고 임계, 일일 백업 상태, .rsproj 업로드 안내, 휴대폰 읽기 전용 |
+| 규칙·예외 | 로컬 모드에서는 ‘배포 안 함’과 Vercel 배포 가이드 링크만 표시 · Protection 상태나 사용량을 API로 확인하지 못하면 —(미측정)로 표시하고 수동 확인 체크리스트 제공 |
+| API | GET /api/v1/settings/deploy · GET /api/v1/usage/platform · GET /api/v1/auth/sessions · DELETE …/{sid} |
+| 데이터 | Session, AuthEvent, AppSettings.deploy, PlatformUsage(metric, used, limit, measured_at, source) |
 
 ## PART 09. AI/RAG 기술 설계
 
@@ -1491,9 +1490,9 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 | 코드·JSON 편집 | CodeMirror 6 | 6.x | 가벼움, JSON·YAML | Monaco(번들·Web Worker 부담) | 미검증 |
 | 백엔드 | Python + FastAPI + Pydantic v2 | Python 3.12 · FastAPI 0.165 · Pydantic 2.14 | AI 라이브러리 생태계, 스키마=API=검증 | Node 백엔드(ML 라이브러리 부족) | Linux 설치 ✓ · Windows 미검증 |
 | 의존성 | uv (+ lockfile) | lock 고정 | 빠르고 재현 가능한 설치, 내보내기에도 사용 | Poetry·pip-tools | 미검증 |
-| DB | SQLite(WAL) + SQLAlchemy 2.x + Alembic | SQLAlchemy 2.1 · Alembic 1.20 ✓ | 설치 불필요, 단일 파일, 마이그레이션 | Postgres(서버 필요), DuckDB(트랜잭션 쓰기 패턴 부적합) | 미검증 |
-| 작업 실행 | 자체 SQLite 큐 + worker 프로세스 1 + SSE |  | Windows에서 단순, 외부 서비스 없음 | Celery+Redis(Windows 지원 약함), RQ | 미검증 |
-| 원격 인증 | 자체 소유자 인증: WebAuthn(py_webauthn) · argon2id · TOTP(pyotp) | lock 고정 | 1인용이라 외부 IdP 불필요, 오프라인 가능 | Auth0·Clerk(외부 의존·비용), Keycloak(무거움) | 라이선스·설치 확인 필요 |
+| DB | 로컬 SQLite(WAL) · Vercel Postgres(Neon, Marketplace) + SQLAlchemy 2.x + Alembic | SQLAlchemy 2.1 · Alembic 1.20 ✓ | 로컬은 설치 불필요. Vercel 함수 파일시스템은 영구 저장이 안 돼 관리형 Postgres. 한 ORM·한 마이그레이션으로 두 DB 지원 | DuckDB(트랜잭션 쓰기 패턴 부적합), Vercel에서 SQLite(영구 저장 불가) | 미검증 · CI에서 두 DB 테스트 |
+| 작업 실행 | Job 러너 인터페이스 하나 · 로컬: DB 큐 + worker 1개 + SSE · Vercel: Queues 또는 Workflows(300초 조각·체크포인트) + 폴링 | Queues 베타 ✓ · Workflows Python 베타 ✓ | 인터페이스는 유지하고 백엔드만 교체 | Celery+Redis(Windows 지원 약함, Vercel에 상시 프로세스 불가), RQ | 미검증 |
+| 접근 제어 (Vercel) | 1차 Vercel Deployment Protection(Vercel Authentication, 범위 All Deployments) · 2차 앱 소유자 세션(암호 argon2id, 해시는 환경 변수) | lock 고정 | 계정 2단계 인증은 Vercel에 맡기고 앱은 최소 확인만 | 자체 패스키·TOTP(v3.0, 1인 Vercel 배포에는 과함), Auth0·Clerk(외부 의존·비용) | Hobby 사용 가능 ✓ · 기본 범위(Standard)는 프로덕션 미보호 ✓ |
 
 ### 영역별 채택 기술 (2/2) · AI 엔진과 운영
 
@@ -1502,8 +1501,8 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 | PDF 파싱 | pypdf · Docling | lock 고정 | pypdf 순수 Python · Docling MIT·Windows 지원 ✓ | PyMuPDF(AGPL ✓ → 내보내기 배포 위험) | 부분 확인 |
 | OCR | Docling OCR 백엔드 |  | 파서와 같은 경로 | Tesseract 외부 설치(Windows 설치 부담) | 미검증 |
 | 한국어 토큰화 | Kiwi(기본) · 문자 bigram(대체) | kiwipiepy 0.25.x | Linux 설치·‘작년’ 토큰 분리 확인 ✓ | Mecab-ko(Windows 설치 어려움) | 라이선스 원문 확인 필요 |
-| 임베딩 | sentence-transformers + bge-m3 / e5-small | PyTorch CPU 빌드 | 다국어, 로컬, bge-m3 MIT ✓ | OpenAI 임베딩(유료·외부 전송) | 부분 확인 |
-| 벡터 저장 | NumPy 정확 검색 → LanceDB(규모) | lancedb 0.42.x | 10만 청크 이하 결정적 / LanceDB 임베디드·Hybrid ✓ | FAISS(wheel 확인 필요), Qdrant(서버 필요), pgvector(다중 사용자 전환 시) | LanceDB 설치·검색 확인 ✓ |
+| 임베딩 | 로컬: sentence-transformers + bge-m3 / e5-small · Vercel: 경량 ONNX 다국어 모델 또는 임베딩 API(STEP 00 스파이크 후 ADR) | PyTorch CPU 빌드(로컬만) | 다국어, 로컬, bge-m3 MIT ✓ · Vercel은 번들 500MB·메모리 2GB 제약 | Vercel에서 PyTorch(번들 초과), 무조건 유료 API(비용·외부 전송) | 부분 확인 |
+| 벡터 저장 | 로컬: NumPy 정확 검색 → LanceDB(규모) · Vercel: pgvector | lancedb 0.42.x | 10만 청크 이하 결정적 / LanceDB 임베디드·Hybrid ✓ / Vercel은 같은 Postgres 안에서 검색 | FAISS(wheel 확인 필요), Qdrant(서버 필요) | LanceDB 설치·검색 확인 ✓ · pgvector 미검증 |
 | 재순위 | CrossEncoder (bge-reranker 계열) |  | 로컬 | Cohere Rerank(유료) | 라이선스 확인 필요 |
 | 로컬 LLM | Ollama HTTP 어댑터 |  | Windows 설치 간단, 모델 관리 위임 | llama.cpp 서버(대체 어댑터) | 미검증 |
 | 외부 LLM | 자체 얇은 어댑터(httpx) — OpenAI·Anthropic·Gemini |  | 비용·로그 통제 | LiteLLM(편리하지만 의존 범위 큼, 대안) | 미검증 |
@@ -1511,7 +1510,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 | 평가 | 자체 결정적 지표 + Ragas 선택 어댑터 |  | 정확성 테스트 가능 / Ragas Apache-2.0 ✓ | DeepEval 코어 의존 | Ragas 통계 기본 수집 ✓ → 끄기 |
 | 실험 기록 | 자체(SQLite+JSONL) |  | 가벼움, 스키마 통제 | MLflow 의존(무거움) → 기록을 MLflow 형식으로 내보내기만 | — |
 | 테스트·품질 | pytest · Vitest · Testing Library · Playwright · Ruff · ESLint · Prettier · mypy/pyright |  | 단위~E2E | — | 미검증 |
-| 배포 | 로컬: rag-studio 실행 · 원격: Docker Compose(app+worker, 공개 시 Caddy) + Tailscale |  | 같은 이미지로 집 PC·VM 어디든 | Electron·Tauri(원격 접속이 목적이라 불필요, 필요 시 재검토) | 미검증 |
+| 배포 | 로컬: rag-studio 실행 · Vercel: 정적 React + Python 함수(FastAPI) + Neon Postgres + Blob + Queues/Workflows + 일일 크론 | Hobby | 서버 운영 없이 어디서든 접속, 개인용 무료 한도 | 집 PC·VM + Docker Compose + Tailscale(v3.0, 상시 가동·운영 부담), Electron·Tauri(원격 접속이 목적이라 불필요) | 한도 공식 문서 확인 ✓(2026-12-01) · 배포 미검증 |
 
 > ✓ = 이번 조사에서 공식 저장소·문서로 확인. 비교 기준: 구현 가능성, 유지보수 상태, Windows 호환, Python/Node 호환, CPU/GPU·RAM·저장공간, 라이선스, 무료 사용, 난이도, 유지 비용, UI 요구 충족, 교체 가능성.
 
@@ -1526,7 +1525,7 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 | Windows 로컬 | uv로 백엔드 설치, 브라우저로 접속 | 같음 | 설치 경험 가장 좋음 |
 | 내보내기와 관계 | 백엔드 엔진 = 내보내기 runtime | 같음 | 같음 |
 | 확장성 | 높음 | UI 확장 막힘 | 높음 |
-| 결정 | 채택 | 제외 | STEP 14에서 필요성 재평가 (Tauri 2 우선 검토) |
+| 결정 | 채택 | 제외 | STEP 15 이후 필요성 재평가 (Tauri 2 우선 검토) |
 
 > **실행 형태** — 개발 시: Vite dev 서버(5173) + FastAPI(8765) 프록시. 배포 시: `rag-studio` 명령 하나가 FastAPI를 127.0.0.1:8765에 띄우고 빌드된 React 정적 파일을 같은 서버가 제공, 기본 브라우저를 연다. 사용자에게 Node는 필요 없다.
 
@@ -1537,9 +1536,9 @@ RAG STUDIO에만 있는 컴포넌트다. 범용 UI 라이브러리로 대체하�
 
 ### 전체 구조
 
-UI와 CLI는 같은 API·서비스·엔진을 쓴다. 엔진은 단일 Python 앱 안의 모듈이다. 원격 모드는 같은 앱 앞에 사설망(또는 Caddy HTTPS)과 소유자 인증 미들웨어만 더한다.
+UI와 CLI는 같은 API·서비스·엔진을 쓴다. 엔진은 단일 Python 앱 안의 모듈이다. Vercel 모드는 같은 앱을 Python 함수로 올리고, 저장(Postgres·Blob)·작업(Queues/Workflows) 어댑터와 접근 계층(Vercel 인증 + 소유자 세션)만 바꾼다.
 
-React UI·CLI → HTTP /api/v1 + SSE → FastAPI 애플리케이션 계층(프로젝트 범위 검증, 오류 매핑) → Job 큐(SQLite) + Worker 1개 + 이벤트(SSE) → 8개 엔진 인터페이스 → 어댑터(Parsers, Embedders, Vector stores, LLM, External RAG) → 로컬 저장소(app.db, projects/<id>/…, models, cache, logs)
+React UI·CLI → HTTP /api/v1 + SSE → FastAPI 애플리케이션 계층(프로젝트 범위 검증, 오류 매핑) → Job 러너(로컬: DB 큐 + Worker 1개 + SSE / Vercel: Queues·Workflows + 폴링) → 8개 엔진 인터페이스 → 어댑터(Parsers, Embedders, Vector stores, LLM, External RAG) → 저장 어댑터(로컬: app.db, projects/<id>/…, models, cache, logs / Vercel: Postgres·Blob)
 
 | 프로젝트 격리 계층 | 장치 |
 |---|---|
@@ -1555,42 +1554,89 @@ React UI·CLI → HTTP /api/v1 + SSE → FastAPI 애플리케이션 계층(프�
 | 비용 | 유료 어댑터는 Budget 검사 통과 후에만 호출 |
 | 내보내기 | 라이선스 메타로 manifest 생성, AGPL 어댑터는 포함 불가 |
 
-> 로컬 모드는 127.0.0.1에만 bind. 원격 모드는 사설망 인터페이스 또는 Caddy 뒤 127.0.0.1에만 bind. CORS는 개발 모드에서만 Vite 출처 허용.
+> 로컬 모드는 127.0.0.1에만 bind. Vercel 모드는 포트 bind가 없고 Vercel 인증 뒤 함수로만 노출된다. 로컬 전용 무인증 경로는 Vercel 빌드에 포함하지 않는다. CORS는 개발 모드에서만 Vite 출처 허용(Vercel은 같은 출처).
 
-### 배포 모드 · 로컬과 개인 원격 서버
+### Vercel 배포 · 로컬과 나만 쓰는 Vercel
 
-목적은 ‘내가 어디서든 쓰는 것’이다. 그래서 서버 모드는 다중 사용자 서비스가 아니라 소유자 1명의 원격 접속이다. 덕분에 서버에서도 로컬과 같은 SQLite·파일 저장을 그대로 쓰고, 코드 분기는 접속·인증 계층뿐이다.
+목적은 ‘나 혼자 어디서든 쓰는 것’이다. 다중 사용자·결제는 없다. 집 PC를 켜 두거나 사설망을 운영하지 않고 Vercel Hobby에 올린다. 로컬 모드(SQLite·로컬 모델·127.0.0.1)는 그대로 유지하며, 무거운 작업(대형 임베딩·OCR·재순위)은 로컬에서 한다.
 
-배포 모드: ① 로컬(127.0.0.1, 로그인 없음) ② 개인 원격·사설망(추천: 집 PC 또는 VM + Tailscale, 포트 비공개, 로그인+2단계) ③ 개인 원격·공개 도메인(선택: VM + Caddy HTTPS, 패스키/TOTP 필수)
+배포 모드: ① 로컬(127.0.0.1, 로그인 없음) ② Vercel(나만 사용, Deployment Protection + 앱 소유자 세션). v3.0의 개인 원격 서버(집 PC·VM, Docker Compose, Tailscale, Caddy)는 v3.1에서 삭제했다.
 
-| 구성 요소 | 로컬 | 개인 원격 (② ③) | 코드 차이 |
+#### Vercel Hobby 제약 (2026-12-01 공식 문서 확인 · 구현 착수 시 다시 확인)
+
+| 항목 | 값 | 설계 영향 |
+|---|---|---|
+| 함수 실행 시간 | 기본 = 최대 300초(Fluid compute) | 색인·평가·최적화는 300초 안에 끝나는 조각으로 나눈다 |
+| 함수 메모리 | 2GB · 1 vCPU 고정(Hobby는 변경 불가) | 대형 모델 로드 금지 |
+| Python 번들 | 압축 해제 500MB. 5GB 대형 함수는 베타(Hobby 적용 여부 문서에 없음) | PyTorch·bge-m3·Docling OCR·재순위 모델은 넣지 않는다. 대형 함수 베타에 기대지 않는다 |
+| 포함 사용량(월) | Active CPU 4 CPU-시간 · Provisioned Memory 360GB-시간 · 호출 100만 회 | Active CPU를 경고 기준으로 쓴다 |
+| 크론 | 하루 1회까지, 실행 시각 오차 ±59분. Cron Jobs는 Schedules로 이전 예정이라고 문서에 표시 | 일일 백업 1개만 둔다 |
+| 파일시스템 | 읽기 전용, /tmp 최대 500MB(인스턴스 종료 시 사라짐) | 영구 저장은 Postgres·Blob만 |
+| Vercel Blob | 저장 1GB · 단순 작업 1만 회 · 고급 작업 2천 회 · 전송 10GB(월) | 원문·.rsproj·백업 용량을 경고 기준으로 쓴다 |
+| Postgres | Marketplace(Neon 등), 전 플랜 사용 가능. 무료 용량은 Vercel 문서에 없음 | Neon 요금 페이지로 확인 후 경고 임계 설정 |
+| 한도 초과 | Hobby는 팀이 30일간 일시정지(프로덕션 503) | 한도 도달 전에 경고하고, 무거운 작업은 실행 전 확인 |
+| 긴 작업 | Vercel Queues(베타, 전 플랜, Python SDK 있음) · Workflows(Python 지원 베타, Hobby 월 이벤트 5만·데이터 1GB) | Job 백엔드 후보. STEP 00 스파이크로 선택 |
+| 스트리밍 | Python 함수 스트리밍 응답 지원(최대 실행 시간 적용). SSE 예시는 문서에 없음 | 진행 표시는 폴링 기본 |
+| 이용 조건 | Hobby는 개인·비상업 용도(약관 원문 재확인 필요) | 내 용도(개인용)에 맞음 |
+
+#### 로컬 · Vercel 구성 비교
+
+| 구성 요소 | 로컬 | Vercel | 코드 차이 |
 |---|---|---|---|
-| 앱 실행 | rag-studio (uv 설치) | Docker Compose: app + worker (+ caddy, ③만) | 없음 · 같은 이미지 |
-| 메타데이터 DB | SQLite (WAL) | SQLite (WAL) · 볼륨 · 단일 소유자라 충분 | 없음 |
-| 원문·색인·기록 | 로컬 폴더 | 서버 볼륨 (집 PC 디스크 또는 VM 디스크) | 없음 |
-| 벡터 검색 | NumPy 정확 검색 → 규모 커지면 LanceDB | 같음 | 없음 |
-| 인증 | 없음 (127.0.0.1만) | 소유자 1명 · 패스키 또는 비밀번호+TOTP · 기기별 세션 | AUTH_MODE=owner |
-| 비밀값 | OS 자격 증명 저장소 / 환경 변수 이름 | 서버 환경 변수 파일(권한 600) · 암호화 저장 | SecretStore 어댑터 |
-| 외부 호출 | 허용 목록 | 허용 목록 + 사설 IP·메타데이터 주소 차단 강화 | 같은 정책, 기본값만 다름 |
-| 백업 | 로컬 폴더 복사 | 매일 스냅샷 → 다른 디스크·클라우드 저장소(선택) | Backup 대상 어댑터 |
-| 로컬↔원격 이동 | 프로젝트 내보내기(.rsproj) / 가져오기 | 같음 (자동 동기화는 하지 않음) | 없음 |
+| 앱 실행 | rag-studio (uv 설치, 127.0.0.1:8765) | 정적 React + Python 함수(FastAPI ASGI) | 진입점만 다름 |
+| 메타데이터 DB | SQLite (WAL) | Postgres (Neon, Marketplace) | SQLAlchemy 2.x·Alembic 공통. CI에서 두 DB 모두 테스트 |
+| 벡터 검색 | NumPy 정확 검색 → LanceDB | pgvector | VectorStore 어댑터 |
+| 원문·색인 파일·기록 | 로컬 폴더 projects/<id>/ | Vercel Blob (키 접두사 projects/<pid>/) | FileStore 어댑터 |
+| 작업 실행 | DB 큐 + worker 1개 | Queues 또는 Workflows, 300초 조각 + 체크포인트 | JobBackend 어댑터(러너 인터페이스 동일) |
+| 진행 표시 | SSE | 폴링 기본(스트리밍도 300초 제한) | 이벤트 전송 어댑터 |
+| 임베딩 | sentence-transformers + bge-m3 / e5 (PyTorch CPU) | ① 500MB 안의 경량 ONNX 다국어 모델 또는 ② 임베딩 API(유료, 한도·실행 전 확인) — STEP 00 스파이크 후 ADR | Embedder 어댑터 |
+| OCR·재순위·대형 모델 | 사용 | 사용 안 함(노드에 ‘로컬 전용’ 표시) | 어댑터 메타 local_only |
+| LLM | Ollama · 외부 API | 외부 API만(Ollama 없음) | 같은 어댑터 |
+| 인증 | 없음 (127.0.0.1만) | 1차 Vercel Authentication + 2차 앱 소유자 세션 | AUTH_MODE=vercel_owner |
+| 비밀값 | OS 자격 증명 저장소 / 환경 변수 이름 | Vercel 환경 변수(Sensitive) | SecretStore 어댑터 |
+| 외부 호출 | 허용 목록 | 허용 목록 + 사설 IP·메타데이터 주소 차단 | 같은 정책 |
+| 백업 | 로컬 폴더 복사 | 하루 1회 크론: DB 덤프 → Blob(보관 개수 제한) + .rsproj 수동 백업 | Backup 대상 어댑터 |
+| 로컬↔Vercel 이동 | .rsproj 내보내기 / 가져오기 | .rsproj 업로드(Blob 직접 업로드) / 다운로드. 자동 동기화 없음 | 없음 |
 
-> Postgres·pgvector(PostgreSQL License ✓)와 S3 호환 저장소는 ‘나중에 다중 사용자 서비스로 바꿀 때’의 확장 경로로만 남긴다. MinIO는 커뮤니티판이 2025년 말 소스 전용·유지보수 모드로 바뀌고 저장소가 2026년 4월 보관 처리돼 후보에서 뺐다 ✓.
+#### 권장 경로 · 무거운 색인은 로컬에서 (기본 권장)
 
-### 원격 서버 보안 기준
+1. 로컬에서 파싱·OCR·청킹·임베딩·색인을 만든다.
+2. 프로젝트를 .rsproj로 내보낸다(스냅샷·색인·임베딩 모델 식별자 포함).
+3. Vercel에 업로드한다(함수 본문이 아니라 Blob 직접 업로드).
+4. Vercel에서는 질의·평가·결과 확인을 한다.
 
-개인용이어도 인터넷에 닿는 순간 공격 대상이 된다. 업로드한 원문과 API 키가 서버에 있으므로 아래 기준을 STEP 14 완료 조건으로 둔다.
+질의 임베딩은 색인과 같은 모델이어야 한다. 로컬 bge-m3로 만든 색인은 Vercel에서 같은 모델을 돌릴 수 없으므로, 업로드 때 모델 일치를 검사한다. 불일치하면 ‘BM25만 사용’ 또는 ‘Vercel 임베딩 모델(ADR 결정)로 로컬에서 재색인’ 중 고르게 한다. 처음부터 Vercel 임베딩 모델로 로컬 색인을 만들면 그대로 쓴다.
+
+#### 긴 작업 · 300초 단위 분할
+
+- Job 러너 인터페이스(제출·진행·취소·재시도·이벤트)는 그대로 두고, 백엔드만 LocalWorker ↔ VercelQueue(또는 Workflow)로 바꿔 끼운다.
+- 작업은 조각 단위로 나눈다: 색인 = 문서 묶음, 평가 = 케이스 묶음, 최적화 = 후보 1개. 조각 목표 시간은 240초 이하(여유 60초).
+- 조각이 끝날 때마다 체크포인트(JobCheckpoint: job_id·seq·cursor·완료 키·부분 결과 위치)를 DB에 커밋한 뒤 다음 조각을 큐에 넣는다.
+- 타임아웃·중단 시 마지막 체크포인트부터 재개한다. 같은 조각 재실행은 멱등(결과 키 = job_id + 조각 번호)이다.
+- 로컬 worker도 같은 체크포인트 규칙을 써서 두 모드의 결과가 같게 한다.
+
+#### 비용 정책 · Hobby 무료 한도
+
+- Vercel·Marketplace 유료 플랜으로 자동 전환하지 않는다.
+- 경고 기준: Active CPU 사용량, Blob 저장 용량, DB 용량. 월 사용량 70%에서 주의, 90%에서 경고하고 Vercel에서 무거운 작업(색인·최적화)을 시작하기 전에 확인을 받는다.
+- 사용량은 Vercel이 제공하는 값을 쓰고, 조회할 수 없으면 앱 자체 측정값을 ‘추정’으로 표시한다. 둘 다 없으면 —.
+- 외부 API(임베딩 API 포함) 비용은 기존 Budget 규칙(기본 0원, 한도, 실행 전 확인)을 그대로 따른다.
+
+### Vercel 보안
+
+인터넷에 공개된 URL이고 원문·API 키가 Postgres·Blob·환경 변수에 있으므로 2중으로 막는다. 아래 기준을 STEP 14 완료 조건으로 둔다.
 
 | 위협 | 대응 | 검증 |
 |---|---|---|
-| 무단 로그인 | 소유자 1명, 패스키 우선, 비밀번호는 argon2id + TOTP 필수, 5회 실패 15분 잠금, 복구 코드 1회용 | 무차별 대입 테스트, 2단계 우회 시도 |
+| 무단 접근 | 1차: Deployment Protection의 Vercel Authentication을 범위 ‘All Deployments’로 설정(기본 Standard는 프로덕션 도메인을 보호하지 않음). 2차: 앱 소유자 세션(암호 argon2id, 5회 실패 15분 잠금) | 인증 없는 요청 차단(curl), 앱 세션 없는 API 401 |
+| 보호 우회 | 공유 링크·Protection Bypass 비밀을 만들지 않음(필요하면 CI 전용, 주기 교체), 프리뷰도 같은 보호 | 설정 점검표 |
 | 세션 탈취·CSRF | HttpOnly·Secure·SameSite=Strict 쿠키, 상태 변경 요청에 CSRF 토큰, 기기별 세션 로그아웃 | 쿠키 속성 검사, CSRF 테스트 |
-| 서버 노출 | 기본은 사설망만 바인드. 공개 시 Caddy HTTPS·HSTS, 관리 포트 비공개 | 외부 포트 스캔 |
 | SSRF (외부 RAG 연결) | 허용 host 목록, DNS 해석 후 사설·링크로컬·메타데이터 IP 차단, 리디렉션 금지, 응답 64KB·시간 제한 | 169.254.169.254·localhost 우회 케이스 |
-| 업로드 악용 | 크기·MIME 검사, 압축 폭탄 차단, 파서 별도 프로세스·시간 제한, 문서 내 지시문은 데이터로만 | 악성 PDF fixture |
-| 비밀값 유출 | 로그·오류 메시지·내보내기에서 키 제외, 비밀 스캔(check_secrets) CI, 서버 env 파일 권한 600 | 로그 grep 검사 |
-| 비용 폭주 | 유료 API 앱·프로젝트 한도, 원격에서도 실행 전 확인 | 한도 0원 호출 0회 |
-| 데이터 손실 | 매일 백업 + 복원 리허설, 볼륨 스냅샷 | 복원 후 해시 일치 |
+| 업로드 악용 | 크기·MIME 검사, 압축 폭탄 차단, Blob 업로드 토큰은 짧은 만료·pid 경로 고정, 파서 시간 제한, 문서 내 지시문은 데이터로만 | 악성 PDF fixture |
+| 비밀값 유출 | Vercel Sensitive 환경 변수, 로그·오류·내보내기에서 키 제외, check_secrets CI | 로그 grep 검사 |
+| 비용 폭주 | Hobby 한도 경고·실행 전 확인, 유료 API 앱·프로젝트 한도 | 한도 0원 호출 0회, 경고 임계 테스트 |
+| 데이터 손실 | 하루 1회 DB 덤프 → Blob + .rsproj 수동 백업, 복원 리허설 | 복원 후 해시 일치 |
+| 크론 악용 | 크론 엔드포인트는 CRON_SECRET 검사 | 비밀 없는 호출 401 |
 | 휴대폰 오조작 | 작은 화면은 읽기 전용(실행·삭제 차단) | 모바일 E2E |
 | 의존성 취약점 | lock 고정, 주간 보안 업데이트 확인(pip-audit·npm audit) | CI 보고 |
 
@@ -1605,6 +1651,8 @@ React UI·CLI → HTTP /api/v1 + SSE → FastAPI 애플리케이션 계층(프�
 | 외부 시스템 평가 | Connection(요청 템플릿·매핑) → test → capability 산출 → 케이스별 HTTP 호출(허용 host·리디렉션 차단·64KB·타임아웃) → 표준 Run 변환 → 동일 평가 파이프라인 | 응답에 없는 값은 N/A. 외부 내부 상태 변경 없음 |
 | 내보내기 | 승인 버전 + 스냅샷 → manifest(파일·해시·모델·라이선스) → 패키지 생성 → 임시 폴더 새 venv(uv sync) → fixture 색인 → /health·/query → Studio 결과와 순위 비교 → verified | 실패해도 패키지 보존, 상태 ‘검증 실패’ |
 | 오류·이벤트 | 엔진 예외 → DomainError(code, stage, retryable) → API 오류 응답 {error:{code,message,stage,retryable,request_id}} → UI 문구 사전(code→문장) | 로그에는 코드·단계·시간만. 원문·키는 기본 제외 |
+
+> **Vercel 모드 (v3.1)** — 오프라인 인덱싱·평가·자동 최적화는 300초 안에 끝나는 조각으로 나눠 Queues/Workflows로 이어 실행한다. 조각마다 체크포인트를 남기므로 중단 후 재개된다(PART 11 ‘긴 작업’). 무거운 파싱·OCR·대형 임베딩은 로컬에서 하고 .rsproj로 올리는 것을 기본 권장한다.
 
 ### UI = 엔진 = 내보내기 : PipelineSpec 하나
 
@@ -1633,7 +1681,7 @@ PipelineSpec JSON: schema_version, nodes[{id,type,params}], edges[[from,to]], la
 
 프로젝트 내부 모든 테이블은 project_id(직접 또는 상위 FK 경유)와 schema_version을 가진다. 기록 테이블(Run·EvaluationRun·Job)은 수정하지 않고 추가만 한다.
 
-엔티티: Project, Document, DocumentRevision, Chunk, Snapshot, Index, Pipeline/PipelineVersion, ModelArtifact/ModelUsage, Dataset/EvalCase, Run/Trace/Citation, EvaluationRun/MetricResult/CaseResult, Experiment/Optimization, Connection, Job/JobEvent, Export, AppSettings/Provider/Budget/UsageRecord/Backup/Trash
+엔티티: Project, Document, DocumentRevision, Chunk, Snapshot, Index, Pipeline/PipelineVersion, ModelArtifact/ModelUsage, Dataset/EvalCase, Run/Trace/Citation, EvaluationRun/MetricResult/CaseResult, Experiment/Optimization, Connection, Job/JobEvent/JobCheckpoint, Export, AppSettings/Provider/Budget/UsageRecord/PlatformUsage/Backup/Trash, Session/AuthEvent(Vercel 모드)
 
 | 관계 | 카디널리티 | 무결성 규칙 |
 |---|---|---|
@@ -1643,6 +1691,8 @@ PipelineSpec JSON: schema_version, nodes[{id,type,params}], edges[[from,to]], la
 | PipelineVersion → Snapshot, Index | N:1 | offline hash ≠ Index hash → 실행 차단 |
 | EvalCase.gold_locators → Revision | N:M(JSON) | 스냅샷에 없는 Revision 참조 시 ‘재매핑 필요’ |
 | EvaluationRun → Dataset version, PipelineVersion/Connection | N:1 | 비교는 (snapshot, dataset_version, metric_def_ver) 일치 시만 |
+
+> **저장 어댑터 (v3.1)** — 같은 SQLAlchemy 모델·Alembic 마이그레이션으로 SQLite(로컬)와 Postgres(Vercel, Neon)를 지원한다. DB 전용 기능(pgvector 등)은 어댑터 안에만 둔다. 파일은 FileStore(로컬 폴더 / Vercel Blob, 키 = projects/<pid>/…)로만 접근한다. 인증 엔티티는 Session·AuthEvent만 두고 Owner 테이블은 없다(소유자 비밀은 환경 변수). 긴 작업용 JobCheckpoint(job_id, seq, cursor, done_keys, partial_ref, created_at)와 Hobby 사용량 PlatformUsage(metric, used, limit, measured_at, source)를 추가한다.
 
 ### REST API
 
@@ -1661,7 +1711,8 @@ PipelineSpec JSON: schema_version, nodes[{id,type,params}], edges[[from,to]], la
 | 외부 연결 | POST …/connections · POST …/connections/{c}:test · POST …/imports |
 | 작업 | GET …/jobs · GET /jobs/{j} · POST /jobs/{j}:cancel :retry · GET /jobs/{j}/events (SSE) |
 | 내보내기 | POST …/exports:preview · POST …/exports (Job) · GET …/exports/{x} · GET …/exports/{x}/download |
-| 인증 (원격) | POST /auth/webauthn/options · POST /auth/webauthn/verify · POST /auth/password · POST /auth/totp · POST /auth/logout · GET /auth/sessions · DELETE /auth/sessions/{sid} |
+| 인증 (Vercel) | POST /auth/session · POST /auth/logout · GET /auth/sessions · DELETE /auth/sessions/{sid} |
+| 배포·사용량 (Vercel) | GET /settings/deploy · GET /usage/platform · POST /backups:cron (크론 전용, CRON_SECRET 검사) · POST /projects:upload-token (.rsproj Blob 직접 업로드 토큰) |
 | 학습 지원 | POST …/recommendations · GET /glossary/{term} · GET …/insights?term= |
 | 이동 | POST …:export-project (.rsproj) · POST /projects:import |
 | 전역 | GET/POST /templates · GET/POST /providers · POST /providers/{p}:test · GET /models · POST /models/{m}:download · DELETE /models/{m} · GET /usage · GET/PATCH /settings/{section} · GET /system/info · POST /system:diagnose · GET /search |
@@ -1669,7 +1720,7 @@ PipelineSpec JSON: schema_version, nodes[{id,type,params}], edges[[from,to]], la
 | 응답 계약 | 내용 |
 |---|---|
 | 성공 | { data, request_id } · 목록은 { data: [...], next_cursor } |
-| 오류 | { error: { code, message, stage, retryable, request_id, details? } } · 401 미인증(원격) · 422 입력 검증 · 409 충돌(버전·중복) · 404 없음/다른 프로젝트 · 423 잠김(frozen·실행 중) · 402 예산 초과 |
+| 오류 | { error: { code, message, stage, retryable, request_id, details? } } · 401 미인증(Vercel 모드, 앱 세션 없음) · 422 입력 검증 · 409 충돌(버전·중복) · 404 없음/다른 프로젝트 · 423 잠김(frozen·실행 중) · 402 예산 초과 |
 | 비동기 | 202 { data: { job_id, status } } → /jobs/{j}/events SSE: progress·log·status |
 | 멱등성 | 생성 POST는 Idempotency-Key 헤더 지원(24시간) |
 | 버전 기록 | 모든 Run에 schema_version · app_version · git_sha · config_hash · dataset_version · index_id · model_revision · seed · started_at · ended_at |
@@ -1700,16 +1751,16 @@ Run JSON: run_id, project_id, kind, target, config_hash, status, question, answe
 | gold 깨짐 | 청킹 변경 | gold = 원문 범위, 매핑 재계산 | 청킹 변경 전후 gold 수 동일 |
 | 동시 수정 | 탭 2개에서 초안 편집 | 초안 etag(If-Match), 409 시 차이 보기 | 동시 편집 E2E |
 | 반쯤 쓴 파일 | 색인·내보내기 중 종료 | 임시 경로에 쓰고 원자적 rename, DB 트랜잭션 | 강제 종료 테스트 |
-| 로컬↔원격 이동 충돌 | .rsproj 가져오기 시 같은 project_id 존재 | 새 ID로 가져오기 기본, 덮어쓰기는 확인 후 백업과 함께 | 왕복 가져오기 해시 비교 |
+| 로컬↔Vercel 이동 충돌 | .rsproj 가져오기 시 같은 project_id 존재, 임베딩 모델 불일치 | 새 ID로 가져오기 기본, 덮어쓰기는 확인 후 백업과 함께. 모델 불일치면 BM25만 또는 재색인 선택 | 왕복 가져오기 해시 비교, 모델 불일치 차단 |
 
 
 ## PART 13. 개발 환경 및 저장소 구조
 
 ### 저장소 구조 · 개발 환경
 
-모노레포 하나. 로컬·원격이 같은 코드이며 deploy/에 원격 배포 구성만 따로 둔다. runtime/은 내보내기 패키지에 그대로 들어가는 실행 엔진이라 Studio 전용 의존(FastAPI 라우터·DB)을 import하지 못하게 lint 규칙으로 막는다.
+모노레포 하나. 로컬·Vercel이 같은 코드이며 deploy/vercel/(vercel.json·함수 진입점·크론 정의)에 Vercel 구성만 따로 둔다. runtime/은 내보내기 패키지에 그대로 들어가는 실행 엔진이라 Studio 전용 의존(FastAPI 라우터·DB)을 import하지 못하게 lint 규칙으로 막는다.
 
-저장소 구조: backend/src/rag_studio/{domain, engines(8), nodes, adapters, application, api, storage, runtime(rag_runtime), export, cli.py, worker.py}, frontend/src/{routes, features, components, api, styles, i18n}, tests/{backend, frontend, e2e, fixtures}, examples, docs(PRD, ARCHITECTURE, ADR, API, TEST_PLAN, CHANGELOG), scripts. .gitignore: runtime 데이터, .env, *.db, models, cache, venv
+저장소 구조: backend/src/rag_studio/{domain, engines(8), nodes, adapters, application, api, storage(SQLite·Postgres / 로컬 폴더·Blob 어댑터), jobs(로컬 worker·Vercel Queues 백엔드), runtime(rag_runtime), export, cli.py, worker.py}, frontend/src/{routes, features, components, api, styles, i18n}, tests/{backend, frontend, e2e, fixtures}, examples, docs(PRD, ARCHITECTURE, ADR, API, TEST_PLAN, CHANGELOG), scripts. .gitignore: runtime 데이터, .env, *.db, models, cache, venv, .vercel
 
 #### 개발 환경 (Windows 기준)
 
@@ -1720,8 +1771,8 @@ Run JSON: run_id, project_id, kind, target, config_hash, status, question, answe
 | Node | LTS + pnpm (개발자만, 배포본 불필요) |
 | 시작 | scripts/dev.ps1 → uv sync, pnpm i, 백엔드·프론트 동시 실행 |
 | 데이터 경로 | %LOCALAPPDATA%\RAGStudio (개발은 ./runtime) |
-| CI | GitHub Actions: windows-latest + ubuntu-latest, lint·type·unit·integration·e2e(1280·1440·1920 스크린샷)·토큰 lint |
-| 원격 배포 | deploy/docker-compose.yml → 집 PC(Docker Desktop) 또는 Linux VM, Tailscale 사설망 |
+| CI | GitHub Actions: windows-latest + ubuntu-latest, lint·type·unit·integration·e2e(1280·1440·1920 스크린샷)·토큰 lint · DB 테스트는 SQLite와 Postgres(pgvector 서비스 컨테이너) 두 번 · Vercel 함수 번들 크기 검사 |
+| Vercel 배포 | deploy/vercel → Vercel Hobby. Neon Postgres·Blob은 Marketplace로 연결. 무거운 모델은 번들에서 제외 |
 | 커밋 보호 | pre-commit: ruff, eslint, prettier, check_secrets.py, 대용량 파일 차단 |
 
 #### 저장소 운영 원칙
@@ -1743,8 +1794,8 @@ P0·P1·P2 없이 모든 기능을 17개 STEP에 배치했다. 개발은 Claude 
 
 | STEP | 목표·구현 기능 (순서대로) | 적용 기술 | 선행 · 규모 | 테스트 · 완료 조건 | 실패 시 대응·롤백 |
 |---|---|---|---|---|---|
-| 00 기술 검증·계약 | Windows 11 설치 스파이크(pypdf·Kiwi·sentence-transformers CPU·LanceDB·Docling·WebAuthn) · 라이선스 원문 대조 · schemas.py·fixture·계약 테스트 · ADR 10개 | docs/spikes, domain/schemas.py | 없음 · 규모 S | 스파이크 결과표(설치 시간·RAM·실패) · 계약 테스트 통과 | 실패 라이브러리는 대체안으로 ADR 수정 |
-| 01 저장소·환경 | 스캐폴드 · uv/pnpm lock · FastAPI·React 셸 · SQLite+Alembic · CI(Windows+Linux) · 토큰 lint · 비밀 검사 · CLAUDE.md·design/ 반영 · Docker 이미지 골격 | Vite, Alembic, GH Actions, deploy/ | 00 · S | 빈 Windows PC에서 명령 1회로 실행 · CI 녹색 · 토큰 위반 시 CI 실패 | 단순 구성으로 축소 후 재시도 |
+| 00 기술 검증·계약 | Windows 11 설치 스파이크(pypdf·Kiwi·sentence-transformers CPU·LanceDB·Docling) · Vercel Python 함수 배포 스파이크(FastAPI 번들 크기·콜드스타트·300초·Postgres/Blob/Queues 연결) · Vercel 임베딩 후보 비교(경량 ONNX 다국어 vs 임베딩 API) · 라이선스 원문 대조 · schemas.py·fixture·계약 테스트 · ADR 11개 | docs/spikes, domain/schemas.py | 없음 · 규모 M | 스파이크 결과표(설치 시간·RAM·실패, Vercel 번들 MB·콜드스타트) · Vercel 임베딩 ADR · 계약 테스트 통과 | 실패 라이브러리는 대체안으로 ADR 수정 |
+| 01 저장소·환경 | 스캐폴드 · uv/pnpm lock · FastAPI·React 셸 · SQLAlchemy+Alembic(SQLite·Postgres) · 저장 어댑터 골격 · CI(Windows+Linux, Postgres 서비스로 같은 테스트 2회) · 토큰 lint · 비밀 검사 · CLAUDE.md·design/ 반영 · deploy/vercel 골격 | Vite, Alembic, GH Actions, deploy/vercel | 00 · S | 빈 Windows PC에서 명령 1회로 실행 · CI 녹색(SQLite·Postgres) · 토큰 위반 시 CI 실패 | 단순 구성으로 축소 후 재시도 |
 | 02 디자인 시스템·프로젝트 | 토큰·기본 컴포넌트 12종 · 앱 셸(1280~1920) · Pretendard 내장 · G01·G01-E·G02·P01(골격)·P20 · 프로젝트 CRUD·격리 · ST01·ST06·ST09 | shadcn/ui, Tailwind, TanStack Query | 01 · M | 격리 테스트 · axe 0 치명 · 세 폭 스크린샷 · keep-all 줄바꿈 | 컴포넌트 최소 세트 먼저 |
 | 03 자료·데이터·Job | 업로드·해시·리비전 · PDF·DOCX·TXT·MD·CSV·JSON 파서 · Docling OCR 어댑터 · 청킹 · 품질 이슈 · 중복 · 스냅샷 · P02·P03 Split View · Job 러너·P18·P18-E | pypdf, Docling, pdfjs-dist | 02 · L | 손상·위장·2단·스캔 PDF · locator 역추적 100% · 스냅샷 해시 재현 · 강제 종료 interrupted | OCR 품질 미달 시 경고 표시로 출시, 개선은 15 |
 | 04 Builder·검색 | PipelineSpec·노드 레지스트리·JSON Schema 폼 · BM25(Kiwi)·Dense·Hybrid·필터·재순위·sparse·parent-child·multi-query · 색인 · P04(가이드)·P05 | @xyflow/react, sentence-transformers | 03 · XL | BM25·RRF 수기값 일치 · UI 변경→dry-run 반영 스냅샷 테스트 · 모델 불일치 차단 | 캔버스 지연 시 같은 spec을 폼으로 먼저 |
@@ -1764,18 +1815,18 @@ STEP 08이 끝나면 ‘구축 → 평가 → 실험 → 내보내기’ 한 바
 
 ### 단계별 계획 (3/3) · 의존성
 
-STEP 14부터 어디서든 접속할 수 있다. 원격 모드는 같은 코드에 접속·인증만 더하므로 앞 STEP 결과를 그대로 쓴다.
+STEP 14부터 Vercel로 어디서든 접속할 수 있다. 같은 코드에 저장·작업 어댑터와 접근 계층만 바꾸므로 앞 STEP 결과를 그대로 쓴다. 무거운 색인은 계속 로컬에서 만든다.
 
 | STEP | 목표·구현 기능 (순서대로) | 적용 기술 | 선행 · 규모 | 테스트 · 완료 조건 | 실패 시 대응·롤백 |
 |---|---|---|---|---|---|
 | 11 학습 지원 | 추천 구성 마법사 P04-W(규칙 버전 관리) · 개념 도움말 G05 · glossary.yaml 커버리지 검사 · 지표 해설 | docs/glossary.yaml | 07 · M | 같은 통계 = 같은 추천 · 용어 커버리지 100% · 도움말 수치 = 리포트 값 | 용어 먼저, 마법사 뒤 |
 | 12 모델·운영 | ST03·ST04·ST05·ST08·ST10 · 모델 다운로드·해시·사용처 · 백업·복원 · 회귀 검사 · 환경 진단 · .rsproj 내보내기/가져오기 | huggingface_hub | 04 · M | 모델 삭제 영향 표시 · 백업 왕복 해시 · .rsproj 왕복 | 백업은 폴더 복사 방식부터 |
 | 13 자유 구성·재사용 | 자유 DAG 편집(포트 타입·순환 검증) · G03 템플릿 · G04 명령 팔레트 · ST07 | @xyflow/react | 04·07 · L | 가이드↔자유 왕복 spec 보존 · 순환 차단 | 자유 모드는 기능 플래그로 |
-| 14 원격 접속 | 소유자 인증(WebAuthn·argon2id·TOTP·복구 코드) · 세션·기기 · A01·ST11 · Docker Compose · Tailscale 가이드 · Caddy(공개 시) · 원격 보안 기준 전부 · 휴대폰 읽기 전용 | py_webauthn, pyotp, deploy/ | 12 · L | PART 11 보안 표 전 항목 통과 · 집 PC + 사설망으로 노트북 접속 성공 | 공개 도메인은 사설망 검증 후 |
+| 14 Vercel 배포 | Vercel 프로젝트·deploy/vercel · Deployment Protection(All Deployments) + 앱 소유자 세션 · A01·ST11 · Postgres(Neon·pgvector)·Blob 어댑터 실연결 · Job 백엔드 Queues/Workflows(300초 분할·체크포인트·재개) · .rsproj Blob 업로드 · Hobby 한도 경고 · 일일 백업 크론 · Vercel 보안 기준 전부 · 휴대폰 읽기 전용 | vercel CLI, Neon, Vercel Blob·Queues | 12 · L | Vercel 인증 없이 접근 불가 · 300초 넘는 작업이 쪼개져 완주 · 로컬 색인 .rsproj 업로드 후 질의 성공 · Hobby 한도 경고 동작 · PART 11 Vercel 보안 표 통과 | Queues가 막히면 Workflows, 둘 다 막히면 열린 탭이 다음 조각을 호출하는 방식으로 축소 |
 | 15 통합 검수 | 18개 상태 전수 · Windows 100/125/150% 렌더링 · 다크 모드 · 접근성 수동 · 버튼 전수표 · 사용성 테스트 3–5명 | Playwright, axe | 05~14 · M | 전수표 100% · Windows 실기 확인 · 과업 완주율 기록 | 심각도 기준으로 보류 결정 |
-| 16 릴리스 | 설치 가이드 · 데이터/모델 카드 · 2개 도메인 dogfooding · 실측 보고 · 원격 배포 운영 1주 · 한계 문서 | docs/, GH Release | 15 · S | 깨끗한 Windows 설치→완주 · 원격 1주 무장애 · 실패·미검증 공개 | 필수 실패 시 보류 |
+| 16 릴리스 | 설치 가이드 · 데이터/모델 카드 · 2개 도메인 dogfooding · 실측 보고 · Vercel 배포 운영 1주 · 한계 문서 | docs/, GH Release | 15 · S | 깨끗한 Windows 설치→완주 · Vercel 1주 무장애(Hobby 한도 안) · 실패·미검증 공개 | 필수 실패 시 보류 |
 
-의존성: 00→01→02→03→04→05→06→07→08(로컬 완주)→09 · 06→10 · 07→11 · 04→12→14(원격 접속) · 04+07→13 · 05~14→15→16(릴리스)
+의존성: 00→01→02→03→04→05→06→07→08(로컬 완주)→09 · 06→10 · 07→11 · 04→12→14(Vercel 배포) · 04+07→13 · 05~14→15→16(릴리스)
 
 
 ## PART 15. QA 및 릴리스 기준
@@ -1805,8 +1856,11 @@ STEP 14부터 어디서든 접속할 수 있다. 원격 모드는 같은 코드�
 | 접근성·키보드 | axe 자동 + 수동(포커스 순서, 스크린리더 레이블) | 치명 이슈 0 |
 | 디자인 일관성 | 토큰 lint(색·글자·간격), 1280/1440/1920 스크린샷 비교 | 토큰 위반 0 |
 | Windows 렌더링 | Edge·Chrome, 배율 100/125/150%, 내장 글꼴·keep-all·세그먼트 정렬·스크롤바 | 잘림·음절 줄바꿈 0 |
-| 원격 보안 | PART 11 보안 표 전 항목(로그인 잠금·2단계·CSRF·SSRF·포트 스캔·비밀 grep) | 전 항목 통과 |
-| 로컬↔원격 이동 | .rsproj 내보내기→원격 가져오기→다시 로컬 | 해시·평가 결과 동일 |
+| Vercel 보안 | PART 11 Vercel 보안 표 전 항목(Vercel 인증 없는 접근 차단·앱 세션 401·잠금·CSRF·SSRF·크론 비밀·비밀 grep) | 전 항목 통과 |
+| 저장 어댑터 | 같은 테스트 묶음을 SQLite·Postgres에서 실행 | 둘 다 통과 |
+| 긴 작업 분할 | 300초 넘는 색인·평가를 조각 실행, 중간 강제 중단 후 재개 | 완주, 결과 = 로컬 한 번 실행 결과 |
+| Hobby 한도 경고 | 사용량 fixture 69%·70%·90% | 임계마다 주의·경고·실행 전 확인 |
+| 로컬↔Vercel 이동 | 로컬 색인 .rsproj → Vercel 업로드 → 질의 → 다시 로컬 | 질의 성공, 해시·평가 결과 동일 |
 | 통계 검정 | 알려진 분포 fixture로 부트스트랩 구간 포함률 | 명목 95% ± 2% |
 
 ### 다도메인 검증 데이터와 릴리스 게이트
@@ -1823,12 +1877,30 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 | 게이트 | 조건 |
 |---|---|
 | 로컬 완주 (STEP 08) | 도메인 A로 구축→평가→실험→내보내기 완주, 내보낸 패키지 clean env 통과 |
-| 원격 접속 (STEP 14) | 집 PC + 사설망으로 다른 기기에서 전 흐름 사용, 보안 표 통과 |
+| Vercel 배포 (STEP 14) | Vercel 인증 없이 접근 불가, 300초 넘는 작업 완주, 로컬 색인 .rsproj 업로드 후 질의 성공, Hobby 한도 경고 동작, 보안 표 통과 |
 | 베타 (STEP 15) | 도메인 A·B 완주, 18개 상태 전수, Windows 렌더링, 사용성 테스트 기록 |
 | 릴리스 (STEP 16) | lint·type·unit·integration·e2e 통과, Windows smoke, CHANGELOG, 실측 보고, 실패·미검증 항목 공개. 필수 항목 실패 시 보류, main 병합은 사용자 승인 |
 
 
 ## PART 16. 변경 사항 및 의사결정 기록
+
+### v3.0 → v3.1 변경 요약 · 배포 방식 (2026-12-01)
+
+개인 원격 서버(Tailscale·Docker·집 PC)를 없애고 Vercel 배포(나만 사용)로 바꿨다. 로컬 모드는 그대로다. 기능 삭제는 없고, 배포·저장·작업·인증 계층만 바뀌었다.
+
+| 영역 | v3.0 | v3.1 | 이유 |
+|---|---|---|---|
+| 사용 형태 | 로컬 + 개인 원격 서버(집 PC·VM, Tailscale, Docker Compose, 선택 Caddy) | 로컬 + Vercel 배포(나 혼자 어디서든, 다중 사용자·결제 없음) | 서버 상시 가동·운영 부담 제거 |
+| 저장 방식 | 로컬·원격 모두 SQLite·파일 | 로컬 SQLite+폴더 / Vercel Postgres(Neon·pgvector)+Blob. SQLAlchemy 어댑터, CI에서 두 DB 테스트 | Vercel 함수 파일시스템은 영구 저장 불가 |
+| 긴 작업 | DB 큐 + worker 1개 | 같은 Job 인터페이스, 백엔드 교체(로컬 worker / Queues·Workflows), 300초 조각·체크포인트·재개 | Hobby 함수 최대 300초 |
+| 모델 | 원격도 로컬과 같은 모델 | Vercel 함수에 무거운 모델 금지. Vercel 임베딩은 경량 ONNX vs 임베딩 API를 STEP 00 ADR로 결정. 무거운 색인은 로컬 → .rsproj 업로드를 기본 권장 | 번들 500MB·메모리 2GB |
+| 인증 | 패스키·비밀번호+TOTP·복구 코드·기기 세션 | 1차 Vercel Authentication(All Deployments) + 2차 앱 소유자 세션 | 계정 2단계 인증은 Vercel에 위임 |
+| 화면 | A01 로그인, ST11 원격 접근 | A01 소유자 확인, ST11 배포·접근 | 인증 단순화, 사용량·보호 상태 표시 |
+| 백업 | 매일 스냅샷 → 다른 디스크·클라우드 | 하루 1회 크론 DB 덤프 → Blob + .rsproj 수동 백업 | Hobby 크론은 하루 1회 |
+| 비용 | 집 PC 0원 / VM 호스팅비 별도 | Hobby 무료 한도 안, 한도 근접 시 앱 경고(Active CPU·Blob·DB) | 초과 시 팀 30일 일시정지 |
+| 삭제 | — | Tailscale·Caddy·배포용 Docker Compose·WebAuthn·TOTP·복구 코드(py_webauthn·pyotp) | 범위 축소. 내보내기 패키지의 Docker 구성(STEP 08)은 유지 |
+
+> 화면 시안 design/screens/A01.png·ST11.png와 PDF는 v3.0 그대로라 구버전이다. 명세(이 문서·SCREENS.md)가 우선한다.
 
 ### v2.0 → v3.0 변경 요약
 
@@ -1859,14 +1931,14 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 | 2 | 관리자 대시보드가 아닌 작업 도구에 가까워졌는가 | 부분 | 화면별 작업 영역 재설계. STEP 15 사용성 테스트(과업 5개, 완주율·시간 기록)로 판정 |
 | 3 | 초보자와 고급 사용자 모두 쓸 수 있는가 | 부분 | 추천 마법사·개념 도움말·자유 구성·JSON. STEP 15에서 두 집단 과업 비교 |
 | 4 | 모든 메뉴와 버튼의 동작이 정의되었는가 | 충족 | PART 08 버튼별 동작 → STEP 15 전수표 |
-| 5 | 앱 설정과 프로젝트 설정이 구분되는가 | 충족 | 책임 표 + 원격 모드 행, ST01~ST11, P20 |
+| 5 | 앱 설정과 프로젝트 설정이 구분되는가 | 충족 | 책임 표 + Vercel 모드 행, ST01~ST11, P20 |
 | 6 | 각 프로젝트가 독립적으로 관리되는가 | 충족 | pid 격리 4계층, 격리 테스트는 STEP 02 완료 조건 |
 | 7 | 기술 스택을 고른 이유가 명확한가 | 충족 | 영역별 채택·대안·제외 이유, 7개 라이브러리 Linux 설치 확인 |
 | 8 | UI와 백엔드 기능이 실제로 연결되는가 | 부분 | PipelineSpec 단일 원천·JSON Schema 폼·dry-run 스냅샷 테스트를 STEP 04 완료 조건으로 고정 |
 | 9 | 평가 결과를 신뢰할 수 있는가 | 충족 | 분모 5종·조건 고정·수기 fixture·부트스트랩 구간·포함률 테스트(설계 기준, 구현 후 확인) |
 | 10 | 개발 단계와 완료 조건이 명확한가 | 충족 | STEP 00~16 완료 조건·롤백, Claude Code 완료 보고 형식 |
 | 11 | 독립 실행 가능한 RAG를 내보낼 수 있는가 | 미검증 | rag_runtime + clean venv 검증 설계. STEP 08 전까지 미검증 |
-| 12 | 유료 API·외부 전송을 통제할 수 있는가 | 충족 | 한도·실행 전 확인·전송 정책·원격 보안 기준 |
+| 12 | 유료 API·외부 전송을 통제할 수 있는가 | 충족 | 한도·실행 전 확인·전송 정책·Vercel 보안 기준·Hobby 한도 경고 |
 
 ### 남은 불확실성 · 승인이 필요한 사항
 
@@ -1877,7 +1949,15 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 | 항목 | 현재 상태 | 확인 방법 |
 |---|---|---|
 | 모든 기술의 Windows 설치·성능 | Linux 7종 확인, Windows 미검증 | STEP 00 스파이크 |
-| WebAuthn·TOTP 라이브러리 | 미확인 | STEP 00 라이선스·설치 |
+| Vercel 한도·가격(300초·2GB·500MB·Active CPU 4시간·Blob 1GB·크론 하루 1회) | 2026-12-01 공식 문서 확인, 바뀔 수 있음 | STEP 00·14 착수 시 재확인 |
+| Hobby 비상업 조항 | Vercel 문서 페이지에서는 못 찾음, 약관에 있을 것으로 봄 | vercel.com/legal/terms 원문 확인 |
+| 대형 함수(5GB) 베타의 Hobby 적용 | 문서에 없음 | 쓰지 않는 것을 기본으로 |
+| Queues(베타)·Workflows Python(베타) 안정성 | 베타 | STEP 00 스파이크, 대체 경로 유지 |
+| Python 함수 SSE | 스트리밍은 지원, SSE 예시 없음 | 폴링 기본, 스파이크로 확인 |
+| 함수 요청 본문 크기 한도 | 이번에 확인 안 함 | 업로드는 Blob 직접 업로드로 우회, 값 확인 |
+| Neon 무료 용량·pgvector 지원 | Vercel 문서에 없음 | Neon 요금·문서 확인 |
+| Vercel 사용량 조회 방법(API) | 미확인 | 없으면 앱 자체 측정 ‘추정’ 표시 |
+| Vercel 임베딩 모델 한국어 품질·속도 | 미측정 | STEP 00 비교 → ADR |
 | 다수 도구의 라이선스(사전 지식 표기) | 일부만 확인 | 원문 LICENSE 대조 |
 | AutoRAG 저장소 성격 변화 | NOTICE에 에이전트 의존성 확인 | 참고 범위를 개념으로 한정, 재확인 |
 | Kiwi 라이선스 | 0.25.1 메타데이터 Apache-2.0, 구버전 LGPL | LICENSE 원문 대조 |
@@ -1886,17 +1966,17 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 | CPU만으로 bge-m3 처리 시간 | 추정치 | 실측 후 ST05 문구 교체 |
 | UX 가설(완주 시간·오해 감소) | 미측정 | STEP 13 테스트 |
 | STEP 규모(S~XL) | 가정치 | Claude Code 세션 실측으로 보정 |
-| 집 PC 상시 가동 안정성 | 미확인 | STEP 16 원격 1주 운영 |
+| Vercel 운영 안정성(콜드스타트·한도 근접) | 미확인 | STEP 16 Vercel 1주 운영 |
 
 #### 사용자 승인 요청
 
 | # | 결정 사항 | 권장안 |
 |---|---|---|
-| 1 | 원격 접속 기본 방식 | 사설망(Tailscale) · 공개 도메인은 선택 |
-| 2 | 원격 서버 위치 | 집 Windows PC(추가 0원) 먼저, 필요 시 VM |
-| 3 | 원격 인증 | 자체 소유자 인증(패스키 + TOTP), 외부 IdP 미사용 |
-| 4 | 원격 저장 방식 | 로컬과 같은 SQLite·파일, Postgres는 보류 |
-| 5 | 로컬↔원격 데이터 | .rsproj 수동 이동, 자동 동기화 없음 |
+| 1 | 배포 방식 | Vercel 배포(나만 사용), 개인 원격 서버 삭제 — v3.1 결정됨 |
+| 2 | Vercel 저장 | Postgres(Neon·pgvector) + Blob, 로컬은 SQLite·폴더 — 결정됨 |
+| 3 | 접근 제어 | Vercel Authentication(All Deployments) + 앱 소유자 세션, 패스키·TOTP 삭제 — 결정됨 |
+| 4 | Vercel 임베딩 | 경량 ONNX vs 임베딩 API — STEP 00 스파이크 후 ADR (미결) |
+| 5 | 로컬↔Vercel 데이터 | 무거운 색인은 로컬에서 만들고 .rsproj 업로드(기본 권장), 자동 동기화 없음 — 결정됨 |
 | 6 | 휴대폰 | 결과·이력 읽기 전용 |
 | 7 | PyMuPDF 제외 · 내보내기 = rag_runtime 고정 | 유지 |
 | 8 | 저장소 최초 커밋 | STEP 01 시작 시 스캐폴드 1회 main 허용 |
@@ -1942,8 +2022,8 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 # RAG Studio — Claude Code 작업 규칙
 
 ## 제품
-개인용 RAG 개발 도구. 구축·평가·최적화·내보내기. 로컬 실행 + 개인 원격 서버(소유자 1명).
-단일 원천: docs/PLAN.md (기획안 v3.0). 충돌 시 PLAN.md가 우선, 모호하면 묻는다.
+개인용 RAG 개발 도구. 구축·평가·최적화·내보내기. 로컬 실행 + Vercel 배포(나만 사용, 소유자 1명).
+단일 원천: docs/PLAN.md (기획안 v3.1). 충돌 시 PLAN.md가 우선, 모호하면 묻는다.
 
 ## 절대 규칙
 1. 가짜 기능·mock 응답·가짜 수치로 완료 처리 금지. 실행 증거(테스트·명령 출력)가 완료 기준.
@@ -1954,6 +2034,7 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 6. 유료 API·외부 전송은 기본 차단, 실행 전 확인.
 7. 색·글자 크기·간격은 design/tokens.css 토큰만 사용(lint로 강제).
 8. 원문·API 키·.env·모델 파일·*.db 커밋 금지.
+9. Vercel 함수에 무거운 모델(PyTorch·bge-m3·Docling OCR·재순위 모델) 금지. Vercel 작업은 300초 안에 끝나는 조각 + 체크포인트.
 
 ## 작업 방식
 - STEP 단위 브랜치(step-NN-…). 시작 전 계획 보고, 끝나면 완료 보고 형식으로 보고.
@@ -1973,7 +2054,7 @@ Brother 데이터에 의존하지 않고 범용성을 보려면 성격이 다른
 
 #### 첫 세션 지시문 (예시)
 
-첫 세션 지시문: docs/PLAN.md와 CLAUDE.md를 읽고 STEP 00 시작 — Windows 11 설치 스파이크(pypdf, Kiwi, sentence-transformers CPU, LanceDB, Docling) 결과 표, schemas.py 초안·fixture·계약 테스트, ADR 10개. 계획 먼저 보고, 미검증은 미검증으로 표기.
+첫 세션 지시문: docs/PLAN.md와 CLAUDE.md를 읽고 STEP 00 시작 — Windows 11 설치 스파이크(pypdf, Kiwi, sentence-transformers CPU, LanceDB, Docling) 결과 표, Vercel Python 함수 배포 스파이크·임베딩 후보 비교, schemas.py 초안·fixture·계약 테스트, ADR 11개. 계획 먼저 보고, 미검증은 미검증으로 표기.
 
 > **STEP마다 바꿔 쓰는 부분** — ‘STEP NN을 시작해’ + 해당 STEP의 화면 ID 목록. 나머지 규칙은 CLAUDE.md가 담당하므로 반복하지 않는다.
 

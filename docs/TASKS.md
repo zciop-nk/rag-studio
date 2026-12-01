@@ -6,21 +6,21 @@
 
 ## STEP 00 기술 검증·계약
 
-- **구현**: Windows 11 설치 스파이크(pypdf·Kiwi·sentence-transformers CPU·LanceDB·Docling·WebAuthn) · 라이선스 원문 대조 · schemas.py·fixture·계약 테스트 · ADR 10개
+- **구현**: Windows 11 설치 스파이크(pypdf·Kiwi·sentence-transformers CPU·LanceDB·Docling) · Vercel Python 함수 배포 테스트(FastAPI 번들 크기·콜드스타트·300초 제한·Postgres/Blob/Queues 연결) · Vercel 임베딩 후보 비교(① 500MB 안의 경량 ONNX 다국어 모델 ② 임베딩 API — 번들 크기·한국어 품질·지연·비용) · 라이선스 원문 대조 · schemas.py·fixture·계약 테스트 · ADR 11개(Vercel 임베딩 결정 포함)
 - **기술**: docs/spikes, domain/schemas.py
-- **선행·규모**: 없음 · 규모 S
+- **선행·규모**: 없음 · 규모 M
 - **관련 화면**: —
-- **완료 조건**: 스파이크 결과표(설치 시간·RAM·실패) · 계약 테스트 통과
+- **완료 조건**: 스파이크 결과표(설치 시간·RAM·실패, Vercel 번들 MB·콜드스타트) · Vercel 임베딩 ADR · Vercel 한도 공식 문서 재확인 기록 · 계약 테스트 통과
 - **실패 시**: 실패 라이브러리는 대체안으로 ADR 수정
 - **완료 보고**: 변경 요약 / 바뀐 파일 / 실행 명령과 결과 / 완료 조건별 통과·실패 / 미검증 / 다음 STEP 위험
 
 ## STEP 01 저장소·환경
 
-- **구현**: 스캐폴드 · uv/pnpm lock · FastAPI·React 셸 · SQLite+Alembic · CI(Windows+Linux) · 토큰 lint · 비밀 검사 · CLAUDE.md·design/ 반영 · Docker 이미지 골격
-- **기술**: Vite, Alembic, GH Actions, deploy/
+- **구현**: 스캐폴드 · uv/pnpm lock · FastAPI·React 셸 · SQLAlchemy+Alembic(SQLite·Postgres 둘 다) · 저장 어댑터 골격 · CI(Windows+Linux, Postgres+pgvector 서비스 컨테이너로 같은 DB 테스트 2회) · 토큰 lint · 비밀 검사 · CLAUDE.md·design/ 반영 · deploy/vercel 골격
+- **기술**: Vite, Alembic, GH Actions, deploy/vercel
 - **선행·규모**: 00 · S
 - **관련 화면**: —
-- **완료 조건**: 빈 Windows PC에서 명령 1회로 실행 · CI 녹색 · 토큰 위반 시 CI 실패
+- **완료 조건**: 빈 Windows PC에서 명령 1회로 실행 · CI 녹색(SQLite·Postgres 둘 다) · 토큰 위반 시 CI 실패
 - **실패 시**: 단순 구성으로 축소 후 재시도
 - **완료 보고**: 변경 요약 / 바뀐 파일 / 실행 명령과 결과 / 완료 조건별 통과·실패 / 미검증 / 다음 STEP 위험
 
@@ -144,14 +144,14 @@
 - **실패 시**: 자유 모드는 기능 플래그로
 - **완료 보고**: 변경 요약 / 바뀐 파일 / 실행 명령과 결과 / 완료 조건별 통과·실패 / 미검증 / 다음 STEP 위험
 
-## STEP 14 원격 접속
+## STEP 14 Vercel 배포
 
-- **구현**: 소유자 인증(WebAuthn·argon2id·TOTP·복구 코드) · 세션·기기 · A01·ST11 · Docker Compose · Tailscale 가이드 · Caddy(공개 시) · 원격 보안 기준 전부 · 휴대폰 읽기 전용
-- **기술**: py_webauthn, pyotp, deploy/
+- **구현**: Vercel 프로젝트·deploy/vercel(vercel.json·함수 진입점·크론) · Deployment Protection(Vercel Authentication, 범위 All Deployments) + 앱 소유자 세션 · A01·ST11(배포·접근) · Postgres(Neon·pgvector)·Vercel Blob 어댑터 실연결 · Job 백엔드 Queues/Workflows(300초 안 조각·체크포인트·재개, 러너 인터페이스 유지) · .rsproj Blob 직접 업로드·모델 일치 검사 · Hobby 사용량 경고(Active CPU·Blob·DB) · 하루 1회 백업 크론(DB 덤프 → Blob) · PART 11 Vercel 보안 기준 전부 · 휴대폰 읽기 전용
+- **기술**: vercel CLI, Neon(Marketplace), Vercel Blob, Vercel Queues/Workflows
 - **선행·규모**: 12 · L
 - **관련 화면**: A01, ST11
-- **완료 조건**: PART 11 보안 표 전 항목 통과 · 집 PC + 사설망으로 노트북 접속 성공
-- **실패 시**: 공개 도메인은 사설망 검증 후
+- **완료 조건**: Vercel 인증 없이 접근 불가(curl로 확인) · 300초 넘는 작업이 쪼개져 완주(중간 중단 후 재개 포함) · 로컬 색인 .rsproj 업로드 후 질의 성공 · Hobby 한도 경고 동작(70%·90% fixture) · PART 11 Vercel 보안 표 전 항목 통과 · 무거운 모델이 번들에 없음
+- **실패 시**: Queues가 막히면 Workflows, 둘 다 막히면 열린 탭이 다음 조각을 호출하는 방식으로 축소
 - **완료 보고**: 변경 요약 / 바뀐 파일 / 실행 명령과 결과 / 완료 조건별 통과·실패 / 미검증 / 다음 STEP 위험
 
 ## STEP 15 통합 검수
@@ -166,10 +166,10 @@
 
 ## STEP 16 릴리스
 
-- **구현**: 설치 가이드 · 데이터/모델 카드 · 2개 도메인 dogfooding · 실측 보고 · 원격 배포 운영 1주 · 한계 문서
+- **구현**: 설치 가이드 · 데이터/모델 카드 · 2개 도메인 dogfooding · 실측 보고 · Vercel 배포 운영 1주 · 한계 문서
 - **기술**: docs/, GH Release
 - **선행·규모**: 15 · S
 - **관련 화면**: —
-- **완료 조건**: 깨끗한 Windows 설치→완주 · 원격 1주 무장애 · 실패·미검증 공개
+- **완료 조건**: 깨끗한 Windows 설치→완주 · Vercel 1주 무장애(Hobby 한도 안) · 실패·미검증 공개
 - **실패 시**: 필수 실패 시 보류
 - **완료 보고**: 변경 요약 / 바뀐 파일 / 실행 명령과 결과 / 완료 조건별 통과·실패 / 미검증 / 다음 STEP 위험
