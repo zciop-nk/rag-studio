@@ -59,7 +59,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         return _error(
-            request, 422, "VALIDATION_ERROR", "입력 값을 확인해 주세요", details={"errors": exc.errors()[:20]}
+            request,
+            422,
+            "VALIDATION_ERROR",
+            "입력 값을 확인해 주세요",
+            details={
+                "errors": [{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()[:20]]
+            },
         )
 
     @app.exception_handler(StarletteHTTPException)
@@ -67,6 +73,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         code = {404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED"}.get(exc.status_code, "HTTP_ERROR")
         message = "찾을 수 없어요" if exc.status_code == 404 else str(exc.detail)
         return _error(request, exc.status_code, code, message)
+
+    from .api import projects as projects_api
+    from .api import settings as settings_api
+
+    app.include_router(projects_api.router)
+    app.include_router(settings_api.router)
 
     @app.get(f"{API}/health")
     def health() -> dict[str, Any]:
