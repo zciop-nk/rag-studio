@@ -127,6 +127,8 @@ def run_online(
         if node.type == "query.input":
             queries[nid] = [question]
             continue
+        if node.type.startswith("answer."):
+            continue  # 생성은 검색 후 별도 단계(runtime.generate)
         if node.type == "query.expand":
             base = queries[_producer(spec, nid, "query")[0]]
             queries[nid] = expand_queries(base[0], p.max_queries)

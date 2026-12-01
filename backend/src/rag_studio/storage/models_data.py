@@ -191,3 +191,21 @@ class IndexRow(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class RunRow(Base):
+    """실행 기록(Run·Trace). 수정하지 않고 추가만 한다. payload는 domain.schemas.Run JSON."""
+
+    __tablename__ = "runs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    group_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    target: Mapped[str] = mapped_column(String(80))
+    config_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))
+    answer_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    question: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

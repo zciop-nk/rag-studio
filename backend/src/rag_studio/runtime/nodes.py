@@ -72,6 +72,22 @@ class ExpandParentP(_P):
     window: int = Field(1, ge=0, le=3, title="앞뒤 청크 수", description="찾은 청크 앞뒤로 함께 읽을 청크 수")
 
 
+class AnswerExtractiveP(_P):
+    evidence_k: int = Field(5, ge=1, le=20, title="근거 후보 수", description="답을 만들 때 읽을 상위 후보 수")
+    max_sentences: int = Field(3, ge=1, le=10, title="최대 문장 수")
+    min_overlap: float = Field(
+        0.34, ge=0.0, le=1.0, title="최소 겹침", description="질문 핵심어 중 문장에 있어야 하는 비율. 못 넘으면 보류"
+    )
+
+
+class AnswerLLMP(_P):
+    provider_id: str = Field("ollama", title="제공자", description="앱 설정 > AI 모델·API의 제공자 ID")
+    model: str = Field("qwen2.5:7b", title="모델")
+    evidence_k: int = Field(5, ge=1, le=20, title="근거 후보 수")
+    max_tokens: int = Field(512, ge=16, le=4096, title="최대 출력 토큰")
+    temperature: float = Field(0.0, ge=0.0, le=1.0, title="온도")
+
+
 class FilterMetaP(_P):
     expr: dict[str, Any] = Field(default_factory=dict, title="조건", description='예: {"year": {"gte": 2025}}')
 
@@ -199,6 +215,26 @@ REGISTRY: dict[str, NodeType] = {
             "parent_child",
         ),
         NodeType(
+            "answer.extractive",
+            "online",
+            "추출형 답변",
+            "근거 문장을 그대로 골라 답(생성 모델 없음, 0원)",
+            AnswerExtractiveP,
+            ("query", "candidates"),
+            "answer",
+            "extractive_answer",
+        ),
+        NodeType(
+            "answer.llm",
+            "online",
+            "LLM 답변",
+            "근거만 보고 LLM이 답을 쓰고 [번호]로 인용",
+            AnswerLLMP,
+            ("query", "candidates"),
+            "answer",
+            "llm_answer",
+        ),
+        NodeType(
             "filter.meta",
             "online",
             "메타데이터 필터",
@@ -268,8 +304,13 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
                     }
                 )
     outs = [n for n in spec.nodes if n.id in spec.lanes.online and not any(a == n.id for a, _ in spec.edges)]
-    if spec.lanes.online and not any(REGISTRY.get(n.type) and REGISTRY[n.type].output == "candidates" for n in outs):
-        issues.append({"node": None, "code": "NO_OUTPUT", "message": "질문 레인의 마지막 노드가 후보를 내야 해요"})
+    if spec.lanes.online and not any(
+        REGISTRY.get(n.type) and REGISTRY[n.type].output in ("candidates", "answer") for n in outs
+    ):
+        issues.append({"node": None, "code": "NO_OUTPUT", "message": "질문 레인의 마지막 노드가 후보나 답을 내야 해요"})
+    answers = [n for n in spec.nodes if REGISTRY.get(n.type) and REGISTRY[n.type].output == "answer"]
+    if len(answers) > 1:
+        issues.append({"node": answers[1].id, "code": "ANSWER_MULTIPLE", "message": "답변 노드는 하나만 둘 수 있어요"})
     return issues
 
 

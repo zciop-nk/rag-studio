@@ -1,0 +1,124 @@
+"""/api/v1/projects/{pid}/query · query:compare · runs · traces, /providers/{id}:test (P07·P08·P09·ST02)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, Query
+from sqlalchemy.orm import Session
+
+from ..application import budget, jobs
+from ..application import query as svc
+from ..application.projects import get_project
+from ..errors import DomainError
+from ..runtime import llm
+from ..storage.files import FileStore
+from .deps import db_session, file_store
+
+router = APIRouter(prefix="/api/v1", tags=["query"])
+DB = Annotated[Session, Depends(db_session)]
+FS = Annotated[FileStore | None, Depends(file_store)]
+
+
+def _fs(fs: FileStore | None) -> FileStore:
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", status_code=503)
+    return fs
+
+
+@router.post("/projects/{pid}/query")
+def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    get_project(s, pid)
+    mode = body.get("mode", "answer")
+    if mode not in ("answer", "retrieve"):
+        raise DomainError("VALIDATION_ERROR", "mode는 answer 또는 retrieve예요", status_code=422)
+    return {
+        "data": svc.run_query(
+            s,
+            _fs(fs),
+            pid,
+            str(body.get("question", "")),
+            version_id=body.get("version_id"),
+            mode=mode,
+            confirm_cost=bool(body.get("confirm_cost", False)),
+        )
+    }
+
+
+@router.post("/projects/{pid}/query:compare")
+def compare(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    """같은 질문을 두 구성으로 실행. 한쪽이 실패해도 다른 쪽 결과는 유지한다."""
+    get_project(s, pid)
+    versions = body.get("version_ids") or []
+    if len(versions) != 2:
+        raise DomainError("VALIDATION_ERROR", "비교할 버전 두 개를 고르세요", status_code=422)
+    group = jobs.new_id("grp")
+    out: list[dict[str, Any]] = []
+    for v in versions:
+        try:
+            with s.begin_nested():
+                out.append(
+                    {
+                        "ok": True,
+                        **svc.run_query(
+                            s,
+                            _fs(fs),
+                            pid,
+                            str(body.get("question", "")),
+                            version_id=v,
+                            mode=body.get("mode", "answer"),
+                            group_id=group,
+                        ),
+                    }
+                )
+        except DomainError as e:
+            out.append({"ok": False, "version_id": v, "error": {"code": e.code, "message": e.message}})
+    snaps = {o.get("snapshot_id") for o in out if o.get("ok")}
+    return {
+        "data": {
+            "group_id": group,
+            "results": out,
+            "same_snapshot": len(snaps) <= 1,
+            "warning": None if len(snaps) <= 1 else "조건이 달라 순위 비교가 의미 없어요 — 답만 비교하세요",
+        }
+    }
+
+
+@router.get("/projects/{pid}/runs")
+def runs(pid: str, s: DB, limit: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.list_runs(s, pid, limit)}
+
+
+@router.get("/projects/{pid}/traces/{run_id}")
+def trace(pid: str, run_id: str, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.get_run(s, pid, run_id)}
+
+
+@router.post("/providers/{provider_id}:test")
+def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body()] = {}) -> dict[str, Any]:  # noqa: B006
+    """연결 테스트(최소 토큰 1회). 유료 제공자는 확인(confirm)과 예산 통과가 있어야 호출한다."""
+    p = budget.provider(s, provider_id)
+    model = str(body.get("model") or "")
+    if not model:
+        raise DomainError("VALIDATION_ERROR", "테스트할 모델 이름을 입력하세요", status_code=422)
+    if p.paid:
+        if not body.get("confirm"):
+            raise DomainError(
+                "COST_CONFIRM_REQUIRED",
+                "유료 제공자 연결 테스트는 토큰 1개만큼 비용이 들어요 — 확인 후 다시 누르세요",
+                status_code=409,
+            )
+        if body.get("project_id"):
+            budget.gate(s, str(body["project_id"]), p, model, "ping", 1, True)
+    try:
+        r = llm.chat(
+            llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env),
+            [{"role": "user", "content": "ping"}],
+            max_tokens=1,
+            transport=svc.TRANSPORT,
+        )
+    except llm.LLMError as e:
+        return {"data": {"ok": False, "code": e.code, "message": e.message}}
+    return {"data": {"ok": True, "message": "연결됐어요", "tokens_in": r.tokens_in, "tokens_out": r.tokens_out}}

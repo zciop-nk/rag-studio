@@ -125,3 +125,21 @@ sparse:
   short: "단어별 가중치 벡터로 질문과 문서를 비교. 기본은 TF-IDF, 학습형(BGE-M3 sparse)은 선택 설치"
   analogy: "단어 중요도 표끼리 맞대기"
   when_to_change: "키워드 검색(BM25)과 다른 신호를 하나 더 섞고 싶을 때"
+
+extractive_answer:
+  term: "추출형 답변"
+  short: "생성 모델 없이 근거 문서의 문장을 그대로 골라 답하는 방식. 비용 0원, 지어낸 말이 없음"
+  analogy: "책에서 해당 문장에 형광펜 긋기"
+  when_to_change: "정확한 원문 인용이 중요하거나 유료 API를 쓰지 않을 때"
+
+llm_answer:
+  term: "LLM 답변"
+  short: "근거 문서만 보고 언어 모델이 답을 쓰고, 문장마다 [번호]로 근거를 붙이는 방식. 번호가 틀리면 답을 막음"
+  analogy: "출처 각주를 다는 요약"
+  when_to_change: "여러 문서를 종합하거나 자연스러운 문장이 필요할 때(로컬 Ollama는 0원, 외부 API는 비용 확인)"
+
+citation:
+  term: "인용"
+  short: "답의 근거가 된 청크와 원문 위치. 검색 후보에 없는 근거를 대면 '위조 인용'으로 막음"
+  analogy: "각주"
+  when_to_change: "—"
