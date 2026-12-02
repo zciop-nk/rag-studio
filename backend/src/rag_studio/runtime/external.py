@@ -69,9 +69,10 @@ class PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host: str, ip: str, timeout: float):
         super().__init__(host, 443, timeout=timeout, context=ssl.create_default_context())
         self.ip = ip
+        self.connect_timeout = timeout
 
     def connect(self) -> None:
-        raw = socket.create_connection((self.ip, 443), timeout=self.timeout)
+        raw = socket.create_connection((self.ip, 443), timeout=self.connect_timeout)
         try:
             self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
         except BaseException:
@@ -127,7 +128,7 @@ def request_json(
         if not isinstance(result, dict):
             raise _error("EXTERNAL_JSON", "JSON 객체 응답이 필요해요")
         return result
-    except (TimeoutError, socket.timeout) as exc:
+    except TimeoutError as exc:
         raise _error("EXTERNAL_TIMEOUT", "외부 응답 시간 제한을 넘었어요") from exc
     except (OSError, http.client.HTTPException) as exc:
         raise _error("EXTERNAL_CONNECT", "외부 서버 연결 또는 TLS 검증에 실패했어요") from exc

@@ -9,7 +9,6 @@ import time
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..domain.schemas import AnswerStatus, ErrorBody, Locator, MetricStatus, MetricValue, Run, RunKind, RunStatus

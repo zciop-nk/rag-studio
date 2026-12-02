@@ -250,7 +250,7 @@ def run(ctx: jobs.JobContext) -> None:
                         art,
                         case.question,
                         pipelines.embedder_factory,
-                        checkpoint=lambda: llm.check_deadline(case_deadline),
+                        checkpoint=lambda deadline=case_deadline: llm.check_deadline(deadline),
                     )
                     found = evaluations._locators(s, [h.chunk_id for h in hits])
                     locs = [found[h.chunk_id] for h in hits if h.chunk_id in found]
