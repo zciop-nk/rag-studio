@@ -187,6 +187,9 @@ def list_trash(s: Session) -> list[Project]:
 def duplicate_project(s: Session, files: FileStore | None, pid: str) -> Project:
     """설정만 복제. 원문·비밀값·평가 결과는 복사하지 않는다."""
     src = get_project(s, pid)
+    from . import pipelines, templates
+
+    clean, _ = templates.portable(pipelines.get_pipeline(s, pid).draft_spec)
     copy = create_project(
         s,
         files,
@@ -199,7 +202,10 @@ def duplicate_project(s: Session, files: FileStore | None, pid: str) -> Project:
             }
         ),
     )
-    copy.settings = {k: v for k, v in (src.settings or {}).items() if not k.endswith("_secret")}
+    copy.settings = {k: v for k, v in (src.settings or {}).items()
+                     if not k.endswith("_secret") and k != "template_id"}
+    p = pipelines.get_pipeline(s, copy.id)
+    p.draft_spec = clean
     return copy
 
 

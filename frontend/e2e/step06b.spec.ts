@@ -26,7 +26,7 @@ let pid = "";
 test("준비: 자료·스냅샷·추출형 답변 구성·색인·활성 버전·검수된 평가셋", async ({ page }) => {
   test.setTimeout(180_000); // 공용 작업 큐(FIFO) 대기 허용
   const api = page.request;
-  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 06 평가 E2E" } })).json()).data.id;
+  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 06 평가 E2E", template_id: "builtin-hybrid" } })).json()).data.id;
   const docs: Record<string, string> = {
     "휴가.md": "# 휴가\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 신청\n연차는 하루 전까지 신청한다.",
     "출장.md": "# 출장비\n국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.",

@@ -94,7 +94,7 @@ def get(s: Session, tid: str) -> dict[str, Any]:
 
 
 def list_templates(s: Session) -> list[dict[str, Any]]:
-    custom = s.scalars(select(AppSetting).where(AppSetting.section.like("tpl\\_%", escape="\\"))
+    custom = s.scalars(select(AppSetting).where(AppSetting.section.startswith(PREFIX, autoescape=True))
                        .order_by(AppSetting.updated_at.desc()))
     return [_out(s, b) for b in builtins()] + [_out(s, row.value) for row in custom]
 
@@ -123,6 +123,8 @@ def create(s: Session, name: str, purpose: str, raw: dict[str, Any], *, source: 
            metrics: dict[str, Any] | None = None) -> dict[str, Any]:
     _check_text(name, purpose)
     spec, warnings = portable(raw)
+    if metrics and any(p.search(json.dumps(metrics, ensure_ascii=False)) for p in PATTERNS.values()):
+        metrics = None
     tid = jobs.new_id("tpl")
     data = {"id": tid, "name": name, "purpose": purpose, "spec": spec, "source": source,
             "warnings": warnings, "recorded_metrics": metrics, "created_at": datetime.now(UTC).isoformat()}
