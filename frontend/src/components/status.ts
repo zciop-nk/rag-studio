@@ -24,6 +24,8 @@ export const JOB_KIND: Record<string, string> = {
   "snapshot.create": "스냅샷 만들기",
   "index.build": "색인 만들기",
   "evaluation.run": "평가 실행",
+  "export.build": "내보내기 생성",
+  "export.verify": "독립 실행 검증",
 };
 
 export function formatBytes(n: number): string {

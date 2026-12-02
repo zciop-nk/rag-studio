@@ -34,7 +34,7 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
     group: "운영",
     items: [
       { path: "jobs", label: "실행 이력" },
-      { path: "export", label: "내보내기", step: "STEP 08" },
+      { path: "export", label: "내보내기" },
       { path: "settings", label: "프로젝트 설정" },
     ],
   },

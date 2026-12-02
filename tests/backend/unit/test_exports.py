@@ -177,6 +177,8 @@ def test_independent_run_in_new_folder_and_new_venv(client: TestClient, app):
     assert [steps[k]["status"] for k in ("copy", "integrity", "venv", "serve", "compare")] == ["ok"] * 5
     assert "패키지 안 코드" in steps["venv"]["message"]
     assert "모두 Studio와 검색 순위 일치" in steps["compare"]["message"]
+    stage = {s["key"]: s for s in client.get(f"/api/v1/projects/{pid}/overview").json()["data"]["stages"]}["export"]
+    assert stage["status"] == "done" and stage["detail"] == "검증된 패키지 있음"  # P01 진행 단계
     verified = Path(v["verified_dir"])
     assert (
         verified != xsvc.package_dir(app.state.files, _row(app, xid)) and (verified / ".venv").is_dir()

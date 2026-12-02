@@ -14,6 +14,7 @@ import { DatasetsPage } from "./routes/DatasetsPage";
 import { EvalReportPage } from "./routes/EvalReportPage";
 import { EvaluationsPage } from "./routes/EvaluationsPage";
 import { ExperimentsPage } from "./routes/ExperimentsPage";
+import { ExportPage } from "./routes/ExportPage";
 import { FailureCasePage } from "./routes/FailureCasePage";
 import { PlaygroundPage } from "./routes/PlaygroundPage";
 import { JobsPage } from "./routes/JobsPage";
@@ -45,6 +46,7 @@ export function routes() {
         { path: "/projects/:pid/sources", element: <SourcesPage /> },
         { path: "/projects/:pid/sources/:doc/review", element: <ReviewPage /> },
         { path: "/projects/:pid/jobs", element: <JobsPage /> },
+        { path: "/projects/:pid/export", element: <ExportPage /> },
         { path: "/projects/:pid/builder", element: <BuilderPage /> },
         { path: "/projects/:pid/builder/versions", element: <VersionComparePage /> },
         { path: "/projects/:pid/playground", element: <PlaygroundPage /> },
