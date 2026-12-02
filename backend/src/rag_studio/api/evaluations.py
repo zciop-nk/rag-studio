@@ -14,7 +14,7 @@ from ..errors import DomainError
 from .deps import db_session
 
 router = APIRouter(prefix="/api/v1", tags=["evaluations"])
-DB = Annotated[Session, Depends(db_session)]
+DB = Annotated[Session, Depends(db_session, scope="function")]
 BODY = Annotated[dict[str, Any], Body()]
 
 

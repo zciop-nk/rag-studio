@@ -21,7 +21,7 @@ from ..storage.models_data import Job, JobEvent
 from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["sources", "jobs"])
-DB = Annotated[Session, Depends(db_session)]
+DB = Annotated[Session, Depends(db_session, scope="function")]
 FS = Annotated[FileStore | None, Depends(file_store)]
 
 
