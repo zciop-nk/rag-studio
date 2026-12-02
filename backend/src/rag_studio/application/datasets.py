@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import Locator
 from ..errors import DomainError, NotFoundError
+from ..runtime import qgen
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
 from . import jobs, similarity
@@ -426,3 +427,51 @@ def import_rows(s: Session, files: FileStore, pid: str, did: str, rows: list[dic
                 add_gold(s, pid, c.id, loc)
         added += 1
     return {"added": added, "missing_question_rows": missing_q, "unresolved_quotes": unresolved}
+
+
+# ---------------------------------------------------------------- 자동 질문 생성 (규칙 기반, 검수 필수)
+
+
+def generate_questions(s: Session, pid: str, did: str, snapshot_id: str | None, count: int) -> dict[str, Any]:
+    """스냅샷 청크에서 빈칸형 질문 초안을 만든다. origin=generated · draft라 검수 전에는 split·평가에서 빠진다."""
+    d = get_dataset(s, pid, did)
+    editable(d)
+    if not 1 <= count <= 200:
+        raise DomainError("VALIDATION_ERROR", "생성 개수는 1~200개예요", status_code=422)
+    if snapshot_id:
+        snap = s.get(Snapshot, snapshot_id)
+        if snap is None or snap.project_id != pid:
+            raise NotFoundError("스냅샷")
+    else:
+        snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+        if snap is None:
+            raise DomainError(
+                "SNAPSHOT_REQUIRED", "스냅샷이 없어요 — 자료 화면에서 스냅샷을 먼저 만드세요", status_code=422
+            )
+    names = dict(s.execute(select(Document.id, Document.name).where(Document.project_id == pid)).all())
+    rows = s.scalars(
+        select(Chunk)
+        .where(Chunk.revision_id.in_(snap.revision_ids), Chunk.config_hash == snap.chunk_config_hash)
+        .order_by(Chunk.document_id, Chunk.seq)
+    )
+    chunks = [
+        qgen.SourceChunk(r.id, r.document_id, r.revision_id, r.page, r.char_start, r.text, names.get(r.document_id, ""))
+        for r in rows
+    ]
+    existing = {c.question for c in cases_of(s, did)}
+    drafts = [x for x in qgen.generate(chunks, count + len(existing), seed=d.split_seed) if x.question not in existing]
+    added = []
+    for x in drafts[:count]:
+        c = add_case(
+            s, pid, did, {"question": x.question, "qtype": "cloze", "reference_answer": x.answer}, origin="generated"
+        )
+        gold = {
+            "document_id": x.document_id,
+            "revision_id": x.revision_id,
+            "page": x.page,
+            "char_start": x.char_start,
+            "char_end": x.char_end,
+        }
+        add_gold(s, pid, c.id, gold)
+        added.append(c.id)
+    return {"added": len(added), "case_ids": added, "snapshot_id": snap.id, "method": "rule_cloze_v1"}

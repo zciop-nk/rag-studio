@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import io
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
 from ..errors import DomainError, NotFoundError
-from ..runtime import diagnose
+from ..runtime import diagnose, judge, llm
 from ..runtime import metrics as M
 from ..runtime.nodes import params_of
 from ..storage.models_data import (
@@ -35,11 +36,12 @@ from . import budget, datasets, jobs, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
 ANSWER_METRICS = ("abstention_accuracy", "citation_validity")
+JUDGE_METRICS = ("faithfulness_judge",)
 METRIC_CATALOG: list[dict[str, Any]] = [
     *({"id": m, "family": "retrieval", "available": True} for m in M.RETRIEVAL_METRICS),
     {"id": "abstention_accuracy", "family": "answer", "available": True},
     {"id": "citation_validity", "family": "answer", "available": True},
-    {"id": "faithfulness_judge", "family": "judge", "available": False, "reason": "LLM 판정은 06c에서 제공(추정)"},
+    {"id": "faithfulness_judge", "family": "judge", "available": True, "is_estimate": True},
 ]
 DEFAULT_SECONDS_PER_CASE = 0.3
 
@@ -93,7 +95,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             raise DomainError("VALIDATION_ERROR", f"알 수 없는 지표: {m}", status_code=422)
         if not known[m]["available"]:
             blockers.append(_block("METRIC_UNAVAILABLE", f"{m}: {known[m]['reason']}"))
-        if known[m]["family"] == "answer" and mode != "answer":
+        if known[m]["family"] in ("answer", "judge") and mode != "answer":
             blockers.append(_block("METRIC_NEEDS_ANSWER", f"{m}은 답변 생성(mode=answer)에서만 계산돼요"))
 
     cases = _cases(s, d.id, split)
@@ -130,6 +132,16 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             )
         if mode == "answer" and ans is not None and ans.type == "answer.llm" and cases:
             est_cost = _cost_check(s, pid, params_of(spec, ans.id), len(cases), body, limits, blockers)
+    judge_cfg = _judge_cfg(body) if "faithfulness_judge" in wanted else None
+    if "faithfulness_judge" in wanted and judge_cfg is None:
+        blockers.append(
+            _block("JUDGE_REQUIRED", "LLM 판정에 쓸 제공자와 모델(judge.provider_id·judge.model)을 고르세요")
+        )
+    if judge_cfg is not None and cases:
+        jc = _cost_check(s, pid, SimpleNamespace(**judge_cfg), len(cases), body, limits, blockers)
+        est_cost = None if jc is None or est_cost is None else round(est_cost + jc, 2)
+    seen: set[str] = set()
+    blockers = [b for b in blockers if not (b["code"] in seen or seen.add(b["code"]))]  # 같은 사유는 한 번만
 
     retr_eligible = sum(1 for c in cases if c.answerable and c.gold_locators)
     counts = {
@@ -157,6 +169,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "metrics": wanted,
             "metric_def_version": M.METRIC_DEF_VERSION,
             "limits": limits,
+            "judge": judge_cfg,
         },
         "case_ids": [c.id for c in cases],
         "eligible_counts": counts,
@@ -173,6 +186,13 @@ def _seconds_per_case(s: Session, pid: str) -> float:
     lat = [r.payload.get("run", {}).get("latency_ms") for r in rows]
     vals = [x for x in lat if isinstance(x, int | float)]
     return (sum(vals) / len(vals) / 1000) if vals else DEFAULT_SECONDS_PER_CASE
+
+
+def _judge_cfg(body: dict[str, Any]) -> dict[str, Any] | None:
+    j = body.get("judge") or {}
+    if not j.get("provider_id") or not j.get("model"):
+        return None
+    return {"provider_id": str(j["provider_id"]), "model": str(j["model"]), "max_tokens": int(j.get("max_tokens", 80))}
 
 
 def _cost_check(
@@ -349,6 +369,22 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         )
         values["abstention_accuracy"] = abst.model_dump(mode="json")
         values["citation_validity"] = cite.model_dump(mode="json")
+    if "faithfulness_judge" in ev.metrics:
+        run_out = out or {}
+        texts = run_out.get("texts", {})
+        stages_all = run_out.get("run", {}).get("stages", [])
+        gen_ids = [c["chunk_id"] for st in stages_all if ":answer." in st["name"] for c in st["candidates"]]
+        jv = _judge(
+            s,
+            ev,
+            case.question,
+            run_out.get("run", {}).get("answer"),
+            [texts[i] for i in gen_ids if i in texts],
+            sys_err,
+            answer_status,
+            confirm_cost,
+        )
+        values["faithfulness_judge"] = jv.model_dump(mode="json")
     row = CaseResultRow(
         id=jobs.new_id("cr"),
         project_id=ev.project_id,
@@ -367,6 +403,40 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
     )
     s.add(row)
     return row
+
+
+def _judge(
+    s: Session,
+    ev: EvaluationRow,
+    question: str,
+    answer: str | None,
+    evidence: list[str],
+    sys_err: str | None,
+    answer_status: str | None,
+    confirm_cost: bool,
+) -> MetricValue:
+    """근거 충실도 LLM 판정(추정). 답이 없으면 제외, 실행·판정 실패는 0점."""
+    if sys_err:
+        return MetricValue.failed(sys_err)
+    if answer_status != "answered" or not answer:
+        return MetricValue(status=MetricStatus.EXCLUDED, reason="답 없음")
+    cfg = (ev.preflight.get("conditions") or {}).get("judge") or {}
+    msgs = judge.build_messages(question, answer, evidence)
+    try:
+        prov = budget.provider(s, cfg["provider_id"])
+        prompt = "\n".join(m["content"] for m in msgs)
+        budget.gate(s, ev.project_id, prov, cfg["model"], prompt, cfg["max_tokens"], confirm_cost)
+        pc = llm.ProviderConfig(prov.kind, prov.base_url, cfg["model"], prov.api_key_env)
+        reply = llm.chat(pc, msgs, cfg["max_tokens"], 0.0, transport=query.TRANSPORT)
+        budget.record(s, ev.project_id, prov, cfg["model"], reply.tokens_in, reply.tokens_out)
+    except DomainError as e:
+        return MetricValue.failed(f"판정 차단: {e.code}")
+    except llm.LLMError as e:
+        return MetricValue.failed(f"판정 실패: {e.code}")
+    score, why = judge.parse(reply.text)
+    if score is None:
+        return MetricValue.failed(why)
+    return MetricValue(status=MetricStatus.SCORED, value=score, reason=why[:200] or None)
 
 
 def _snapshot_revs(s: Session, ev: EvaluationRow) -> list[str]:
@@ -430,6 +500,8 @@ def _cause(r: CaseResultRow) -> str | None:
 def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
     rows = results_of(s, ev.id)
     metrics = {m: _agg(rows, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json") for m in ev.metrics}
+    for m in metrics:
+        metrics[m]["is_estimate"] = m in JUDGE_METRICS  # LLM 판정은 항상 '추정'
     causes: dict[str, dict[str, int]] = {}
     for r in rows:
         c = _cause(r)

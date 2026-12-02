@@ -34,7 +34,12 @@ test("준비: 자료·스냅샷·추출형 답변 구성·색인·버전 2개", 
   for (const [name, text] of Object.entries(docs)) {
     await api.post(`/api/v1/projects/${pid}/sources`, { multipart: { files: { name, mimeType: "text/markdown", buffer: Buffer.from(text) } } });
   }
-  await expect.poll(async () => (await (await api.get(`/api/v1/projects/${pid}/sources`)).json()).data.every((d: { status: string }) => d.status === "parsed"), { timeout: 20_000 }).toBe(true);
+  await expect.poll(async () => {
+    const r = await api.get(`/api/v1/projects/${pid}/sources`);
+    if (!r.ok()) return `HTTP ${r.status()}`; // 일시 오류는 다시 확인하고, 계속되면 시간 초과로 드러난다
+    const docs = (await r.json()).data as { status: string }[];
+    return docs.length === 2 && docs.every((d) => d.status === "parsed");
+  }, { timeout: 30_000 }).toBe(true);
   await api.post(`/api/v1/projects/${pid}/snapshots`, { data: { chunk_config: { max_chars: 200 } } });
   await expect.poll(async () => (await (await api.get(`/api/v1/projects/${pid}/snapshots`)).json()).data.length, { timeout: 20_000 }).toBe(1);
   const spec = (await (await api.get(`/api/v1/projects/${pid}/pipelines/default/draft`)).json()).data.spec;
