@@ -9,6 +9,8 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: [["list"]],
+  // 실제 백엔드(색인·질의)로 도는 E2E라 CI 러너가 느리면 5초 기본 대기로는 간헐 실패가 난다(PR #16·#18).
+  expect: { timeout: 15_000 },
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
     locale: "ko-KR",
