@@ -70,6 +70,17 @@ test("P10: 평가셋 만들기 → CSV 가져오기(누락 행 보고) · P11: �
   await expect(page.getByText("일치 1곳")).toBeVisible();
   await page.getByRole("button", { name: "이 문장을 근거로 추가" }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "직원은 매년 15일의 연차 유급휴가를 받는다." }).first()).toBeVisible();
+  // 진단: 화면에 매핑이 안 보이면 API 응답을 그대로 남긴다(CI 간헐 실패 원인 확인용)
+  {
+    const api = page.request;
+    const cid = page.url().split("/cases/")[1];
+    const snaps = (await (await api.get(`/api/v1/projects/${pid}/snapshots`)).json()).data;
+    const kase = (await (await api.get(`/api/v1/projects/${pid}/cases/${cid}`)).json()).data;
+    const mapping = await (await api.get(`/api/v1/projects/${pid}/cases/${cid}/mapping?snapshot_id=${snaps[0].id}`)).json();
+    const diag = JSON.stringify({ snapRevs: snaps.map((s: { revision_ids: string[] }) => s.revision_ids), gold: kase.gold_locators, mapping });
+    expect(mapping.data?.[0]?.status, diag).toBe("ok");
+    expect(mapping.data?.[0]?.chunks?.length ?? 0, diag).toBeGreaterThan(0);
+  }
   await expect(page.getByText(/현재 스냅샷 청크 #\d+/)).toBeVisible(); // 근거 → 현재 청크 매핑
   await axeCritical(page, "P11");
   await shots(page, "P11");
