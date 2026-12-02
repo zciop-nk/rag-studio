@@ -204,3 +204,14 @@ def test_paid_llm_preflight_blocks_without_calls(client: TestClient, app, monkey
     assert codes(p) == {"COST_CONFIRM_REQUIRED"} and p["est_cost"] == pytest.approx(20 * 2.4)  # 20문항 × 1회 추정
     assert "COST_LIMIT" in codes(pf(client, pid, **body, confirm_cost=True, limits={"max_cost": 10}))
     assert pf(client, pid, **body, confirm_cost=True)["blockers"] == []
+
+
+def test_interpretation_names_weakest_type_only_when_types_differ():
+    def mr(v: float) -> dict:
+        return {"recall": {"value": v, "k": 5, "eligible": 1, "failed": 0}}
+
+    same = [{"type": "a", "metrics": mr(1.0)}, {"type": "b", "metrics": mr(1.0)}]
+    rec = {"recall": {"value": 1.0, "k": 5, "eligible": 2, "failed": 0}}
+    assert not any("가장 약한" in x for x in evsvc.interpret(rec, same, {}, 2, 2)["sentences"])
+    diff = [{"type": "a", "metrics": mr(1.0)}, {"type": "b", "metrics": mr(0.5)}]
+    assert any("'b'" in x for x in evsvc.interpret(rec, diff, {}, 2, 2)["sentences"])

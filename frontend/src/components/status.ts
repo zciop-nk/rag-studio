@@ -22,6 +22,8 @@ export const JOB_STATUS: Record<JobStatus, { tone: Tone; label: string }> = {
 export const JOB_KIND: Record<string, string> = {
   ingest: "자료 처리",
   "snapshot.create": "스냅샷 만들기",
+  "index.build": "색인 만들기",
+  "evaluation.run": "평가 실행",
 };
 
 export function formatBytes(n: number): string {

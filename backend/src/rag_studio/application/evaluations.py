@@ -584,7 +584,7 @@ def interpret(
             for t in by_type
             if "recall" in t["metrics"] and t["metrics"]["recall"]["value"] is not None
         ]
-        if len(typed) > 1:
+        if len(typed) > 1 and min(v for _, v in typed) < max(v for _, v in typed):  # 차이가 있을 때만
             worst = min(typed, key=lambda x: x[1])
             lines.append(f"가장 약한 질문 유형은 '{worst[0]}'(Recall {worst[1]:.2f})예요.")
     if causes:
