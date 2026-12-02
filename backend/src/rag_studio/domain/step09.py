@@ -74,3 +74,17 @@ class ImportInput(_Input):
     k: int = Field(default=5, ge=1, le=100)
     mapping: ResponseMapping = Field(default_factory=ResponseMapping)
     text: str = Field(min_length=1, max_length=1000000)
+
+
+class ScorerDomain(_Input):
+    name: str = Field(min_length=1, max_length=80)
+    qrels: str = Field(min_length=1, max_length=1000000)
+    run: str = Field(min_length=1, max_length=1000000)
+
+
+class OfficialScorerInput(_Input):
+    benchmark: Literal["reteco"] = "reteco"
+    subtrack: Literal["1a", "1b", "2a", "2c"]
+    split: Literal["train", "dev"] = "dev"
+    release: str = Field(min_length=1, max_length=80)
+    domains: list[ScorerDomain] = Field(min_length=1, max_length=20)

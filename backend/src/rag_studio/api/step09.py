@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..application import external_evaluation as ext
+from ..application import official_scorer
 from ..application import optimization as opt
 from ..application.projects import get_project
 from ..domain.step09 import (
@@ -16,6 +17,7 @@ from ..domain.step09 import (
     ConnectionInput,
     ExternalEvaluationInput,
     ImportInput,
+    OfficialScorerInput,
     OptimizationInput,
     TestConnectionInput,
 )
@@ -83,3 +85,13 @@ def import_results(pid: str, s: DB, body: ImportInput) -> dict[str, Any]:
     get_project(s, pid)
     ev = ext.import_jsonl(s, pid, body)
     return {"data": {"evaluation_id": ev.id}}
+
+
+@router.post("/projects/{pid}/official-scores", status_code=201)
+def score(pid: str, s: DB, body: OfficialScorerInput) -> dict[str, Any]:
+    return {"data": official_scorer.create(s, pid, body)}
+
+
+@router.get("/projects/{pid}/official-scores")
+def scores(pid: str, s: DB) -> dict[str, Any]:
+    return {"data": official_scorer.history(s, pid)}

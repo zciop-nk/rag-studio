@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, type DatasetInfo } from "../api/client";
 import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
+import { OfficialScorerPanel } from "./OfficialScorerPanel";
 
 type Connection = { id: string; config: { name: string; url: string }; capability: Record<string, boolean> | null; tested_at: string | null };
 type TestResult = { capability: Record<string, boolean>; mapped: { answer: string | null; answer_status: string | null; candidates: unknown[] | null }; latency_ms: number };
@@ -77,6 +78,7 @@ export function ConnectionsPage() {
         <Button variant="primary" disabled={!dataset || !jsonl.trim() || imp.isPending} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
         {imp.isError && <Notice tone="err">{errorMessage(imp.error)}</Notice>}
       </Card>
+      <OfficialScorerPanel pid={pid} />
     </div>
   );
 }

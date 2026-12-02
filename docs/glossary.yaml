@@ -203,3 +203,15 @@ data_policy:
   short: "내보낼 때 청크 글(원문 일부)을 넣을지. 기본은 '색인만'(단어 빈도·벡터만), 원본 문서 파일은 어떤 경우에도 넣지 않음"
   analogy: "책 내용 대신 색인 카드만 넘기기"
   when_to_change: "재순위·부모 확장처럼 글이 필요한 노드를 쓸 때만 '원문 포함'(동의 필요)"
+
+bayesian_tpe:
+  term: "Bayesian TPE 탐색"
+  short: "이전 dev 평가 점수를 이용해 다음 설정 조합을 선택하는 Optuna 탐색 전략"
+  analogy: "시험 결과를 보고 다음 공부 방법을 선택"
+  when_to_change: "같은 실행 상한에서 격자 탐색과 비교할 때"
+
+official_reteco_metric:
+  term: "RETECO nDCG@10 (로컬 계산)"
+  short: "원본 topic/document ID와 qrels, TREC run으로 계산한 대회 지표. 주최 측 점수와 일반 Studio 지표는 별개"
+  analogy: "대회 채점 방식으로 풀어 본 모의 시험"
+  when_to_change: "공식 데이터 릴리스의 train/dev run을 검증할 때"
