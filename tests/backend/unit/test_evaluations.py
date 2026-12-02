@@ -249,9 +249,7 @@ def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, 
     assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success
     assert client.patch(f"/api/v1/projects/{pid}", json={"budget_limit": 3000}).is_success
     price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
-    assert client.patch(
-        "/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}
-    ).is_success
+    assert client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}).is_success
     calls = []
 
     def handler(req: httpx.Request) -> httpx.Response:
