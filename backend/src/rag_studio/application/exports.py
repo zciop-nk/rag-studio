@@ -1,0 +1,538 @@
+"""내보내기(P19, Export): 평가된 구성을 RAG Studio 없이 실행되는 폴더로 만든다.
+
+패키지 = 같은 PipelineSpec(spec.json) + 같은 rag_runtime 코드(rag_studio/runtime, domain/schemas) + 같은 색인(index/)
++ 독립 실행 서버(server.py) + README·pyproject·requirements·Dockerfile + manifest(파일 해시·라이선스·모델) +
+fixtures/expected.json(Studio에서 같은 질문으로 낸 검색 순위 — 독립 실행 검증의 기준).
+
+데이터 정책: 기본은 '색인만'(청크 글·원본 문서 제외).
+청크 글이 필요한 노드(재순위·부모 확장)는 '원문 포함' 동의가 있어야 한다.
+원본 문서 파일은 어떤 정책에서도 넣지 않는다. API 키는 넣지 않는다(환경 변수 이름만).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata as md
+import io
+import json
+import re
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import secret_patterns
+from ..domain.schemas import PipelineSpec
+from ..errors import DomainError, NotFoundError
+from ..runtime import artifacts, engine
+from ..storage.files import FileStore, LocalFileStore
+from ..storage.models_data import Chunk, EvalCaseRow, ExportRow, IndexRow, PipelineVersion, Snapshot
+from . import jobs, pipelines
+from .projects import get_project
+
+PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
+TEMPLATE = PKG_ROOT / "export_template"
+RUNTIME_FILES = sorted(p.name for p in (PKG_ROOT / "runtime").glob("*.py"))
+NEEDS_TEXT = ("rerank.", "expand.parent")
+BASE_DEPS = ("fastapi", "uvicorn", "pydantic", "numpy", "httpx")
+KIWI_DEPS = ("kiwipiepy", "kiwipiepy_model")
+ONNX_DEPS = ("onnxruntime", "tokenizers", "huggingface_hub")
+MODEL_INFO = {
+    "hash": {"license": "자체 코드(해시 임베딩)", "download": False},
+    "onnx.e5_small_q8": {"license": "MIT (intfloat/multilingual-e5-small)", "download": True},
+}
+FIXTURE_LIMIT = 10
+POLICIES = ("index_only", "include_text")
+
+
+def slug(name: str) -> str:
+    s = re.sub(r"[^0-9A-Za-z가-힣_-]+", "-", name.strip()).strip("-")
+    return (s or "rag")[:60]
+
+
+def _version(s: Session, pid: str, version_id: str | None) -> PipelineVersion:
+    if version_id:
+        v = s.get(PipelineVersion, version_id)
+    else:
+        p = pipelines.get_pipeline(s, pid)
+        v = s.get(PipelineVersion, p.active_version_id) if p.active_version_id else None
+    if v is None or v.project_id != pid:
+        raise DomainError(
+            "VERSION_REQUIRED", "내보낼 구성 버전이 없어요 — Builder에서 버전을 저장·적용하세요", status_code=422
+        )
+    return v
+
+
+def _dep_versions(spec: PipelineSpec) -> list[tuple[str, str, str]]:
+    """(패키지, 버전, 라이선스). Studio와 같은 버전으로 고정한다."""
+    names: list[str] = list(BASE_DEPS)
+    tokenizers = {
+        str(n.params.get("tokenizer", "kiwi")) for n in spec.nodes if n.type in ("index.bm25", "index.sparse")
+    }
+    if "kiwi" in tokenizers or any(n.type == "query.expand" for n in spec.nodes):
+        names += KIWI_DEPS
+    if any(n.type == "index.dense" and str(n.params.get("embedder", "")).startswith("onnx") for n in spec.nodes):
+        names += ONNX_DEPS
+    out = []
+    for n in names:
+        try:
+            meta = md.metadata(n)
+        except md.PackageNotFoundError:
+            out.append((n, "", "확인 필요(설치되지 않음)"))
+            continue
+        lic = meta.get("License-Expression") or ""
+        if not lic:
+            raw = meta.get("License") or ""
+            lic = raw.splitlines()[0][:60] if raw and len(raw) < 200 else ""
+        if not lic:
+            lic = next(
+                (c.split("::")[-1].strip() for c in meta.get_all("Classifier") or [] if c.startswith("License ::")), ""
+            )
+        out.append((n, md.version(n), lic or "확인 필요"))
+    return out
+
+
+def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """미리보기: 조건·점검·패키지 구성. 아무것도 쓰지 않는다."""
+    get_project(s, pid)
+    v = _version(s, pid, body.get("version_id"))
+    spec = pipelines.parse_spec(v.spec)
+    policy = body.get("data_policy", "index_only")
+    if policy not in POLICIES:
+        raise DomainError("VALIDATION_ERROR", "데이터 정책은 index_only 또는 include_text예요", status_code=422)
+    checks: list[dict[str, Any]] = []
+    blockers: list[dict[str, str]] = []
+    snap: Snapshot | None = None
+    row: IndexRow | None = None
+    try:
+        snap = pipelines.resolve_snapshot(s, pid, spec, None)
+    except DomainError as e:
+        blockers.append({"code": e.code, "message": e.message})
+    if snap is not None:
+        row = pipelines.find_index(s, pid, snap.id, spec.config_hash("offline"))
+        if row is None or row.status != "ready":
+            blockers.append(
+                {"code": "INDEX_REQUIRED", "message": "이 버전에 맞는 색인이 없어요 — Builder에서 색인을 만드세요"}
+            )
+    online = [n for n in spec.nodes if n.id in spec.lanes.online]
+    text_nodes = [n.id for n in online if n.type.startswith(NEEDS_TEXT)]
+    answer_nodes = [n.id for n in online if n.type.startswith("answer.")]
+    if text_nodes and policy == "index_only":
+        blockers.append(
+            {
+                "code": "TEXT_REQUIRED",
+                "message": f"{', '.join(text_nodes)} 노드는 청크 글이 있어야 동작해요"
+                " — '원문 포함'을 고르고 동의하세요",
+            }
+        )
+    if policy == "include_text" and not body.get("confirm_include_text"):
+        blockers.append(
+            {"code": "CONSENT_REQUIRED", "message": "청크 글(원문 일부)을 패키지에 넣으려면 동의가 필요해요"}
+        )
+    checks.append(
+        {
+            "key": "data",
+            "status": "ok" if policy == "index_only" else "warn",
+            "message": "원문 미포함: 색인(단어 빈도·벡터)과 청크 ID·메타만 넣어요"
+            if policy == "index_only"
+            else "원문 포함: 청크 글이 패키지에 들어가요(원본 문서 파일은 넣지 않아요)",
+        }
+    )
+    checks.append(
+        {"key": "secrets", "status": "ok", "message": "API 키는 넣지 않아요 — 생성 후 비밀값 패턴을 검사해요"}
+    )
+    if answer_nodes:
+        checks.append(
+            {
+                "key": "answer",
+                "status": "warn",
+                "message": f"답변 노드({', '.join(answer_nodes)})는 이번 패키지에서 실행하지 않아요"
+                " — /query는 검색 결과까지 돌려줘요",
+            }
+        )
+    models = []
+    for n in spec.nodes:
+        if n.type == "index.dense":
+            name = str(n.params.get("embedder", ""))
+            info = MODEL_INFO.get(name, {"license": "확인 필요", "download": True})
+            models.append({"node": n.id, "embedder": name, **info})
+            if info["download"]:
+                checks.append(
+                    {
+                        "key": "model",
+                        "status": "warn",
+                        "message": f"{name} 모델은 패키지에 넣지 않고 첫 실행 때 내려받아요(인터넷 필요)",
+                    }
+                )
+    deps = _dep_versions(spec)
+    unknown = [d[0] for d in deps if d[2].startswith("확인 필요")]
+    agpl = [d[0] for d in deps if "AGPL" in d[2].upper()]
+    if agpl:
+        blockers.append({"code": "LICENSE_AGPL", "message": f"AGPL 의존성은 넣을 수 없어요: {', '.join(agpl)}"})
+    checks.append(
+        {
+            "key": "licenses",
+            "status": "warn" if unknown else "ok",
+            "message": f"의존성 {len(deps)}개 라이선스 확인"
+            + (f" — 확인 필요: {', '.join(unknown)}" if unknown else ""),
+        }
+    )
+    checks.append({"key": "cost", "status": "ok", "message": "검색 서버는 유료 API를 부르지 않아요"})
+    files = (
+        ["README.md", "pyproject.toml", "requirements.txt", "Dockerfile", "manifest.json", "spec.json", "server.py"]
+        + [
+            "fixtures/expected.json",
+            "rag_studio/__init__.py",
+            "rag_studio/domain/__init__.py",
+            "rag_studio/domain/schemas.py",
+        ]
+        + [f"rag_studio/runtime/{f}" for f in RUNTIME_FILES]
+        + ([f"index/{m['node']}.{m['kind']}" for m in row.models] + ["index/corpus.json"] if row else [])
+    )
+    return {
+        "conditions": {
+            "version_id": v.id,
+            "version_seq": v.seq,
+            "config_hash": v.config_hash,
+            "snapshot_id": snap.id if snap else None,
+            "index_id": row.id if row else None,
+            "data_policy": policy,
+        },
+        "name": slug(str(body.get("name") or f"rag-v{v.seq}")),
+        "checks": checks,
+        "blockers": blockers,
+        "models": models,
+        "dependencies": [{"name": n, "version": ver, "license": lic} for n, ver, lic in deps],
+        "files": files,
+    }
+
+
+def create(s: Session, files: FileStore | None, pid: str, body: dict[str, Any]) -> ExportRow:
+    if not isinstance(files, LocalFileStore):
+        raise DomainError("LOCAL_ONLY", "내보내기 패키지 생성·검증은 로컬 모드에서만 할 수 있어요", status_code=409)
+    pv = preview(s, pid, body)
+    if pv["blockers"]:
+        raise DomainError(
+            "EXPORT_BLOCKED",
+            "사전 점검을 통과하지 못했어요: " + " · ".join(b["message"] for b in pv["blockers"]),
+            status_code=409,
+            details={"blockers": pv["blockers"]},
+        )
+    c = pv["conditions"]
+    x = ExportRow(
+        id=jobs.new_id("exp"),
+        project_id=pid,
+        name=pv["name"],
+        version_id=c["version_id"],
+        snapshot_id=c["snapshot_id"],
+        index_id=c["index_id"],
+        options={"data_policy": c["data_policy"], "consented": bool(body.get("confirm_include_text"))},
+        status="queued",
+        checks=pv["checks"],
+        verification={"status": "not_run", "steps": []},
+    )
+    s.add(x)
+    s.flush()
+    job = jobs.submit(s, pid, "export.build", {"export_id": x.id})
+    x.job_id = job.id
+    return x
+
+
+def package_dir(files: LocalFileStore, x: ExportRow) -> Path:
+    return files.local_dir(x.project_id, f"exports/{x.id}/{x.name}")
+
+
+def _fixture_questions(s: Session, pid: str) -> list[str]:
+    qs = list(
+        s.scalars(
+            select(EvalCaseRow.question)
+            .where(EvalCaseRow.project_id == pid, EvalCaseRow.review_status == "reviewed")
+            .order_by(EvalCaseRow.created_at, EvalCaseRow.seq)
+            .limit(FIXTURE_LIMIT)
+        )
+    )
+    return list(dict.fromkeys(qs))
+
+
+def _write(root: Path, rel: str, data: bytes) -> None:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+
+
+def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
+    """패키지를 쓰고 manifest를 돌려준다(검사는 scan_package)."""
+    v = s.get(PipelineVersion, x.version_id)
+    row = s.get(IndexRow, x.index_id)
+    assert v is not None and row is not None
+    spec = pipelines.parse_spec(v.spec)
+    root = package_dir(files, x)
+    include_text = x.options.get("data_policy") == "include_text"
+
+    # 1) rag_runtime(같은 코드)
+    _write(root, "rag_studio/__init__.py", b'"""RAG Studio rag_runtime (exported)."""\n')
+    _write(root, "rag_studio/domain/__init__.py", (PKG_ROOT / "domain" / "__init__.py").read_bytes())
+    _write(root, "rag_studio/domain/schemas.py", (PKG_ROOT / "domain" / "schemas.py").read_bytes())
+    for f in RUNTIME_FILES:
+        _write(root, f"rag_studio/runtime/{f}", (PKG_ROOT / "runtime" / f).read_bytes())
+    _write(root, "server.py", (TEMPLATE / "server.py").read_bytes())
+
+    # 2) 같은 색인(색인만 정책이면 청크 글을 비운다)
+    for m in row.models:
+        name = artifacts.file_name(m["node"], m["kind"])
+        _write(root, f"index/{name}", files.get(x.project_id, f"indexes/{row.id}/{name}"))
+    corpus = json.loads(files.get(x.project_id, f"indexes/{row.id}/corpus.json"))
+    if not include_text:
+        corpus = [{"id": c["id"], "text": "", "meta": c.get("meta", {})} for c in corpus]
+    _write(root, "index/corpus.json", json.dumps(corpus, ensure_ascii=False).encode("utf-8"))
+    _write(root, "spec.json", json.dumps(v.spec, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    # 3) 검증 기준: Studio에서 같은 질문으로 낸 순위(패키지와 같은 색인 파일로 계산)
+    art = pipelines.load_artifacts(files, row)
+    if not include_text:
+        art.corpus = {k: engine.ChunkRecord(r.id, "", r.meta) for k, r in art.corpus.items()}
+    fixtures = []
+    for q in _fixture_questions(s, x.project_id) or ["이 자료의 주요 규정은 무엇인가요?"]:
+        cands, _st, _n = engine.run_online(spec, art, q, pipelines.embedder_factory)
+        fixtures.append({"question": q, "ranking": [c.chunk_id for c in cands]})
+    _write(
+        root,
+        "fixtures/expected.json",
+        json.dumps({"questions": fixtures}, ensure_ascii=False, indent=2).encode("utf-8"),
+    )
+
+    # 4) 실행 파일들
+    deps = _dep_versions(spec)
+    pins = [f"{n}=={ver}" for n, ver, _ in deps if ver]
+    title = f"{x.name} (RAG Studio 내보내기 · 구성 v{v.seq})"
+    _write(root, "requirements.txt", ("\n".join(pins) + "\n").encode("utf-8"))
+    pyproject = (
+        "[project]\n"
+        f'name = "{re.sub(r"[^a-z0-9-]+", "-", x.name.lower()).strip("-") or "rag"}-export"\n'
+        'version = "1.0.0"\n'
+        'requires-python = ">=3.12"\n'
+        "dependencies = [\n" + "".join(f'    "{p}",\n' for p in pins) + "]\n\n"
+        "[tool.uv]\npackage = false\n"
+    )
+    _write(root, "pyproject.toml", pyproject.encode("utf-8"))
+    _write(root, "Dockerfile", _dockerfile().encode("utf-8"))
+    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text).encode("utf-8"))
+
+    # 5) manifest(파일 해시·라이선스·모델)
+    hashes = {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and p.name != "manifest.json" and "__pycache__" not in p.parts
+    }
+    manifest = {
+        "format": "rag-studio-export/1",
+        "name": x.name,
+        "spec": {"version_id": v.id, "version_seq": v.seq, "config_hash": v.config_hash},
+        "snapshot_id": x.snapshot_id,
+        "index": {"id": row.id, "offline_hash": row.offline_hash, "models": row.models, "chunk_count": row.chunk_count},
+        "data_policy": x.options.get("data_policy"),
+        "dependencies": [{"name": n, "version": ver, "license": lic} for n, ver, lic in deps],
+        "models": [
+            {"node": n.id, "embedder": n.params.get("embedder"), **MODEL_INFO.get(str(n.params.get("embedder")), {})}
+            for n in spec.nodes
+            if n.type == "index.dense"
+        ],
+        "files": hashes,
+        "fixture_questions": len(fixtures),
+    }
+    _write(root, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+    return manifest
+
+
+def scan_package(s: Session, root: Path, x: ExportRow) -> list[dict[str, Any]]:
+    """비밀값 패턴·금지 파일 · (색인만 정책이면) 원문 문장 포함 여부."""
+    results: list[dict[str, Any]] = []
+    found: list[str] = []
+    texts: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts:
+            continue
+        rel = p.relative_to(root).as_posix()
+        if secret_patterns.forbidden_path(rel):
+            found.append(f"{rel}: 금지 파일")
+            continue
+        data = p.read_bytes()
+        if b"\0" in data[:4096]:
+            continue
+        text = data.decode("utf-8", errors="replace")
+        texts[rel] = text
+        for i, line in enumerate(text.splitlines(), 1):
+            for name in secret_patterns.scan_line(line):
+                found.append(f"{rel}:{i}: {name} 의심")
+    results.append(
+        {
+            "key": "secrets",
+            "status": "fail" if found else "ok",
+            "message": "비밀값·금지 파일 없음" if not found else f"비밀값 의심 {len(found)}건: {'; '.join(found[:5])}",
+        }
+    )
+    if x.options.get("data_policy") == "index_only":
+        snap = s.get(Snapshot, x.snapshot_id)
+        assert snap is not None
+        sentences: set[str] = set()
+        for t in s.scalars(
+            select(Chunk.text).where(
+                Chunk.revision_id.in_(snap.revision_ids), Chunk.config_hash == snap.chunk_config_hash
+            )
+        ):
+            sentences |= {seg.strip() for seg in re.split(r"[.!?。\n]", t) if len(seg.strip()) >= 15}
+        hay = "\n".join(v for k, v in texts.items() if not k.startswith("rag_studio/"))
+        leaked = [seg for seg in sentences if seg in hay]
+        results.append(
+            {
+                "key": "raw_text",
+                "status": "fail" if leaked else "ok",
+                "message": f"원문 문장 0개 포함(검사 {len(sentences)}문장)"
+                if not leaked
+                else f"원문 문장 {len(leaked)}개가 패키지에 있어요: {leaked[0][:40]}…",
+            }
+        )
+    else:
+        results.append({"key": "raw_text", "status": "warn", "message": "원문 포함(동의함) — 청크 글이 들어 있어요"})
+    return results
+
+
+@jobs.handler("export.build")
+def _build(ctx: jobs.JobContext) -> None:
+    files = ctx.files
+    if not isinstance(files, LocalFileStore):
+        raise DomainError("LOCAL_ONLY", "내보내기는 로컬 모드에서만 할 수 있어요", stage="export", retryable=False)
+    with ctx.db.session() as s:
+        x = s.get(ExportRow, ctx.params["export_id"])
+        assert x is not None
+        steps = []
+        manifest = build(s, files, x)
+        steps.append(
+            {
+                "key": "generate",
+                "label": "패키지 생성",
+                "status": "ok",
+                "detail": f"파일 {len(manifest['files']) + 1}개",
+            }
+        )
+        scans = scan_package(s, package_dir(files, x), x)
+        for r in scans:
+            steps.append({"key": r["key"], "label": "비밀값 검사" if r["key"] == "secrets" else "원문 포함 검사", **r})
+        failed = any(r["status"] == "fail" for r in scans)
+        x.manifest = manifest
+        x.status = "failed" if failed else "built"
+        x.verification = {
+            "status": "failed" if failed else "not_run",
+            "steps": steps
+            + [
+                {
+                    "key": "venv",
+                    "label": "새 venv 설치",
+                    "status": "not_run",
+                    "message": "독립 실행 검증은 아직 실행하지 않았어요",
+                },
+                {"key": "serve", "label": "/health · /query", "status": "not_run", "message": ""},
+                {"key": "compare", "label": "Studio 순위와 비교", "status": "not_run", "message": ""},
+            ],
+        }
+    ctx.event("log", "내보내기 패키지 생성 " + ("— 검사 실패" if failed else "완료"))
+    if failed:
+        raise DomainError(
+            "EXPORT_SCAN_FAILED", "패키지 검사에서 비밀값 또는 원문이 발견됐어요", stage="export", retryable=False
+        )
+
+
+def get_export(s: Session, pid: str, xid: str) -> ExportRow:
+    x = s.get(ExportRow, xid)
+    if x is None or x.project_id != pid:
+        raise NotFoundError("내보내기")
+    return x
+
+
+def export_out(x: ExportRow) -> dict[str, Any]:
+    return {
+        "id": x.id,
+        "name": x.name,
+        "version_id": x.version_id,
+        "snapshot_id": x.snapshot_id,
+        "index_id": x.index_id,
+        "options": x.options,
+        "status": x.status,
+        "checks": x.checks,
+        "manifest": x.manifest,
+        "verification": x.verification,
+        "job_id": x.job_id,
+        "created_at": x.created_at,
+    }
+
+
+def list_exports(s: Session, pid: str) -> list[dict[str, Any]]:
+    get_project(s, pid)
+    rows = s.scalars(select(ExportRow).where(ExportRow.project_id == pid).order_by(ExportRow.created_at.desc()))
+    return [export_out(x) for x in rows]
+
+
+def zip_package(files: LocalFileStore, x: ExportRow) -> bytes:
+    if x.status not in ("built", "verified", "verify_failed"):
+        raise DomainError("EXPORT_NOT_READY", "아직 받을 수 있는 패키지가 없어요", status_code=409)
+    root = package_dir(files, x)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(root.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts and ".venv" not in p.parts:
+                z.write(p, f"{x.name}/{p.relative_to(root).as_posix()}")
+    return buf.getvalue()
+
+
+def _dockerfile() -> str:
+    return (
+        "FROM python:3.12-slim\n"
+        "WORKDIR /app\n"
+        "COPY requirements.txt .\n"
+        "RUN pip install --no-cache-dir -r requirements.txt\n"
+        "COPY . .\n"
+        "EXPOSE 8000\n"
+        'CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]\n'
+    )
+
+
+def _readme(title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool) -> str:
+    return f"""# {title}
+
+RAG Studio에서 평가한 구성(v{seq}, 구성 해시 `{config_hash[:16]}`)을 RAG Studio 없이 실행하는 검색 서버예요.
+같은 PipelineSpec(`spec.json`)·같은 실행 엔진(`rag_studio/`)·같은 색인(`index/`)을 써서 Studio와 같은 검색 순위를 내요.
+
+## 실행 (Python 3.12 필요)
+
+uv를 쓰면:
+
+```
+uv sync
+uv run uvicorn server:app --port 8000
+```
+
+pip만 쓰면(Windows PowerShell):
+
+```
+python -m venv .venv
+.venv\\Scripts\\python -m pip install -r requirements.txt
+.venv\\Scripts\\python -m uvicorn server:app --port 8000
+```
+
+macOS·Linux는 `.venv/bin/python`을 쓰세요.
+Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.name.lower()}`.
+
+## 사용
+
+- `GET /health` — 상태와 구성 해시
+- `POST /query` — `{{"question": "..."}}` → 검색 후보(순위·청크 ID·점수·메타{"·청크 글" if include_text else ""})
+
+## 들어 있는 것 / 없는 것
+
+- 데이터 정책: {"원문 포함(청크 글 포함, 동의함)" if include_text else "색인만 — 청크 글과 원본 문서는 넣지 않았어요"}
+- API 키·비밀값은 넣지 않았어요. 파일 목록·해시·의존성 라이선스·모델은 `manifest.json`에 있어요.
+- `fixtures/expected.json`: Studio에서 같은 질문으로 낸 검색 순위(독립 실행 검증의 기준)
+- 답변 생성(LLM·추출형)은 이 패키지에서 실행하지 않아요 — `/query`는 검색 결과까지 돌려줘요.
+"""

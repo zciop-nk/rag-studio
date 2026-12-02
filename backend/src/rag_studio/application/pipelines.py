@@ -18,11 +18,9 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
-from ..runtime import engine
-from ..runtime.bm25 import BM25Index
-from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
+from ..runtime import artifacts, engine
+from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to_bytes
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
-from ..runtime.sparse import SparseIndex
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
 from . import jobs
@@ -311,20 +309,8 @@ def _build(ctx: jobs.JobContext) -> None:
 
 
 def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
-    art = engine.Artifacts(offline_hash=row.offline_hash)
-    for m in row.models:
-        if m["kind"] == "sparse":
-            raw = files.get(row.project_id, _key(row.id, f"{m['node']}.sparse.json")).decode()
-            art.sparse[m["node"]] = SparseIndex.from_json(raw)
-        elif m["kind"] == "bm25":
-            art.bm25[m["node"]] = BM25Index.from_json(
-                files.get(row.project_id, _key(row.id, f"{m['node']}.bm25.json")).decode()
-            )
-        else:
-            art.dense[m["node"]] = index_from_bytes(files.get(row.project_id, _key(row.id, f"{m['node']}.dense.npz")))
-    corpus = json.loads(files.get(row.project_id, _key(row.id, "corpus.json")))
-    art.corpus = {c["id"]: engine.ChunkRecord(c["id"], c["text"], c["meta"]) for c in corpus}
-    return art
+    """색인 산출물 읽기 — 내보낸 패키지와 같은 함수(runtime.artifacts.load)를 쓴다."""
+    return artifacts.load(lambda name: files.get(row.project_id, _key(row.id, name)), row.models, row.offline_hash)
 
 
 def index_out(r: IndexRow) -> dict[str, Any]:

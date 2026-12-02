@@ -72,6 +72,12 @@ class LocalFileStore:
     def get(self, pid: str, rel: str) -> bytes:
         return self._path(pid, rel).read_bytes()
 
+    def local_dir(self, pid: str, rel: str) -> Path:
+        """프로젝트 안 실제 폴더 경로(내보내기 패키지·새 venv 검증용). 로컬 저장소에만 있다."""
+        p = self._path(pid, rel)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     def exists(self, pid: str, rel: str) -> bool:
         return self._path(pid, rel).is_file()
 
