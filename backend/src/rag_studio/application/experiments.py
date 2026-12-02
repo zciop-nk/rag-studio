@@ -34,8 +34,7 @@ COMPARABLE = {"succeeded", "partial"}
 def _guard_split(s: Session, did: str, split: str | None) -> None:
     """후보 탐색에서 잠긴 최종 test 문항이 사용되지 않게 한다."""
     if split == "test" or (
-        split is None
-        and any(c.review_status == "reviewed" and c.split == "test" for c in datasets.cases_of(s, did))
+        split is None and any(c.review_status == "reviewed" and c.split == "test" for c in datasets.cases_of(s, did))
     ):
         raise DomainError(
             "TEST_SPLIT_RESERVED",
