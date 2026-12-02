@@ -13,3 +13,5 @@
 ## 1차 전체 리뷰 — CI 46839010929
 - Linux 383 통과, 2 실패, 1 스킵. 복합 PK job_checkpoints.seq를 자동 증가 ID처럼 제거한 오류 확인. PostgreSQL 동일 오류 및 연결 풀 누적, Windows sysconf 타입 오류, E2E 복원 실패. Ruff 168개 파일 통과·프론트 2환경 및 비밀 검사 성공.
 - 자동 증가 PK만 재발급하고 체크포인트 seq 보존, Windows RAM 조회 분기 수정, 테스트별 실제 연결 풀 정리와 앱 종료 dispose. 모델 재설치 후 캐시 무효화/다른 revision 색인 표시. 원문 외 스냅샷·청크 해시 및 필수 색인 파일 검증 추가. 최신 CI에서 재검증 필요.
+
+- 추가 리뷰: 원문 자체에 민감 정보가 있을 수 있음을 UI에 명시. ready 색인 누락을 실제 파일 삭제 fixture로 재현하고 차단 검사 추가. parsed 리비전 필수 파일 검사. 테스트 연결 풀 fixture의 import 형식 수정.

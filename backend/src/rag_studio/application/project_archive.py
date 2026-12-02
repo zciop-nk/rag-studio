@@ -118,6 +118,11 @@ def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
 def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, bytes]) -> None:
     revisions = {r["id"]: r for r in rows["document_revisions"]}
     documents = {r["id"] for r in rows["documents"]}
+    for rev in revisions.values():
+        if rev["parse_status"] == "parsed" and any(
+            f"parsed/{rev['id']}/{name}" not in files for name in ("text.txt", "blocks.json")
+        ):
+            raise ValueError("missing parsed artifact")
     chunks = rows["chunks"]
     for c in chunks:
         if c["document_id"] not in documents or revisions[c["revision_id"]]["document_id"] != c["document_id"]:

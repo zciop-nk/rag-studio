@@ -83,12 +83,8 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
         a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
         b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
         assert a.content_hash == b.content_hash and a.id != b.id
-        original_seq = sorted(
-            s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == pid))
-        )
-        restored_seq = sorted(
-            s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == new))
-        )
+        original_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == pid)))
+        restored_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == new)))
         assert original_seq and original_seq == restored_seq
     out = data(client.post(f"/api/v1/projects/{new}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
     assert out["status"] == "ok"
@@ -101,6 +97,17 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
         client.get(f"/api/v1/projects/{new}/sources/{data(client.get(base + '/sources'))[0]['id']}").status_code == 404
     )
     assert data(client.get(f"/api/v1/projects/{new}"))["budget_limit"] == 0
+
+
+def test_backup_rejects_missing_ready_index_file(client: TestClient, app):
+    pid = sample(client, app)
+    built = prepare(client, app, pid)
+    assert built["status"] == "ok"
+    root = app.state.settings.data_dir / "projects" / pid / "indexes" / built["index_id"]
+    (root / "corpus.json").unlink()
+    response = client.post(f"/api/v1/projects/{pid}:backup")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ARCHIVE_CONTENT"
 
 
 def test_backup_restore_and_current_state_safety(client: TestClient, app):

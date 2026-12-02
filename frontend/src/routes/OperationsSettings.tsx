@@ -122,7 +122,7 @@ export function ProjectArchiveActions({ pid }: { pid: string }) {
     const a = document.createElement("a"); a.href = url; a.download = `${pid}.rsproj`; a.click(); URL.revokeObjectURL(url);
   } });
   return <Card title="백업·프로젝트 이동">
-    <p>원문·스냅샷·색인·평가 이력을 포함해요. 비밀값, 비용 원장, 별도 생성 패키지와 설치 모델은 포함하지 않아요.</p>
+    <p>원문·스냅샷·색인·평가 이력을 포함해요. 앱 비밀 설정, 비용 원장, 별도 생성 패키지와 설치 모델은 제외해요. 원문 자체에 민감 정보가 있으면 파일에도 남아요.</p>
     <Checkbox id="archive-consent" label="원문이 포함된 파일을 이 PC에 저장하는 것을 확인했어요." checked={agree} onChange={(e) => setAgree(e.target.checked)} />
     <div className="row"><Button disabled={!agree || save.isPending} onClick={() => save.mutate()}>백업 만들기</Button><Button disabled={!agree || download.isPending} onClick={() => download.mutate()}>.rsproj 내보내기</Button><Link to="/settings/storage">저장소·백업</Link></div>
     {save.data && <Notice tone="ok">백업을 만들었어요. <a href={`/api/v1/backups/${save.data.id}/download`}>파일 받기</a></Notice>}
@@ -166,7 +166,7 @@ function StoragePanel() {
       </div>)}
     </Card>
     <Card title=".rsproj 가져오기">
-      <Notice>신뢰하는 파일만 선택하세요. 새 프로젝트로 가져와 원본을 덮어쓰지 않아요. 비용 한도는 0원으로 초기화돼요.</Notice>
+      <Notice>신뢰하는 파일만 선택하세요. 새 프로젝트로 가져와 원본을 덮어쓰지 않아요. 비용 한도는 0원으로 초기화돼요. 원문에는 민감 정보가 포함될 수 있어요.</Notice>
       <TextField id="import-file" label="프로젝트 파일 (.rsproj)" type="file" accept=".rsproj" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       <Button variant="primary" disabled={!file || imp.isPending} onClick={() => file && imp.mutate(file)}>{imp.isPending ? "검증·가져오는 중…" : "새 프로젝트로 가져오기"}</Button><ErrorNotice error={imp.error} />
       <p className="muted">압축 256MiB 이하 · 원문과 색인 해시 검사 · 자동 동기화 없음</p>
