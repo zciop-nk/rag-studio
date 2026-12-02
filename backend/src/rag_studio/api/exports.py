@@ -8,6 +8,10 @@ from fastapi import APIRouter, Body, Depends
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from ..application import (
+    export_verify,  # noqa: F401 — 검증 Job 핸들러 등록
+    jobs,
+)
 from ..application import exports as svc
 from ..application.projects import get_project
 from ..errors import DomainError
@@ -53,3 +57,13 @@ def download(pid: str, xid: str, s: DB, fs: FS) -> Response:
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{x.id}.zip"'},
     )
+
+
+@router.post("/projects/{pid}/exports/{xid}:verify", status_code=202)
+def verify(pid: str, xid: str, s: DB) -> dict[str, Any]:
+    """독립 실행 검증 다시 실행(새 폴더·새 venv·/query·순위 비교)."""
+    x = svc.get_export(s, pid, xid)
+    if x.status not in ("built", "verified", "verify_failed"):
+        raise DomainError("EXPORT_NOT_READY", "검증할 패키지가 아직 없어요", status_code=409)
+    job = jobs.submit(s, pid, "export.verify", {"export_id": x.id})
+    return {"data": {"job_id": job.id}}

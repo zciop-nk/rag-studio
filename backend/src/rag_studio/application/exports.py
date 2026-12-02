@@ -235,7 +235,7 @@ def create(s: Session, files: FileStore | None, pid: str, body: dict[str, Any]) 
     )
     s.add(x)
     s.flush()
-    job = jobs.submit(s, pid, "export.build", {"export_id": x.id})
+    job = jobs.submit(s, pid, "export.build", {"export_id": x.id, "verify": bool(body.get("verify", True))})
     x.job_id = job.id
     return x
 
@@ -438,6 +438,9 @@ def _build(ctx: jobs.JobContext) -> None:
             ],
         }
     ctx.event("log", "내보내기 패키지 생성 " + ("— 검사 실패" if failed else "완료"))
+    if not failed and ctx.params.get("verify", True):
+        with ctx.db.session() as s:
+            jobs.submit(s, ctx.project_id, "export.verify", {"export_id": ctx.params["export_id"]})
     if failed:
         raise DomainError(
             "EXPORT_SCAN_FAILED", "패키지 검사에서 비밀값 또는 원문이 발견됐어요", stage="export", retryable=False
