@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, type BudgetSettings, type Project, type ProjectLanguage } from "../api/client";
 import { Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { Modal } from "../components/Modal";
+import { ProjectArchiveActions } from "./OperationsSettings";
 import { useToast } from "../components/Toast";
 
 export function ProjectSettings() {
@@ -111,7 +112,7 @@ function ProjectSettingsForm({ pid, initial }: { pid: string; initial: Project }
             </>
           }
         />
-        <p className="muted">사용할 모델: 앱 기본값 따름 (모델 라이브러리는 STEP 12)</p>
+        <p className="muted">사용할 모델은 Builder에서 선택해요. <Link to="/settings/library">설치 모델·사용처 보기</Link></p>
       </Card>
 
       {save.isError && <Notice tone="err">{errorMessage(save.error)}</Notice>}
@@ -120,6 +121,8 @@ function ProjectSettingsForm({ pid, initial }: { pid: string; initial: Project }
           {save.isPending ? "저장 중…" : "변경 저장"}
         </Button>
       </div>
+
+      <ProjectArchiveActions pid={pid} />
 
       <Card title="위험 구역" className="danger-zone">
         <p className="muted">보관하면 목록에서 숨겨지고, 삭제하면 휴지통에서 30일 동안 되돌릴 수 있어요.</p>
