@@ -1,5 +1,6 @@
 """STEP 11 추천·도움말·실제 비교 계약."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from rag_studio.app import create_app
 from rag_studio.application import evaluations, jobs, learning, pipelines
 from rag_studio.runtime.nodes import REGISTRY, validate_spec
 from rag_studio.settings import Settings
+from rag_studio.storage.models_data import Job
 
 
 @pytest.fixture
@@ -120,9 +122,17 @@ def test_three_real_candidates_and_report_metric_identity(client: TestClient, ap
     assert r.status_code == 202, r.text
     out = r.json()["data"]
     assert len(out["version_ids"]) == 3
+    # Windows의 시각 해상도/ID 정렬을 기다리지 않고 순서 역전을 강제로 재현한다.
+    with app.state.db.session() as s:
+        compare = s.get(Job, out["job_id"])
+        assert compare is not None
+        deps = compare.params["index_job_ids"]
+        assert deps
+        compare.created_at = datetime.now(UTC) - timedelta(days=1)
+    assert jobs.run_one(app.state.db, app.state.files) in deps
     drain(app)
     job = client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]
-    assert job["status"] == "succeeded", job
+    assert job["status"] == "succeeded", job["error"]
     exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
     assert len(exp["candidates"]) == 3
     assert all(c["status"] == "succeeded" and c["executed"] == c["total"] > 0 for c in exp["candidates"])
@@ -167,3 +177,24 @@ def test_parameter_experiment_uses_saved_draft_and_preserves_it(client: TestClie
     exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
     assert len(exp["candidates"]) == 3 and all(c["status"] == "succeeded" for c in exp["candidates"])
     assert client.get(f"{base}/pipelines/default/draft").json()["data"] == draft
+
+
+def test_failed_index_dependency_blocks_all_evaluations(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    r = client.post(f"{base}/recommendations:experiment", json={"dataset_id": did, "split": "dev"})
+    assert r.is_success, r.text
+    out = r.json()["data"]
+    with app.state.db.session() as s:
+        compare = s.get(Job, out["job_id"])
+        assert compare is not None
+        dependencies = compare.params["index_job_ids"]
+        assert dependencies
+        jobs.cancel(s, dependencies[0])
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]
+    assert job["status"] == "failed"
+    assert job["error"]["code"] == "INDEX_PREPARATION_FAILED"
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert not exp["candidates"]

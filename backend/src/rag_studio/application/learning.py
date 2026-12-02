@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
 from ..runtime.nodes import REGISTRY, validate_spec
-from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, PipelineVersion
+from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
 from . import datasets, evaluations, experiments, jobs, pipelines
 from .projects import get_project
 
@@ -268,6 +268,7 @@ def prepare_experiment(
     )
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
     vids = []
+    index_job_ids = []
     hashes = set()
     for i, candidate in enumerate(candidates, 1):
         raw = copy.deepcopy(candidate["spec"])
@@ -291,15 +292,24 @@ def prepare_experiment(
         s.flush()
         vids.append(v.id)
         if v.offline_hash not in hashes:
-            pipelines.request_index(s, pid, raw, snapshot_id)
+            requested = pipelines.request_index(s, pid, raw, snapshot_id)
+            if requested["job_id"] is not None:
+                index_job_ids.append(requested["job_id"])
             hashes.add(v.offline_hash)
-    job = jobs.submit(s, pid, "learning.compare", {"experiment_id": e.id, "version_ids": vids})
+    job = jobs.submit(
+        s, pid, "learning.compare", {"experiment_id": e.id, "version_ids": vids, "index_job_ids": index_job_ids}
+    )
     return {"experiment_id": e.id, "job_id": job.id, "version_ids": vids}
 
 
 @jobs.handler("learning.compare")
 def compare_job(ctx: jobs.JobContext) -> None:
-    # 기존 로컬 FIFO 작업 큐에서 색인 구축 후 평가 접수. 실패는 작업 이력으로 남긴다.
+    # 선행 색인 완료는 명시적 의존성으로 보장한다. 실패 시 평가 접수 전에 중단한다.
+    with ctx.db.session() as s:
+        for jid in ctx.params.get("index_job_ids", []):
+            dependency = s.get(Job, jid)
+            if dependency is None or dependency.project_id != ctx.project_id or dependency.status != "succeeded":
+                raise DomainError("INDEX_PREPARATION_FAILED", "선행 색인 작업에 실패했어요 — 새 비교 실험을 시작하세요")
     eid = ctx.params["experiment_id"]
     for vid in ctx.items(ctx.params["version_ids"]):
         with ctx.db.session() as s:

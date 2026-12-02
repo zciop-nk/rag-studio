@@ -20,3 +20,7 @@
 - pnpm lint/typecheck/test/build: Windows/Linux 성공(각 10 단위 테스트).
 - pnpm e2e: STEP11 신규 사용자 흐름 및 3폭·axe 통과. 기존 STEP04의 getByLabel 부분 일치가 숫자 입력란과 새 도움말 버튼을 동시에 선택하여 1 failed / 32 passed. 실제 입력란의 spinbutton 역할·정확한 이름으로 지정하고 도움말 버튼의 독립적인 접근성 이름도 확인하도록 수정했다. 실행·저장·검증 assertion 삭제 없음. 전체 최신 CI 재검증 전 병합하지 않는다.
 - 미검증: 실제 사용자 자료에서의 추천 품질, PC 자원 자동 측정, 모델 다운로드·생성 모델 설정 비교, 다중 워커 실행. STEP12 모델 관리 및 STEP14 원격 작업 큐에서 제약을 다시 검토한다.
+
+## 추가 회귀 — CI 46834773082 (8a6ecc5)
+
+E2E 33 passed(STEP04 및 STEP11 포함), 프론트 2환경·Linux SQLite·Postgres·비밀 검사 성공. Windows SQLite만 377 passed, 1 failed, 1 skipped: 비교 준비 Job이 failed. 이전 동일 구현이 성공했던 간헐적 실패이며 당시 로그의 Job 오류 상세가 생략되어 직접 원인은 확정하지 못했다. 코드 검토에서 동일 created_at의 무작위 ID 정렬로 색인보다 비교 준비가 먼저 실행될 수 있는 결함을 확인했다. 색인 Job ID를 의존성으로 기록하고 queued/running 선행 작업이 남으면 비교 접수를 건너뛰도록 수정. 취소·실패한 선행 색인은 평가 접수 전 명시적 오류로 차단. 회귀 테스트는 비교 준비 시각을 강제로 앞당겨 순서 역전을 재현하고 선행 취소도 검사한다. 최신 CI 검증 필요. 다중 워커/원격 큐는 STEP14에서 별도 검증한다.

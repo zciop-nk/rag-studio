@@ -206,7 +206,22 @@ def mark_interrupted(db: Database) -> int:
 
 def _claim(db: Database) -> Job | None:
     with db.session() as s:
-        j = s.scalars(select(Job).where(Job.status == "queued").order_by(Job.created_at, Job.id).limit(1)).first()
+        # 비교 준비는 색인 작업과 같은 시각에 접수될 수 있어 ID 순서에 의존하지 않는다.
+        j = None
+        for candidate in s.scalars(select(Job).where(Job.status == "queued").order_by(Job.created_at, Job.id)):
+            if candidate.kind == "learning.compare":
+                dependencies = candidate.params.get("index_job_ids", [])
+                pending = s.scalar(
+                    select(Job.id).where(
+                        Job.id.in_(dependencies),
+                        Job.project_id == candidate.project_id,
+                        Job.status.in_(("queued", "running")),
+                    ).limit(1)
+                )
+                if pending is not None:
+                    continue
+            j = candidate
+            break
         if j is None:
             return None
         res = s.execute(
