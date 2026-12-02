@@ -35,6 +35,10 @@ test("STEP13: 자유 연결·순환 차단·모드 왕복·템플릿 저장·명
   await page.getByLabel("연결 도착 노드").selectOption("bm25");
   await page.getByRole("button", { name: "연결 추가" }).click();
   await expect(page.getByText("검증 통과")).toBeVisible();
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  await expect(page.getByRole("button", { name: "다시 실행", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+  await expect(page.getByText("검증 통과")).toBeVisible();
   await page.getByLabel("연결 도착 노드").selectOption("query_expand_1");
   await page.getByRole("button", { name: "연결 추가" }).click();
   await expect(page.getByText("순환 연결은 만들 수 없어요.")).toBeVisible();
@@ -46,6 +50,7 @@ test("STEP13: 자유 연결·순환 차단·모드 왕복·템플릿 저장·명
   const after = (await (await api.get(base + "/pipelines/default/draft")).json()).data;
   expect(after.config_hash).not.toBe(before.config_hash);
   expect(after.spec.edges).toContainEqual(["query_expand_1", "bm25"]);
+  expect(after.spec.edges).not.toContainEqual(["query_expand_1", "query_expand_1"]);
   await page.getByRole("button", { name: "버전으로 저장" }).click();
   await page.getByRole("button", { name: "템플릿 저장" }).click();
   await page.getByLabel("템플릿 이름").fill("STEP13 검증 구성");

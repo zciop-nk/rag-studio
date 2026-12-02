@@ -7,3 +7,6 @@
 - ST07: AppSetting에 템플릿 및 기본 ID 저장(신규 테이블 없이 기존 JSON 계약 사용), 새 프로젝트 기본 BM25. 샘플은 기존 재현용 고정 Hybrid, 기존 프로젝트는 변경하지 않음. 적용 시 etag와 확인, 활성 버전 유지.
 - G04: Ctrl/⌘K, 검색, 방향키/Enter/Esc, 화면 이동/프로젝트 전환/실행 준비. 실행 명령은 확인 화면만 열고 즉시 실행하지 않는다.
 - 검증: 실제 템플릿 JSON 왕복 해시·원문 없는 새 프로젝트·새 자료로 색인/질의, 기존 활성 버전 보존·교차 프로젝트 차단·순환/포트·실제 E2E 세 폭/axe 및 기존 전수 CI. 외부 모델 설치·실제 사용자 3~5명 사용성·Windows 디스플레이 실기는 별도 소유자 확인(기존 STEP15 계획).
+
+## 2차 리뷰
+- CI 46842989103: Windows/Linux SQLite 및 PostgreSQL 각 391 passed, 1 skipped, Ruff 172 파일, pyright 오류 0, 비밀 검사 통과. 프론트 양 환경 및 E2E는 동일 TS2339/TS7006으로 실패(React Flow 13 NodeChangeset은 배열이 아닌 iterable). Array.from으로 변경, 실제 위치 변경 때만 상태 갱신. 현재 spec hash와 일치하는 시험 실행 결과만 표시하며, 존재하지 않는 노드 연결/삭제 차단. 실제 undo/redo 및 순환 미저장 검증 추가. 최신 CI 필요.

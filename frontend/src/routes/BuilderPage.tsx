@@ -54,7 +54,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
   const closeWizard = () => { setWizard(false); if (search.has("recommend")) { const next = new URLSearchParams(search); next.delete("recommend"); setSearch(next, { replace: true }); } };
   const [selected, setSelected] = useState<string | null>(spec.nodes.find((n) => n.type.startsWith("fuse"))?.id ?? spec.nodes[0]?.id ?? null);
   const [question, setQuestion] = useState("");
-  const [result, setResult] = useState<DryRun | null>(null);
+  const [lastResult, setResult] = useState<DryRun | null>(null);
   const [indexJob, setIndexJob] = useState<string | null>(null);
   const dirty = JSON.stringify(spec) !== JSON.stringify(draft.spec);
 
@@ -65,6 +65,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
   const issues = validation.data?.issues ?? draft.issues;
   const valid = !!validation.data && !validation.isFetching && !validation.isError && issues.length === 0;
   const offlineChanged = validation.data ? validation.data.offline_hash !== draft.offline_hash : false;
+  const result = valid && lastResult?.config_hash === validation.data?.config_hash ? lastResult : null;
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<VersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
 
   const job = useQuery({
@@ -217,7 +218,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
       {offlineChanged && <Notice tone="warn">구축 레인 설정을 바꿨어요 — 이 설정으로 실행하려면 색인을 새로 만들어야 해요. 질문 레인 설정은 재색인 없이 바로 반영돼요.</Notice>}
 
       <div className="row wrap">
-        <Segmented label="구성 모드" value={mode} onChange={setMode} options={[{ value: "guide", label: "가이드" }, { value: "free", label: "자유 구성" }]} />
+        <Segmented label="구성 모드" value={mode} onChange={(next) => { setMode(next); setGraphError(null); setEdgeSelected(null); }} options={[{ value: "guide", label: "가이드" }, { value: "free", label: "자유 구성" }]} />
         <span className="muted">전환해도 노드·설정·연결은 그대로 유지돼요.</span>
       </div>
       {free && <Card title="자유 구성 도구">
@@ -225,7 +226,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           <Button size="sm" disabled={!history.past.length} onClick={undo}>실행 취소</Button>
           <Button size="sm" disabled={!history.future.length} onClick={redo}>다시 실행</Button>
           <Button size="sm" disabled={!selected || !spec.nodes.some((n) => n.id === selected)} onClick={duplicate}>노드 복제</Button>
-          <Button size="sm" variant="danger" disabled={!edgeSelected && !selected} onClick={removeSelected}>선택 삭제</Button>
+          <Button size="sm" variant="danger" disabled={!edgeSelected && !sel} onClick={removeSelected}>선택 삭제</Button>
           <Button size="sm" onClick={() => setPositions({})}>자동 정렬</Button>
         </div>
         <div className="grid-cols-2">
@@ -235,7 +236,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           <SelectField id="free-to" label="연결 도착 노드" value={connectTo} onChange={(e) => setConnectTo(e.target.value)} options={[{ value: "", label: "도착 선택" }, ...spec.nodes.map((n) => ({ value: n.id, label: n.id + " · " + n.type }))]} />
         </div>
         <div className="row wrap">
-          <Button disabled={!connectFrom || !connectTo} onClick={() => connect(connectFrom, connectTo)}>연결 추가</Button>
+          <Button disabled={!spec.nodes.some((n) => n.id === connectFrom) || !spec.nodes.some((n) => n.id === connectTo)} onClick={() => connect(connectFrom, connectTo)}>연결 추가</Button>
           <SelectField id="free-edge" label="연결 선택" value={edgeSelected ?? ""} onChange={(e) => { setEdgeSelected(e.target.value || null); setSelected(null); }} options={[{ value: "", label: "연결 선택" }, ...edges.map((e) => ({ value: e.id, label: e.source + " → " + e.target }))]} />
         </div>
         <p className="muted">포트 끌기 또는 출발·도착 선택으로 연결하세요. Ctrl/⌘+Z 실행 취소, Shift+Ctrl/⌘+Z 다시 실행, Ctrl/⌘+D 복제, Delete 삭제. 위치는 현재 편집 화면에서만 유지돼요.</p>
@@ -246,7 +247,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
         <section className="builder__canvas card" aria-label="파이프라인 캔버스">
           <div className="lane-label lane-label--offline">구축 레인 (색인)</div>
           <div className="lane-label lane-label--online">질문 레인 (검색)</div>
-          <ReactFlow nodes={nodes} edges={edges} nodeTypes={freeNodeTypes} onNodeClick={(_, n) => { setSelected(n.id); setEdgeSelected(null); }} onEdgeClick={(_, e) => { if (free) { setEdgeSelected(e.id); setSelected(null); } }} onNodeDragStop={(_, n) => setPositions((p) => ({ ...p, [n.id]: n.position }))} onNodesChange={(changes) => { if (free && changes.some((change) => change.type === "position" && change.position)) setPositions((p) => { const next = { ...p }; for (const change of changes) if (change.type === "position" && change.position) next[change.id] = change.position; return next; }); }} isValidConnection={(c: Connection | Edge) => free && !connectionError(spec, types, c.source, c.target, c.targetHandle)} onConnect={(c) => connect(c.source, c.target, c.targetHandle)} fitView fitViewOptions={{ padding: 0.1, minZoom: 0.55, maxZoom: 1.1 }} nodesDraggable={free} nodesConnectable={free} deleteKeyCode={null} proOptions={{ hideAttribution: true }}>
+          <ReactFlow nodes={nodes} edges={edges} nodeTypes={freeNodeTypes} onNodeClick={(_, n) => { setSelected(n.id); setEdgeSelected(null); }} onEdgeClick={(_, e) => { if (free) { setEdgeSelected(e.id); setSelected(null); } }} onNodeDragStop={(_, n) => setPositions((p) => ({ ...p, [n.id]: n.position }))} onNodesChange={(changes) => { if (!free) return; const moved = Array.from(changes).filter((change) => change.type === "position" && change.position); if (moved.length) setPositions((p) => { const next = { ...p }; for (const change of moved) if (change.type === "position" && change.position) next[change.id] = change.position; return next; }); }} isValidConnection={(c: Connection | Edge) => free && !connectionError(spec, types, c.source, c.target, c.targetHandle)} onConnect={(c) => connect(c.source, c.target, c.targetHandle)} fitView fitViewOptions={{ padding: 0.1, minZoom: 0.55, maxZoom: 1.1 }} nodesDraggable={free} nodesConnectable={free} deleteKeyCode={null} proOptions={{ hideAttribution: true }}>
             <Background />
             <Controls showInteractive={false} />
           </ReactFlow>
