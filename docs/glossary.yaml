@@ -215,3 +215,33 @@ official_reteco_metric:
   short: "원본 topic/document ID와 qrels, TREC run으로 계산한 대회 지표. 주최 측 점수와 일반 Studio 지표는 별개"
   analogy: "대회 채점 방식으로 풀어 본 모의 시험"
   when_to_change: "공식 데이터 릴리스의 train/dev run을 검증할 때"
+
+conversation_context:
+  term: "대화 맥락 (실험적)"
+  short: "이전 질문으로 후속 질문 재작성"
+  analogy: "질문에 맞춰 자료를 다시 찾기"
+  when_to_change: "기준 검색과 비교할 때"
+
+question_decomposition:
+  term: "질문 분해 (실험적)"
+  short: "독립 질문을 나눠 검색"
+  analogy: "질문에 맞춰 자료를 다시 찾기"
+  when_to_change: "기준 검색과 비교할 때"
+
+adaptive_retrieval:
+  term: "적응형 검색 (실험적)"
+  short: "후보 부족 시 추가 검색"
+  analogy: "질문에 맞춰 자료를 다시 찾기"
+  when_to_change: "기준 검색과 비교할 때"
+
+multi_hop:
+  term: "다단계 검색 (실험적)"
+  short: "명시적 원문 참조를 따라 검색"
+  analogy: "질문에 맞춰 자료를 다시 찾기"
+  when_to_change: "기준 검색과 비교할 때"
+
+temporal_reasoning:
+  term: "시간 추론 (실험적)"
+  short: "유효기간으로 후보 필터 및 겹침 경고. 직접 입력한 동일 항목·단위 수치 차이도 표시하며 내용 모순으로 단정하지 않음"
+  analogy: "질문에 맞춰 자료를 다시 찾기"
+  when_to_change: "기준 검색과 비교할 때"

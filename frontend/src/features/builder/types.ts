@@ -117,3 +117,57 @@ export function layout(spec: Spec): Record<string, { x: number; y: number }> {
   }
   return pos;
 }
+
+// STEP10: 제한된 가이드 삽입만 지원한다. 자유 연결 편집은 STEP13 범위다.
+export type ReasoningKind = "query.context" | "query.decompose" | "filter.temporal";
+
+export function toggleReasoning(spec: Spec, kind: ReasoningKind, types: NodeTypeInfo[]): Spec | null {
+  const registered = types.find((t) => t.type === kind);
+  if (!registered) return null;
+  const output = (id: string) => types.find((t) => t.type === spec.nodes.find((n) => n.id === id)?.type)?.output;
+  const incoming = (id: string) => spec.edges.filter(([, b]) => b === id);
+  const outgoing = (id: string) => spec.edges.filter(([a]) => a === id);
+  const matches = spec.nodes.filter((n) => n.type === kind);
+  if (matches.length > 1) return null;
+  if (matches.length === 1) {
+    const id = matches[0].id;
+    const port = kind === "filter.temporal" ? "candidates" : "query";
+    const parents = incoming(id).filter(([a]) => output(a) === port);
+    if (parents.length !== 1) return null;
+    const parent = parents[0][0];
+    const edges = spec.edges.filter(([a, b]) => a !== id && b !== id);
+    for (const [, target] of outgoing(id)) {
+      if (!edges.some(([a, b]) => a === parent && b === target)) edges.push([parent, target]);
+    }
+    return { ...spec, nodes: spec.nodes.filter((n) => n.id !== id), edges, lanes: { ...spec.lanes, online: spec.lanes.online.filter((n) => n !== id) } };
+  }
+  const roots = spec.nodes.filter((n) => n.type === "query.input" && spec.lanes.online.includes(n.id));
+  if (roots.length !== 1) return null;
+  let id = "step10_" + kind.replace(".", "_");
+  while (spec.nodes.some((n) => n.id === id)) id += "_";
+  const node: SpecNode = { id, type: kind, params: Object.fromEntries(Object.entries(registered.params_schema.properties ?? {}).filter(([, p]) => p.default !== undefined).map(([k, p]) => [k, p.default])) };
+  let edges: Spec["edges"];
+  if (kind !== "filter.temporal") {
+    const contexts = spec.nodes.filter((n) => n.type === "query.context");
+    if (contexts.length > 1) return null;
+    const parent = kind === "query.decompose" && contexts.length === 1 ? contexts[0].id : roots[0].id;
+    if (!outgoing(parent).length) return null;
+    edges = spec.edges.map(([a, b]) => [a === parent ? id : a, b]);
+    edges.push([parent, id]);
+  } else {
+    const terminals = spec.nodes.filter((n) => spec.lanes.online.includes(n.id) && outgoing(n.id).length === 0 && ["answer", "candidates"].includes(output(n.id) ?? ""));
+    if (terminals.length !== 1) return null;
+    const end = terminals[0].id;
+    const inputs = incoming(end);
+    const candidateParents = output(end) === "answer" ? inputs.filter(([a]) => output(a) === "candidates").map(([a]) => a) : [end];
+    const queryEnds = spec.nodes.filter((n) => output(n.id) === "query" && !outgoing(n.id).some(([, b]) => output(b) === "query"));
+    const queryParents = output(end) === "answer" ? inputs.filter(([a]) => output(a) === "query").map(([a]) => a) : queryEnds.map((n) => n.id);
+    if (candidateParents.length !== 1 || queryParents.length !== 1) return null;
+    const parent = candidateParents[0];
+    // 다중 후보 경로는 임의로 재연결하지 않는다.
+    if (output(end) === "answer" && outgoing(parent).some(([, b]) => b !== end)) return null;
+    edges = spec.edges.map(([a, b]) => a === parent && b === end ? [id, b] : [a, b]);
+    edges.push([parent, id], [queryParents[0], id]);
+  }
+  return { ...spec, nodes: [...spec.nodes, node], edges, lanes: { ...spec.lanes, online: [...spec.lanes.online, id] } };
+}

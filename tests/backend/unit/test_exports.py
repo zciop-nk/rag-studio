@@ -202,3 +202,41 @@ def _row(app, xid: str) -> ExportRow:
         assert x is not None
         s.expunge(x)
         return x
+
+
+def test_export_context_history_matches_studio(client: TestClient, app):
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ctx", "type": "query.context", "params": {"max_turns": 2}})
+    spec["edges"] = [["ctx" if a == "q" else a, b] for a, b in spec["edges"]] + [["q", "ctx"]]
+    spec["lanes"]["online"].append("ctx")
+    pid, vid, _ = ready(client, app, spec)
+    base = f"/api/v1/projects/{pid}"
+    body = {"question": "그럼 며칠?", "history": ["연차 휴가"], "mode": "retrieve"}
+    response = client.post(f"{base}/query", json=body)
+    assert response.is_success, response.text
+    data = response.json()["data"]
+    ranking = [c["chunk_id"] for c in data["run"]["stages"][-1]["candidates"]]
+    assert ranking and any(n.get("selected") == ["연차 휴가"] for n in data["notes"])
+    result = client.post(f"{base}/exports", json={"version_id": vid, "verify": False})
+    assert result.is_success, result.text
+    drain(app)
+    xid = result.json()["data"]["export_id"]
+    assert client.get(f"{base}/exports/{xid}").json()["data"]["status"] == "built"
+    root = xsvc.package_dir(app.state.files, _row(app, xid))
+    code = (
+        "import json, sys, server\n"
+        "from fastapi.testclient import TestClient\n"
+        "r = TestClient(server.app).post('/query', json=json.loads(sys.argv[1]))\n"
+        "assert r.is_success, r.text\n"
+        "print(json.dumps([c['chunk_id'] for c in r.json()['candidates']]))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, json.dumps(body)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ranking

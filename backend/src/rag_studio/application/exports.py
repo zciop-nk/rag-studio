@@ -35,7 +35,7 @@ from .projects import get_project
 PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
 TEMPLATE = PKG_ROOT / "export_template"
 RUNTIME_FILES = sorted(p.name for p in (PKG_ROOT / "runtime").glob("*.py"))
-NEEDS_TEXT = ("rerank.", "expand.parent")
+NEEDS_TEXT = ("rerank.", "expand.parent", "retrieve.multihop")
 BASE_DEPS = ("fastapi", "uvicorn", "pydantic", "numpy", "httpx")
 KIWI_DEPS = ("kiwipiepy", "kiwipiepy_model")
 ONNX_DEPS = ("onnxruntime", "tokenizers", "huggingface_hub")
@@ -71,7 +71,7 @@ def _dep_versions(spec: PipelineSpec) -> list[tuple[str, str, str]]:
     tokenizers = {
         str(n.params.get("tokenizer", "kiwi")) for n in spec.nodes if n.type in ("index.bm25", "index.sparse")
     }
-    if "kiwi" in tokenizers or any(n.type == "query.expand" for n in spec.nodes):
+    if "kiwi" in tokenizers or any(n.type in ("query.expand", "retrieve.adaptive") for n in spec.nodes):
         names += KIWI_DEPS
     if any(n.type == "index.dense" and str(n.params.get("embedder", "")).startswith("onnx") for n in spec.nodes):
         names += ONNX_DEPS

@@ -18,7 +18,13 @@ type CostAsk = { message: string; estimate?: number; remaining?: number };
 
 export function PlaygroundPage() {
   const { pid = "" } = useParams();
+  return <ProjectPlayground key={pid} pid={pid} />;
+}
+
+function ProjectPlayground({ pid }: { pid: string }) {
   const [question, setQuestion] = useState("");
+  const [history, setHistory] = useState<string[]>([]);
+  const [useHistory, setUseHistory] = useState(false);
   const [retrieveOnly, setRetrieveOnly] = useState(false);
   const [mode, setMode] = useState<"single" | "compare">("single");
   const [versionId, setVersionId] = useState("");
@@ -33,13 +39,14 @@ export function PlaygroundPage() {
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<VersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const run = useMutation({
     mutationFn: (confirm: boolean) =>
-      api.post<QueryResult>(`/projects/${pid}/query`, { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, confirm_cost: confirm }),
+      api.post<QueryResult>(`/projects/${pid}/query`, { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, confirm_cost: confirm, history: useHistory ? history : [] }),
     onMutate: () => {
       setFailure(null);
       setSelectedCite(null);
     },
     onSuccess: (r) => {
       setResult(r);
+      setHistory((old) => [...old, r.run.question].slice(-5));
       setCostAsk(null);
     },
     onError: (e) => {
@@ -51,7 +58,7 @@ export function PlaygroundPage() {
     },
   });
   const cmp = useMutation({
-    mutationFn: () => api.post<CompareResult>(`/projects/${pid}/query:compare`, { question, version_ids: compareIds, mode: retrieveOnly ? "retrieve" : "answer" }),
+    mutationFn: () => api.post<CompareResult>(`/projects/${pid}/query:compare`, { question, version_ids: compareIds, mode: retrieveOnly ? "retrieve" : "answer", history: useHistory ? history : [] }),
     onSuccess: setCompare,
     onError: (e) => setFailure(e instanceof ApiError ? e : null),
   });
@@ -103,8 +110,11 @@ export function PlaygroundPage() {
               <SelectField id="pg-b" label="B" value={compareIds[1]} onChange={(e) => setCompareIds([compareIds[0], e.target.value])} options={[{ value: "", label: "버전 선택" }, ...versionOptions.slice(1)]} />
             </>
           )}
+          <Checkbox id="pg-history" label="이전 질문 맥락 사용" checked={useHistory} disabled={run.isPending || cmp.isPending || !!costAsk} onChange={(e) => setUseHistory(e.target.checked)} />
+          <Button size="sm" disabled={!history.length || run.isPending || cmp.isPending || !!costAsk} onClick={() => setHistory([])}>대화 이력 초기화</Button>
           <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
         </div>
+        {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드에서 재작성에 사용해요. 생성 모델에 재작성된 질문이 전달될 수 있어요. 이전 답변은 사용하지 않아요.</p>}
       </Card>
 
       {failure && <FailureNotice e={failure} pid={pid} />}
@@ -198,6 +208,24 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       }
     >
       <p className="muted">{run.question}</p>
+      {r.notes.filter((n) => n.kind === "temporal").map((n, i) => {
+        const overlaps = Array.isArray(n.potential_conflicts) ? n.potential_conflicts as { subject: string; revisions: string[]; overlap_from: string; overlap_to: string }[] : [];
+        const numbers = Array.isArray(n.numeric_conflicts) ? n.numeric_conflicts as { fact: string; unit: string; values: number[]; revisions: string[] }[] : [];
+        return <div key={i}>
+          {typeof n.warning === "string" && <Notice tone="warn">{n.warning}</Notice>}
+          {overlaps.length > 0 && <Notice tone="warn">
+            <strong>같은 주제의 문서 유효기간이 겹쳐요.</strong>
+            <p>내용이 서로 모순된다는 뜻은 아니에요. 적용할 문서 버전과 원문을 확인하세요.</p>
+            <ul>{overlaps.map((o, j) => <li key={j}>{o.subject} · {o.overlap_from} ~ {o.overlap_to} · 리비전 {o.revisions.join(" / ")}</li>)}</ul>
+          </Notice>}
+          {numbers.length > 0 && <Notice tone="warn">
+            <strong>같은 적용 기간에 등록한 수치가 달라요.</strong>
+            <p>직접 등록된 수치 비교예요. 원문을 확인하기 전에는 어느 값이 맞는지 확정하지 마세요.</p>
+            <ul>{numbers.map((o, j) => <li key={j}>{o.fact}: {o.values[0]}{o.unit} / {o.values[1]}{o.unit} · 리비전 {o.revisions.join(" / ")}</li>)}</ul>
+          </Notice>}
+        </div>;
+      })}
+      {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
       {run.answer && <p className="answer">{run.answer}</p>}
       {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}
       {run.answer_status === "error" && run.error && (

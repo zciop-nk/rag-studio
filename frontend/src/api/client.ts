@@ -519,6 +519,7 @@ export interface EvaluationSummary {
   failures: Record<string, { count: number; confirmed: number; label: string }>;
   latency_ms: { p50: number | null; p95: number | null };
   by_type: TypeBreakdown[];
+  by_turn?: { turn: number; n: number; metrics: Record<string, MetricResultInfo> }[];
   interpretation: { sentences: string[]; next_actions: string[] };
   comparable_with: string[];
   created_at: string;

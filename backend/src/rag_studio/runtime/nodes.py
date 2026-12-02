@@ -7,11 +7,13 @@ UI 노드 라이브러리·인스펙터 폼·검증·실행이 모두 이 표에
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..domain.schemas import PipelineSpec
+from .reasoning import Validity
 
 Lane = Literal["offline", "online"]
 
@@ -88,6 +90,37 @@ class AnswerLLMP(_P):
     temperature: float = Field(0.0, ge=0.0, le=1.0, title="온도")
 
 
+class ContextP(_P):
+    max_turns: int = Field(2, ge=1, le=5, title="이전 질문 수")
+
+
+class DecomposeP(_P):
+    max_queries: int = Field(3, ge=2, le=4, title="최대 하위 질의 수")
+
+
+class TemporalP(_P):
+    reference_date: str = Field("", title="기준일 (YYYY-MM-DD)", description="비우면 상대 시간은 해석하지 않아요")
+    validity: dict[str, Validity] = Field(
+        default_factory=dict,
+        title="리비전별 유효기간",
+        description="effective_from/to/subject, facts: 항목별 value/unit (내보내기에 포함)",
+    )
+
+    @model_validator(mode="after")
+    def valid_reference(self) -> TemporalP:
+        if self.reference_date:
+            date.fromisoformat(self.reference_date)
+        return self
+
+
+class AdaptiveP(RetrieveP):
+    min_hits: int = Field(3, ge=1, le=20, title="추가 검색 기준 후보 수")
+
+
+class MultiHopP(RetrieveP):
+    max_hops: int = Field(2, ge=1, le=3, title="최대 검색 단계")
+
+
 class FilterMetaP(_P):
     expr: dict[str, Any] = Field(default_factory=dict, title="조건", description='예: {"year": {"gte": 2025}}')
 
@@ -134,6 +167,56 @@ REGISTRY: dict[str, NodeType] = {
             "embedding",
         ),
         NodeType("query.input", "online", "질문", "사용자 질문", QueryInputP, (), "query"),
+        NodeType(
+            "query.context",
+            "online",
+            "대화 맥락 (실험적)",
+            "명시적 후속 질문에 이전 질문만 연결",
+            ContextP,
+            ("query",),
+            "query",
+            "conversation_context",
+        ),
+        NodeType(
+            "query.decompose",
+            "online",
+            "질문 분해 (실험적)",
+            "독립 질문을 제한된 하위 질의로 분해",
+            DecomposeP,
+            ("query",),
+            "query",
+            "question_decomposition",
+        ),
+        NodeType(
+            "retrieve.adaptive",
+            "online",
+            "적응형 BM25 (실험적)",
+            "후보 부족 시 핵심어로 한 번 더 검색",
+            AdaptiveP,
+            ("query", "bm25_index"),
+            "candidates",
+            "adaptive_retrieval",
+        ),
+        NodeType(
+            "retrieve.multihop",
+            "online",
+            "Multi-hop (실험적)",
+            "원문의 명시적 참조를 따라 추가 검색",
+            MultiHopP,
+            ("query", "bm25_index"),
+            "candidates",
+            "multi_hop",
+        ),
+        NodeType(
+            "filter.temporal",
+            "online",
+            "시간 필터 (실험적)",
+            "기준일·리비전 유효기간 필터 및 겹침 경고",
+            TemporalP,
+            ("query", "candidates"),
+            "candidates",
+            "temporal_reasoning",
+        ),
         NodeType(
             "retrieve.bm25",
             "online",

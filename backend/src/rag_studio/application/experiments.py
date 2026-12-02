@@ -155,6 +155,11 @@ def add_candidate(
             status_code=409,
             details={"expected_snapshot": e.snapshot_id, "got_snapshot": got},
         )
+    # 이전 런타임의 평가 이력과 신규 대화 맥락 조건을 섞지 않는다.
+    for old in existing:
+        prior = s.get(EvaluationRow, old.evaluation_id)
+        if prior is not None and prior.preflight.get("conversation", {}) != pf.get("conversation", {}):
+            raise DomainError("CONDITION_MISMATCH", "대화 이력 조건이 달라 새 실험을 만들어야 해요", status_code=409)
     ev, _job = evaluations.create(s, pid, _eval_body(e, version_id, confirm_cost))
     if rerun_of:
         label = next(c.label for c in existing if c.id == rerun_of)

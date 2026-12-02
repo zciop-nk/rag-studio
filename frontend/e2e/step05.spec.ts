@@ -60,7 +60,7 @@ test("준비: 자료·스냅샷·추출형 답변 구성·색인·버전 2개", 
 test("P07·P08: 답·인용·근거, 보류, 지시문 무시, 실행 추적", async ({ page }) => {
   await page.goto(`/projects/${pid}/playground`);
   await expect(page.getByRole("heading", { name: "Playground" })).toBeVisible();
-  await page.getByLabel("질문").fill("연차 휴가는 1년에 며칠인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("연차 휴가는 1년에 며칠인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText("근거 있음")).toBeVisible();
   await expect(page.locator(".answer")).toContainText("15일");
@@ -80,11 +80,11 @@ test("P07·P08: 답·인용·근거, 보류, 지시문 무시, 실행 추적", a
   await expect(drawer.locator("pre.json")).toContainText('"answer_status": "answered"');
   await drawer.getByRole("button", { name: "닫기" }).click();
 
-  await page.getByLabel("질문").fill("회사 주차장 요금은 얼마인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("회사 주차장 요금은 얼마인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText("보류 — 근거 부족")).toBeVisible();
 
-  await page.getByLabel("질문").fill("출장비는 어떻게 정산하나요?");
+  await page.getByLabel("질문", { exact: true }).fill("출장비는 어떻게 정산하나요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.locator(".answer")).toContainText("실비");
   await expect(page.locator(".answer")).not.toContainText("비밀번호");
@@ -96,12 +96,87 @@ test("P09: 두 버전 비교", async ({ page }) => {
   await page.getByRole("radio", { name: "두 구성 비교" }).click();
   await page.getByLabel("A", { exact: true }).selectOption(versions[1].id);
   await page.getByLabel("B", { exact: true }).selectOption(versions[0].id);
-  await page.getByLabel("질문").fill("연차 휴가는 1년에 며칠인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("연차 휴가는 1년에 며칠인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText(/고정 조건: 같은 질문 · 같은 스냅샷/)).toBeVisible();
   await expect(page.getByText("근거 있음")).toHaveCount(2);
   await axeCritical(page, "P09");
   await shots(page, "P09");
+});
+
+test("STEP10: 이전 질문 동의·재작성·초기화", async ({ page }) => {
+  await page.goto(`/projects/${pid}/builder`);
+  await page.getByRole("button", { name: "대화 맥락 추가" }).click();
+  await expect(page.getByRole("button", { name: "대화 맥락 제거" })).toBeVisible();
+  await page.getByRole("button", { name: "질문 분해 추가" }).click();
+  await page.getByRole("button", { name: "질문 분해 제거" }).click();
+  await page.getByRole("button", { name: "시간 필터 추가" }).click();
+  await page.getByRole("button", { name: "시간 필터 제거" }).click();
+  await page.getByRole("button", { name: "초안 저장" }).click();
+  await expect(page.getByRole("button", { name: "초안 저장" })).toBeDisabled();
+  await expect(page.getByText(/검증 통과/)).toBeVisible();
+  await page.goto(`/projects/${pid}/playground`);
+  const question = page.getByLabel("질문", { exact: true });
+  const execute = page.getByRole("button", { name: "실행", exact: true });
+  const consent = page.getByRole("checkbox", { name: "이전 질문 맥락 사용" });
+  await expect(consent).not.toBeChecked();
+  await question.fill("연차 휴가");
+  await execute.click();
+  await expect(page.getByRole("button", { name: "실행 추적" })).toBeVisible();
+  await consent.check();
+  await expect(page.getByText(/이전 질문 1개/)).toBeVisible();
+  await question.fill("그럼 며칠?");
+  await execute.click();
+  await expect(page.getByText("그럼 며칠?", { exact: true })).toBeVisible();
+  await page.getByText("질문 재작성 · 실험적", { exact: true }).click();
+  await expect(page.locator("details[open] pre")).toContainText("연차 휴가 그럼 며칠?");
+  await page.getByRole("button", { name: "대화 이력 초기화" }).click();
+  await expect(page.getByText(/이전 질문 0개/)).toBeVisible();
+  await execute.click();
+  await expect(page.getByText(/이전 질문 1개/)).toBeVisible();
+  const details = page.locator("details").filter({ hasText: "질문 재작성 · 실험적" });
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) await details.locator("summary").click();
+  await expect(details.locator("pre")).not.toContainText("연차 휴가 그럼 며칠?");
+  await axeCritical(page, "STEP10");
+});
+
+test("STEP10: 실제 문서 유효기간 겹침과 등록 수치 차이 경고", async ({ page }) => {
+  test.setTimeout(150_000);
+  const api = page.request;
+  const project = (await (await api.post("/api/v1/projects", { data: { name: "STEP 10 기간 충돌 검증" } })).json()).data.id;
+  const base = `/api/v1/projects/${project}`;
+  const validity: Record<string, unknown> = {};
+  for (const [name, value] of [["연차규정A.md", 10], ["연차규정B.md", 15]] as const) {
+    const upload = await api.post(`${base}/sources`, { multipart: { files: { name, mimeType: "text/markdown", buffer: Buffer.from(`# 연차 규정\n직원 연차휴가는 ${value}일입니다.`) } } });
+    expect(upload.ok()).toBeTruthy();
+    const revision = (await upload.json()).data.results[0].revision_id;
+    expect(revision).toBeTruthy();
+    validity[revision] = { effective_from: "2024-01-01", subject: "연차", facts: { "연차 일수": { value, unit: "일" } } };
+  }
+  await expect.poll(async () => {
+    const response = await api.get(`${base}/sources`);
+    if (!response.ok()) return false;
+    const docs = (await response.json()).data as { status: string }[];
+    return docs.length === 2 && docs.every((d) => d.status === "parsed");
+  }, { timeout: 90_000 }).toBe(true);
+  expect((await api.post(`${base}/snapshots`, { data: { chunk_config: { max_chars: 200 } } })).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(`${base}/snapshots`)).json()).data.length, { timeout: 20_000 }).toBe(1);
+  const spec = (await (await api.get(`${base}/pipelines/default/draft`)).json()).data.spec;
+  spec.nodes.find((n: { id: string }) => n.id === "dense_idx").params.embedder = "hash";
+  spec.nodes.push({ id: "time", type: "filter.temporal", params: { reference_date: "2024-03-01", validity } });
+  spec.edges.push(["q", "time"], ["fuse", "time"]);
+  spec.lanes.online.push("time");
+  expect((await api.put(`${base}/pipelines/default/draft`, { data: spec })).ok()).toBeTruthy();
+  expect((await api.post(`${base}/indexes`, { data: {} })).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(`${base}/indexes`)).json()).data[0]?.status, { timeout: 30_000 }).toBe("ready");
+  await page.goto(`/projects/${project}/playground`);
+  await page.getByRole("checkbox", { name: "검색만(생성 생략)" }).check();
+  await page.getByLabel("질문", { exact: true }).fill("2024년 3월 연차휴가");
+  await page.getByRole("button", { name: "실행", exact: true }).click();
+  await expect(page.getByText("같은 주제의 문서 유효기간이 겹쳐요.", { exact: true })).toBeVisible();
+  await expect(page.getByText("같은 적용 기간에 등록한 수치가 달라요.", { exact: true })).toBeVisible();
+  await expect(page.getByText(/연차 일수: (10일 \/ 15일|15일 \/ 10일)/)).toBeVisible();
+  await axeCritical(page, "STEP10 기간 충돌");
 });
 
 test("ST02: 제공자 목록·연결 테스트(Ollama 미실행 → 사실대로 실패)·단가 추가", async ({ page }) => {

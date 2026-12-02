@@ -67,6 +67,19 @@ def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
     ]
 
 
+def conversation_context(cases: list[EvalCaseRow]) -> dict[str, dict[str, Any]]:
+    """동일 평가셋·동일 split·동일 그룹의 이전 사용자 질문만 고정한다."""
+    groups: dict[tuple[str, str | None], list[str]] = {}
+    out = {}
+    for c in sorted(cases, key=lambda case: (case.seq, case.id)):
+        if not c.group_id:
+            continue
+        history = groups.setdefault((c.group_id, c.split), [])
+        out[c.id] = {"group_id": c.group_id, "turn": len(history) + 1, "history": history[-5:]}
+        history.append(c.question)
+    return out
+
+
 def _block(code: str, message: str) -> dict[str, str]:
     return {"code": code, "message": message}
 
@@ -193,6 +206,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "judge": judge_cfg,
         },
         "case_ids": [c.id for c in cases],
+        "conversation": conversation_context(cases),
         "question_hashes": sorted(final_test.hashes(cases)),
         "eligible_counts": counts,
         "est_time_s": round(len(cases) * _seconds_per_case(s, pid), 1),
@@ -323,6 +337,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             snapshot_id=ev.snapshot_id,
             kind="eval_case",
             deadline=deadline,
+            history=ev.preflight.get("conversation", {}).get(case.id, {}).get("history", []),
         )
         if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
             sys_err = "TIMEOUT"
@@ -615,6 +630,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         },
         "latency_ms": {"p50": M.percentile(lat, 0.5), "p95": M.percentile(lat, 0.95)},
         "by_type": by_type,
+        "by_turn": turn_breakdown(ev, rows),
         "interpretation": interpret(metrics, by_type, causes, len(rows), len(ev.case_ids)),
         "comparable_with": [
             e.id
@@ -629,12 +645,32 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.k == ev.k
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
+            and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
             and bool(e.preflight.get("conditions", {}).get("external"))
             == bool(ev.preflight.get("conditions", {}).get("external"))
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,
     }
+
+
+def turn_breakdown(ev: EvaluationRow, rows: list[CaseResultRow]) -> list[dict[str, Any]]:
+    groups: dict[int, list[CaseResultRow]] = {}
+    context = ev.preflight.get("conversation", {})
+    for row in rows:
+        if row.case_id in context:
+            groups.setdefault(context[row.case_id]["turn"], []).append(row)
+    return [
+        {
+            "turn": turn,
+            "n": len(items),
+            "metrics": {
+                m: _agg(items, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json")
+                for m in ev.metrics
+            },
+        }
+        for turn, items in sorted(groups.items())
+    ]
 
 
 def breakdown(s: Session, ev: EvaluationRow, rows: list[CaseResultRow] | None = None) -> list[dict[str, Any]]:

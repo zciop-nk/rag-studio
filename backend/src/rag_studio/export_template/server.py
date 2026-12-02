@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
@@ -36,10 +36,10 @@ def _embedder(name: str) -> Embedder:
     return get_embedder(name)
 
 
-def search(question: str) -> list[dict[str, Any]]:
+def search(question: str, history: list[str] | None = None) -> list[dict[str, Any]]:
     """질문 → 최종 검색 후보(순위대로). 원문을 포함한 패키지면 청크 글도 돌려준다."""
     spec, art, _ = _load()
-    cands, _stages, _notes = engine.run_online(spec, art, question, _embedder)
+    cands, _stages, _notes = engine.run_online(spec, art, question, _embedder, history=history)
     out = []
     for c in cands:
         rec = art.corpus.get(c.chunk_id)
@@ -60,6 +60,7 @@ app = FastAPI(title="RAG Studio 내보내기 — 검색 서버")
 
 class Query(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    history: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(default_factory=list, max_length=5)
 
 
 @app.get("/health")
@@ -70,4 +71,4 @@ def health() -> dict[str, Any]:
 
 @app.post("/query")
 def query(q: Query) -> dict[str, Any]:
-    return {"question": q.question, "candidates": search(q.question)}
+    return {"question": q.question, "candidates": search(q.question, q.history)}

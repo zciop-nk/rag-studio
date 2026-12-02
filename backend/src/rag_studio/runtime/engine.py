@@ -9,10 +9,11 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
-from . import filters
+from . import filters, reasoning
 from .bm25 import BM25Index
 from .dense import Embedder, VectorIndex, get_embedder
 from .fusion import rrf
@@ -99,6 +100,7 @@ def run_online(
     embedders: EmbedderFactory = get_embedder,
     *,
     checkpoint: Callable[[], None] | None = None,
+    history: list[str] | None = None,
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
     """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
@@ -114,9 +116,13 @@ def run_online(
         )
     results: dict[str, list[tuple[str, float]]] = {}
     queries: dict[str, list[str]] = {}
+    # 검색 질의 분해와 원 질문 재작성은 별개다. 연결된 경로의 맥락만 전달한다.
+    context_questions: dict[str, str] = {}
+    temporal_questions: dict[str, str] = {}
     stype: dict[str, ScoreType] = {}
     stages: list[Stage] = []
     notes: list[dict[str, Any]] = []
+    answer_source: str | None = None
 
     def multi(qs: list[str], search: Callable[[str], list[tuple[str, float]]], k: int) -> list[tuple[str, float]]:
         ranked: list[list[tuple[str, float]]] = []
@@ -140,13 +146,40 @@ def run_online(
         t0 = time.perf_counter()
         if node.type == "query.input":
             queries[nid] = [question]
+            context_questions[nid] = question
+            temporal_questions[nid] = question
             continue
         if node.type.startswith("answer."):
+            answer_source = _producer(spec, nid, "candidates")[0]
+            qsrc = _producer(spec, nid, "query")[0]
+            if context_questions[qsrc] != question:
+                notes.append({"kind": "answer_query", "stage": nid, "question": context_questions[qsrc]})
             continue  # 생성은 검색 후 별도 단계(runtime.generate)
-        if node.type == "query.expand":
-            base = queries[_producer(spec, nid, "query")[0]]
-            queries[nid] = expand_queries(base[0], p.max_queries)
-            notes.append({"kind": "queries", "stage": nid, "queries": queries[nid]})
+        if node.type in ("query.expand", "query.context", "query.decompose"):
+            parent = _producer(spec, nid, "query")[0]
+            base = queries[parent]
+            context_questions[nid] = context_questions[parent]
+            temporal_questions[nid] = temporal_questions[parent]
+            if node.type == "query.context":
+                original = context_questions[parent]
+                rewritten, detail = reasoning.rewrite(original, history or [], p.max_turns)
+                context_questions[nid] = rewritten
+                # 현재 턴에 시간이 없다면 선택한 이력 중 가장 최근 시간 조건만 상속한다.
+                if not reasoning.has_time(temporal_questions[nid]):
+                    temporal_questions[nid] = next(
+                        (q for q in reversed(detail["selected"]) if reasoning.has_time(q)),
+                        temporal_questions[nid],
+                    )
+                queries[nid] = [rewritten] if rewritten != original else base
+                notes.append({"kind": "context", "stage": nid, "original": original, "rewritten": rewritten, **detail})
+            elif node.type == "query.decompose":
+                sub = [q for v in base for q in reasoning.decompose(v, p.max_queries)]
+                queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]
+                notes.append({"kind": "queries", "stage": nid, "queries": queries[nid], "experimental": True})
+            else:
+                sub = [q for v in base for q in expand_queries(v, p.max_queries)]
+                queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]
+                notes.append({"kind": "queries", "stage": nid, "queries": queries[nid]})
             continue
         qsrc = _producer(spec, nid, "query")
         qs = queries[qsrc[0]] if qsrc else [question]
@@ -154,6 +187,41 @@ def run_online(
             idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
             results[nid] = multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+        elif node.type in ("retrieve.adaptive", "retrieve.multihop"):
+            idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
+            ranked = [multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)]
+            trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
+            if node.type == "retrieve.adaptive":
+                if len(ranked[0]) < min(p.min_hits, p.k):
+                    normalized = reasoning.normalize_retry(qs[0])
+                    proposed = [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
+                    tokenizer = get_tokenizer(idx.tokenizer_name)
+                    used = [set(tokenizer(q)) for q in qs]
+                    extra = [q for q in proposed if set(tokenizer(q)) and set(tokenizer(q)) not in used][:1]
+                    if extra:
+                        hits = multi(extra, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                        ranked.append(hits)
+                        trace.append({"queries": extra, "ids": [cid for cid, _ in hits]})
+            else:
+                seen_queries = set(qs)
+                for _ in range(1, p.max_hops):
+                    extra_query = next(
+                        (
+                            link
+                            for cid, _ in ranked[-1]
+                            if (link := reasoning.linked_query(art.corpus[cid].text)) and link not in seen_queries
+                        ),
+                        None,
+                    )
+                    if extra_query is None:
+                        break
+                    seen_queries.add(extra_query)
+                    hits = multi([extra_query], lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                    ranked.append(hits)
+                    trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})
+            results[nid] = ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
+            stype[nid] = ScoreType.BM25 if len(ranked) == 1 and len(qs) == 1 else ScoreType.RRF
+            notes.append({"kind": "reasoning_steps", "stage": nid, "steps": trace, "experimental": True})
         elif node.type == "retrieve.dense":
             src = _producer(spec, nid, "dense_index")[0]
             vi, emb = art.dense[src], embedders(_dense_param(spec, src))
@@ -179,6 +247,34 @@ def run_online(
             results[nid] = [(c, score[c]) for c in kept]
             stype[nid] = stype[src]
             notes.append({"kind": "expansions", "stage": nid, "groups": groups})
+        elif node.type == "filter.temporal":
+            temporal_question = temporal_questions[qsrc[0]]
+            reference = date.fromisoformat(p.reference_date) if p.reference_date else None
+            period = reasoning.temporal(temporal_question, reference)
+            unresolved = period is None and reasoning.has_time(temporal_question)
+            src = _producer(spec, nid, "candidates")[0]
+            revisions = {cid: str(art.corpus[cid].meta.get("revision_id", "")) for cid, _ in results[src]}
+            kept, dropped = reasoning.filter_time(list(revisions), revisions, p.validity, period)
+            if unresolved:
+                dropped = [{"chunk_id": cid, "reason": "시간 조건 해석 불가"} for cid in revisions]
+                kept = []
+            keep = set(kept)
+            results[nid] = [(cid, score) for cid, score in results[src] if cid in keep]
+            stype[nid] = stype[src]
+            overlaps = reasoning.conflicts([revisions[cid] for cid in kept], p.validity, period)
+            notes.append(
+                {
+                    "kind": "temporal",
+                    "stage": nid,
+                    "period": [d.isoformat() for d in period] if period else None,
+                    "reference_date": p.reference_date or None,
+                    "warning": "시간 조건 해석 불가 — 후보 제외" if unresolved else None,
+                    "dropped": dropped,
+                    "potential_conflicts": overlaps,
+                    "numeric_conflicts": reasoning.numeric_conflicts(overlaps, p.validity),
+                }
+            )
+            notes += [{**d, "kind": "filter_dropped", "stage": nid} for d in dropped]
         elif node.type == "filter.meta":
             src = _producer(spec, nid, "candidates")[0]
             meta = {c: art.corpus[c].meta for c, _ in results[src] if c in art.corpus}
@@ -200,6 +296,13 @@ def run_online(
         )
     if checkpoint is not None:
         checkpoint()
+    if answer_source is not None:
+        selected = next(st for st in stages if st.name.split(":", 1)[0] == answer_source)
+        if selected is not stages[-1]:
+            stages.append(
+                Stage(name=f"{answer_source}:selected_candidates", latency_ms=0, candidates=selected.candidates)
+            )
+            notes.append({"kind": "answer_candidates", "source": answer_source})
     last = stages[-1].candidates if stages else []
     return list(last), stages, notes
 
