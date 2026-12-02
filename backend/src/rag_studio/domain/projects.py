@@ -94,9 +94,33 @@ class StageStatus(BaseModel):
     detail: str
 
 
+class ChangeSummary(BaseModel):
+    """마지막 평가 이후 변화. 같은 평가셋·split·스냅샷·k·지표 정의인 두 평가가 있을 때만 수치(comparable=True)."""
+
+    comparable: bool
+    sentence: str
+    metric: str | None = None
+    before: float | None = None
+    after: float | None = None
+    eligible_before: int | None = None
+    eligible_after: int | None = None
+    evaluation_ids: list[str] = []
+    conditions: dict[str, Any] | None = None
+
+
+class RecentJob(BaseModel):
+    id: str
+    kind: str
+    status: str
+    created_at: datetime
+
+
 class Overview(BaseModel):
     project: ProjectOut
     next_action: NextAction
     change_summary: str
+    change: ChangeSummary
     stages: list[StageStatus]
     source_count: int
+    active_version: dict[str, Any] | None = None
+    recent_jobs: list[RecentJob] = []

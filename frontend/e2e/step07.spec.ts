@@ -111,3 +111,30 @@ test("P15: 실험 만들기 → 후보 2개 → 차이 검정(95% 구간·작은
   await page.getByRole("button", { name: /이전 버전 v1로 되돌리기/ }).click();
   await expect(page.getByText("이전 활성 버전으로 되돌렸어요")).toBeVisible();
 });
+
+test("P06: 설정 차이·같은 조건 결과 → 되돌리기는 새 버전 · P01: 같은 조건일 때만 수치 변화 문장", async ({ page }) => {
+  await page.goto(`/projects/${pid}/builder/versions`);
+  await expect(page.getByRole("heading", { name: "버전 비교" })).toBeVisible();
+  await expect(page.getByText("설정 변경").first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: /fuse · params\.top/ })).toBeVisible();
+  // P15에서 두 버전 모두 같은 조건으로 평가됨 → 결과 비교 표 + 실험 링크
+  await expect(page.getByText(/조건: 평가셋 .* k=5/)).toBeVisible();
+  await expect(page.getByRole("link", { name: /검색 방식 비교/ })).toBeVisible();
+  await axeCritical(page, "P06");
+  await shots(page, "P06");
+
+  const before = (await (await page.request.get(`/api/v1/projects/${pid}/pipelines/default/versions`)).json()).data.length;
+  await page.getByRole("button", { name: /로 되돌리기$/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "새 버전으로 되돌리기" }).click();
+  await expect(page.getByText(/v3을 새 활성 버전으로 만들었어요/)).toBeVisible();
+  const after = (await (await page.request.get(`/api/v1/projects/${pid}/pipelines/default/versions`)).json()).data;
+  expect(after.length).toBe(before + 1); // 이력을 지우지 않는다
+  expect(after.find((v: { seq: number }) => v.seq === 3).active).toBe(true);
+
+  await page.goto(`/projects/${pid}`);
+  await expect(page.getByText(/의 Recall@5는 이전 평가\(v\d\)보다 .*(으로 같아요|→)/)).toBeVisible();
+  await expect(page.getByText("활성 버전 v3", { exact: false })).toBeVisible();
+  await expect(page.getByRole("link", { name: /^이전 평가 eval_/ })).toBeVisible();
+  await axeCritical(page, "P01");
+  await shots(page, "P01");
+});

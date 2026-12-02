@@ -1,6 +1,6 @@
 // P04 Builder · 파이프라인 캔버스(가이드 모드) + P05 인스펙터 + 시험 실행 콘솔
 import { useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Background, Controls, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -125,6 +125,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           </p>
         </div>
         <div className="row">
+          <Link to={`/projects/${pid}/builder/versions`}>버전 비교</Link>
           <Button onClick={() => setSpec(draft.spec)} disabled={!dirty}>
             되돌리기
           </Button>

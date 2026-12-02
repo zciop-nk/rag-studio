@@ -135,7 +135,9 @@ def test_sample_project(client: TestClient, app):
     assert p["is_sample"] is True
     assert len(app.state.files.list(p["id"], "sources/")) == 6
     ov = client.get(f"/api/v1/projects/{p['id']}/overview").json()["data"]
-    assert ov["source_count"] == 6 and ov["next_action"]["kind"] == "configure_pipeline"
+    assert (
+        ov["source_count"] == 6 and ov["next_action"]["kind"] == "create_snapshot"
+    )  # 자료 다음은 스냅샷(STEP 07 개요)
     assert ov["stages"][0] == {"key": "sources", "label": "자료", "status": "done", "detail": "6개"}
 
 
