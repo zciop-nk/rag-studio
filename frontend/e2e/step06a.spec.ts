@@ -24,6 +24,7 @@ test.describe.configure({ mode: "serial" });
 let pid = "";
 
 test("준비: 자료·스냅샷", async ({ page }) => {
+  test.setTimeout(150_000); // 작업 큐는 모든 E2E가 함께 쓰는 FIFO라 CI에서 앞 작업 뒤로 밀릴 수 있다
   const api = page.request;
   pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 06 E2E" } })).json()).data.id;
   const docs: Record<string, string> = {
@@ -39,10 +40,10 @@ test("준비: 자료·스냅샷", async ({ page }) => {
       if (!r.ok()) return `HTTP ${r.status()}`;
       const d = (await r.json()).data as { status: string }[];
       return d.length === 2 && d.every((x) => x.status === "parsed");
-    }, { timeout: 30_000 })
+    }, { timeout: 90_000 })
     .toBe(true);
   await api.post(`/api/v1/projects/${pid}/snapshots`, { data: {} });
-  await expect.poll(async () => (await (await api.get(`/api/v1/projects/${pid}/snapshots`)).json()).data?.length, { timeout: 30_000 }).toBe(1);
+  await expect.poll(async () => (await (await api.get(`/api/v1/projects/${pid}/snapshots`)).json()).data?.length, { timeout: 60_000 }).toBe(1);
 });
 
 test("P10: 평가셋 만들기 → CSV 가져오기(누락 행 보고) · P11: 원문에서 근거 선택 → 검수 완료 · 다음", async ({ page }) => {
