@@ -358,3 +358,59 @@ export interface PriceItem {
   output_per_1k: number;
   updated_at: string;
 }
+
+// ---------------------------------------------------------------- 평가셋 (STEP 06)
+
+export type ReviewStatus = "draft" | "reviewed" | "excluded";
+export type SplitName = "train" | "dev" | "test";
+
+export interface DatasetInfo {
+  id: string;
+  name: string;
+  version: number;
+  frozen: boolean;
+  parent_id: string | null;
+  split_seed: number;
+  created_at: string;
+  frozen_at: string | null;
+  case_count: number;
+  review: Record<ReviewStatus, number>;
+  splits: Record<SplitName, number>;
+  generated: number;
+  no_gold: number;
+}
+
+export interface EvalCaseItem {
+  id: string;
+  dataset_id: string;
+  seq: number;
+  question: string;
+  answerable: boolean;
+  gold_locators: Locator[];
+  reference_answer: string | null;
+  qtype: string | null;
+  group_id: string | null;
+  split: SplitName | null;
+  origin: "human" | "generated" | "imported";
+  review_status: ReviewStatus;
+  exclude_reason: string | null;
+  reviewed_at: string | null;
+}
+
+export interface LeakReport {
+  group_leaks: Record<string, string[]>;
+  similar_across_splits: { a: string; b: string; splits: string[] }[];
+  leaks: number;
+}
+
+export interface ImportResult {
+  added: number;
+  missing_question_rows: number;
+  unresolved_quotes: { row: number; doc: string; quote: string }[];
+}
+
+export interface GoldMapping {
+  gold: Locator;
+  status: "ok" | "remap_needed";
+  chunks: { id: string; seq: number }[];
+}

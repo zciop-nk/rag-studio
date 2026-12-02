@@ -9,6 +9,8 @@ import { ProjectHome } from "./routes/ProjectHome";
 import { ProjectSettings } from "./routes/ProjectSettings";
 import { ProjectsPage } from "./routes/ProjectsPage";
 import { BuilderPage } from "./routes/BuilderPage";
+import { CaseReviewPage } from "./routes/CaseReviewPage";
+import { DatasetsPage } from "./routes/DatasetsPage";
 import { PlaygroundPage } from "./routes/PlaygroundPage";
 import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
@@ -37,6 +39,8 @@ export function routes() {
         { path: "/projects/:pid/jobs", element: <JobsPage /> },
         { path: "/projects/:pid/builder", element: <BuilderPage /> },
         { path: "/projects/:pid/playground", element: <PlaygroundPage /> },
+        { path: "/projects/:pid/datasets", element: <DatasetsPage /> },
+        { path: "/projects/:pid/datasets/:did/cases/:cid", element: <CaseReviewPage /> },
         { path: "*", element: <NotFound /> },
       ],
     },
