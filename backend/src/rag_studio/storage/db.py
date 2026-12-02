@@ -77,6 +77,33 @@ class UsageRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class BudgetLock(Base):
+    """모든 유료 예약·정산이 공유하는 단일 DB 잠금 행(마이그레이션 0011에서 생성)."""
+
+    __tablename__ = "budget_lock"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class BudgetReservation(Base):
+    """네트워크 호출 전에 커밋하는 예약. 원문·API 키는 저장하지 않는다."""
+
+    __tablename__ = "budget_reservations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(40))
+    model: Mapped[str] = mapped_column(String(120))
+    input_per_1k: Mapped[float] = mapped_column(Float)
+    output_per_1k: Mapped[float] = mapped_column(Float)
+    estimate: Mapped[float] = mapped_column(Float)
+    state: Mapped[str] = mapped_column(String(16), index=True)  # reserved | settled | unknown | released
+    actual_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AppSetting(Base):
     __tablename__ = "app_settings"
 

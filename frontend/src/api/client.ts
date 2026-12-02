@@ -166,6 +166,8 @@ export interface SecuritySettings {
 export interface Usage {
   month: string;
   total_cost_est: number;
+  reserved_cost_est: number;
+  unknown_reservations: number;
   is_estimate: boolean;
   calls: number;
   unpriced_calls: number;
