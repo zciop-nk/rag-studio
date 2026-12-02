@@ -298,3 +298,39 @@ class CaseResultRow(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     latency_ms: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExperimentRow(Base):
+    """실험(P15): 비교 조건을 고정한다. 후보는 같은 조건의 평가 실행으로만 들어온다."""
+
+    __tablename__ = "experiments"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    dataset_id: Mapped[str] = mapped_column(String(40), ForeignKey("datasets.id"))
+    split: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    snapshot_id: Mapped[str] = mapped_column(String(40))
+    mode: Mapped[str] = mapped_column(String(16))
+    k: Mapped[int] = mapped_column(Integer)
+    metrics: Mapped[list[str]] = mapped_column(JSON, default=list)
+    metric_def_version: Mapped[str] = mapped_column(String(16))
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    seed: Mapped[int] = mapped_column(Integer, default=42)
+    primary_metric: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExperimentCandidateRow(Base):
+    """실험 후보: 구성 버전 + 그 조건으로 실행한 평가. 다시 실행하면 새 행(이전 결과는 남긴다)."""
+
+    __tablename__ = "experiment_candidates"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    experiment_id: Mapped[str] = mapped_column(String(40), ForeignKey("experiments.id"), index=True)
+    label: Mapped[str] = mapped_column(String(8))
+    version_id: Mapped[str] = mapped_column(String(40))
+    evaluation_id: Mapped[str] = mapped_column(String(40), ForeignKey("evaluations.id"))
+    rerun_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
