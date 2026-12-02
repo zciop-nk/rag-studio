@@ -133,9 +133,7 @@ def test_full_run_denominators_match_preflight(client: TestClient, app):
         assert c["cause"] != "system_error" and c["diagnosis"]["hypotheses"]
 
 
-def test_timeout_is_zero_not_excluded_and_not_abstain(
-    client: TestClient, app, monkeypatch: pytest.MonkeyPatch
-):
+def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
     pid, did = setup(client, app)
     # 1초씩 증가하는 단조 시계로 0.5초 마감을 확실히 넘긴다.
     ticks = count(100)
