@@ -221,7 +221,7 @@ def _cost_check(
         )
     if limits["max_cost"] is not None and total > limits["max_cost"]:
         blockers.append(_block("COST_LIMIT", f"예상 {total:,.0f}원(추정)이 이 평가의 비용 한도를 넘어요"))
-    if not body.get("confirm_cost"):
+    if body.get("confirm_cost") is not True:
         blockers.append(
             _block(
                 "COST_CONFIRM_REQUIRED", f"유료 API를 {n}회 불러 약 {total:,.0f}원(추정)이 들어요 — 확인 후 실행하세요"
