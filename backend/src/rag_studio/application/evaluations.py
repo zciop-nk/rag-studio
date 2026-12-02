@@ -221,7 +221,7 @@ def _cost_check(
         )
     if limits["max_cost"] is not None and total > limits["max_cost"]:
         blockers.append(_block("COST_LIMIT", f"예상 {total:,.0f}원(추정)이 이 평가의 비용 한도를 넘어요"))
-    if not body.get("confirm_cost"):
+    if body.get("confirm_cost") is not True:
         blockers.append(
             _block(
                 "COST_CONFIRM_REQUIRED", f"유료 API를 {n}회 불러 약 {total:,.0f}원(추정)이 들어요 — 확인 후 실행하세요"
@@ -263,7 +263,7 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, s
     s.add(ev)
     s.flush()
     job = jobs.submit(
-        s, pid, "evaluation.run", {"evaluation_id": ev.id, "confirm_cost": bool(body.get("confirm_cost"))}
+        s, pid, "evaluation.run", {"evaluation_id": ev.id, "confirm_cost": body.get("confirm_cost") is True}
     )
     ev.job_id = job.id
     return ev, job.id
@@ -323,7 +323,8 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         run = out["run"]
         run_id = run["run_id"]
         ids = [c["chunk_id"] for st in run["stages"] for c in st["candidates"]]
-        locs = _locators(s, ids)
+        with s.no_autoflush:
+            locs = _locators(s, ids)
         retr = [st for st in run["stages"] if ":answer." not in st["name"]]
         gen = [st for st in run["stages"] if ":answer." in st["name"]]
         stages = [
@@ -342,7 +343,8 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         answer_status = run.get("answer_status")
         err_code = (run.get("error") or {}).get("code")
 
-    snap_revs = set(_snapshot_revs(s, ev))
+    with s.no_autoflush:
+        snap_revs = set(_snapshot_revs(s, ev))
     trace = diagnose.CaseTrace(
         answerable=case.answerable,
         gold=gold,
@@ -430,12 +432,11 @@ def _judge(
     cfg = (ev.preflight.get("conditions") or {}).get("judge") or {}
     msgs = judge.build_messages(question, answer, evidence)
     try:
-        prov = budget.provider(s, cfg["provider_id"])
-        prompt = "\n".join(m["content"] for m in msgs)
-        budget.gate(s, ev.project_id, prov, cfg["model"], prompt, cfg["max_tokens"], confirm_cost)
-        pc = llm.ProviderConfig(prov.kind, prov.base_url, cfg["model"], prov.api_key_env)
-        reply = llm.chat(pc, msgs, cfg["max_tokens"], 0.0, transport=query.TRANSPORT)
-        budget.record(s, ev.project_id, prov, cfg["model"], reply.tokens_in, reply.tokens_out)
+        with s.no_autoflush:
+            prov = budget.provider(s, cfg["provider_id"])
+            reply, _cost, _info = budget.call(
+                s, ev.project_id, prov, cfg["model"], msgs, cfg["max_tokens"], confirm_cost, transport=query.TRANSPORT
+            )
     except DomainError as e:
         return MetricValue.failed(f"판정 차단: {e.code}")
     except llm.LLMError as e:

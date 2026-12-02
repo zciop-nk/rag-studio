@@ -120,6 +120,12 @@ function Budget() {
         <p className="muted">
           유료 호출 {u?.calls ?? "—"}회 · 단가 미상 {u?.unpriced_calls ?? "—"}회 · 앱 한도 {q.data.app_limit.toLocaleString("ko-KR")}원
         </p>
+        {u && (
+          <p className="muted">미정산 예약 {u.reserved_cost_est.toLocaleString("ko-KR")}원(추정) · 비용 미확인 예약 {u.unknown_reservations}건</p>
+        )}
+        {u && (u.unknown_reservations > 0 || u.unpriced_calls > 0) && (
+          <Notice tone="warn">비용이 확인되지 않은 호출이 있어 추가 유료 호출을 차단해요. 제공자 실제 사용량 확인이 필요해요. 무료 검색·답변은 계속 사용할 수 있어요.</Notice>
+        )}
         {u && u.by_project.length > 0 && (
           <table className="table">
             <thead>

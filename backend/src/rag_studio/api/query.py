@@ -40,7 +40,7 @@ def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> d
             str(body.get("question", "")),
             version_id=body.get("version_id"),
             mode=mode,
-            confirm_cost=bool(body.get("confirm_cost", False)),
+            confirm_cost=body.get("confirm_cost") is True,
         )
     }
 
@@ -119,17 +119,12 @@ def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body(
                 status_code=422,
             )
         get_project(s, project_id)
-    budget.gate(s, project_id, p, model, "ping", 1, confirmed)
     try:
-        r = llm.chat(
-            llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env),
-            [{"role": "user", "content": "ping"}],
-            max_tokens=1,
-            transport=svc.TRANSPORT,
+        r, cost, _info = budget.call(
+            s, project_id, p, model, [{"role": "user", "content": "ping"}], 1, confirmed, transport=svc.TRANSPORT
         )
     except llm.LLMError as e:
         return {"data": {"ok": False, "code": e.code, "message": e.message}}
-    cost = budget.record(s, project_id, p, model, r.tokens_in, r.tokens_out)
     return {
         "data": {
             "ok": True,

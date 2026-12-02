@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,6 +13,7 @@ from rag_studio.app import create_app
 from rag_studio.application import evaluations as evsvc
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
+from rag_studio.application import query as qsvc
 from rag_studio.settings import Settings
 
 
@@ -204,6 +206,7 @@ def test_paid_llm_preflight_blocks_without_calls(client: TestClient, app, monkey
     assert codes(p) == {"COST_CONFIRM_REQUIRED"} and p["est_cost"] == pytest.approx(20 * 2.4)  # 20문항 × 1회 추정
     assert "COST_LIMIT" in codes(pf(client, pid, **body, confirm_cost=True, limits={"max_cost": 10}))
     assert pf(client, pid, **body, confirm_cost=True)["blockers"] == []
+    assert "COST_CONFIRM_REQUIRED" in codes(pf(client, pid, **body, confirm_cost="false"))
     judge_body = body | {
         "metrics": ["recall", "faithfulness_judge"],
         "judge": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100},
@@ -226,3 +229,57 @@ def test_interpretation_names_weakest_type_only_when_types_differ():
     assert not any("가장 약한" in x for x in evsvc.interpret(rec, same, {}, 2, 2)["sentences"])
     diff = [{"type": "a", "metrics": mr(1.0)}, {"type": "b", "metrics": mr(0.5)}]
     assert any("'b'" in x for x in evsvc.interpret(rec, diff, {}, 2, 2)["sentences"])
+
+
+def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    """평가 Run 저장 전에도 생성·판정이 각각 독립 예약·정산된다(SQLite writer lock 회귀)."""
+    pid, did = setup(client, app, answer=False, activate=False)
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append(
+        {"id": "ans", "type": "answer.llm", "params": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100}}
+    )
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+    monkeypatch.setenv("RS_EXT_KEY", "test-only")  # check-secrets: allow
+    ext = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    assert client.patch("/api/v1/settings/providers", json={"items": [ext]}).is_success
+    assert client.patch("/api/v1/settings/security", json={"external_transfer": "ask"}).is_success
+    assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success
+    assert client.patch(f"/api/v1/projects/{pid}", json={"budget_limit": 3000}).is_success
+    price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
+    assert client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}).is_success
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        text = "근거에 따른 답변 [1]" if len(calls) % 2 else "판정: 1"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": text}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            },
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    sm = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "faithfulness_judge"],
+        judge={"provider_id": "ext", "model": "gpt-x", "max_tokens": 100},
+        confirm_cost=True,
+    )
+    assert sm["total"] > 0 and sm["executed"] == sm["total"]
+    assert sm["metrics"]["faithfulness_judge"]["scored"] == sm["total"]
+    assert len(calls) == 2 * sm["total"]
+    usage = client.get("/api/v1/usage").json()["data"]
+    assert usage["calls"] == len(calls)
+    assert usage["total_cost_est"] == pytest.approx(0.14 * len(calls))
+    assert usage["reserved_cost_est"] == 0 and usage["unknown_reservations"] == 0

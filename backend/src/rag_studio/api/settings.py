@@ -9,6 +9,7 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
+from ..application import budget as ledger
 from ..application import settings_service as svc
 from ..errors import DomainError
 from ..storage.db import Project, UsageRecord
@@ -64,6 +65,8 @@ def usage(s: DB, month: Annotated[str | None, Query(pattern=r"^\d{4}-\d{2}$")] =
         "data": {
             "month": month,
             "total_cost_est": total,
+            "reserved_cost_est": ledger.reserved_total(s),
+            "unknown_reservations": ledger.unresolved_count(s),
             "is_estimate": True,
             "calls": sum(p["calls"] for p in by_project),
             "unpriced_calls": sum(p["unpriced_calls"] for p in by_project),

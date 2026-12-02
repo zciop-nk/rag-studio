@@ -5,16 +5,21 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import uuid4
 
-from sqlalchemy import func, select
+import httpx
+from sqlalchemy import Engine, func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ..domain.providers import Price, PricingSettings, Provider, ProvidersSettings
 from ..errors import DomainError
-from ..storage.db import Project, UsageRecord
+from ..runtime import llm
+from ..storage.db import BudgetLock, BudgetReservation, Project, UsageRecord
 from .settings_service import app_budget, get_section
 
 
@@ -51,11 +56,47 @@ def month_spend(s: Session, project_id: str | None = None) -> float:
     return float(s.scalar(q) or 0.0)
 
 
+def reserved_total(s: Session, project_id: str | None = None) -> float:
+    """미정산 예약은 월이 바뀌어도 자동 해제하지 않는다."""
+    q = select(func.coalesce(func.sum(BudgetReservation.estimate), 0.0)).where(
+        BudgetReservation.state.in_(("reserved", "unknown"))
+    )
+    if project_id:
+        q = q.where(BudgetReservation.project_id == project_id)
+    return float(s.scalar(q) or 0.0)
+
+
+def unresolved_count(s: Session) -> int:
+    q = select(func.count()).select_from(BudgetReservation).where(BudgetReservation.state == "unknown")
+    return int(s.scalar(q) or 0)
+
+
+def _uncertain(s: Session) -> bool:
+    """실제 지출을 모르는 상태에서는 추가 유료 호출을 중지한다(무료 호출은 허용)."""
+    cutoff = datetime.now(UTC) - timedelta(minutes=10)
+    stale = (
+        select(func.count())
+        .select_from(BudgetReservation)
+        .where(BudgetReservation.state == "reserved", BudgetReservation.created_at < cutoff)
+    )
+    now = datetime.now(UTC)
+    start = datetime(now.year, now.month, 1, tzinfo=UTC)
+    legacy = (
+        select(func.count())
+        .select_from(UsageRecord)
+        .where(UsageRecord.created_at >= start, UsageRecord.cost_est.is_(None))
+    )
+    return bool(unresolved_count(s) or s.scalar(stale) or s.scalar(legacy))
+
+
 def remaining_budget(s: Session, project_id: str) -> float:
-    """예약 전 현재 기록을 기준으로 계산한 잔액. 동시 호출 예약은 별도 보강 대상이다."""
+    """월 사용액과 미정산 예약을 모두 제외한 추정 잔액."""
     proj = s.get(Project, project_id)
     proj_limit = proj.budget_limit if proj else 0.0
-    return min(proj_limit - month_spend(s, project_id), app_budget(s).app_limit - month_spend(s))
+    return min(
+        proj_limit - month_spend(s, project_id) - reserved_total(s, project_id),
+        app_budget(s).app_limit - month_spend(s) - reserved_total(s),
+    )
 
 
 def gate(
@@ -102,8 +143,17 @@ def gate(
             status_code=402,
             stage="generate",
         )
+    if _uncertain(s):
+        raise DomainError(
+            "BUDGET_RECONCILIATION_REQUIRED",
+            "정산되지 않은 유료 호출이 있어 추가 유료 호출을 멈췄어요 — 실제 제공자 사용량을 확인하세요",
+            status_code=409,
+            stage="generate",
+        )
     tin, tout = estimate_tokens(prompt_text), max_tokens
     est = tin / 1000 * price.input_per_1k + tout / 1000 * price.output_per_1k
+    if tout <= 0 or not math.isfinite(est):
+        raise DomainError("PRICE_INVALID", "비용을 안전하게 추정할 수 없어요", status_code=422, stage="generate")
     remaining = remaining_budget(s, project_id)
     info = {
         "paid": True,
@@ -132,23 +182,134 @@ def gate(
     return info
 
 
-def record(
-    s: Session, project_id: str, p: Provider, model: str, tokens_in: int | None, tokens_out: int | None
-) -> float | None:
+def _engine(s: Session) -> Engine:
+    bind = s.get_bind()
+    if not isinstance(bind, Engine):
+        raise DomainError("BUDGET_STORAGE", "독립 예산 원장에 연결할 수 없어요", status_code=503)
+    return bind
+
+
+def _lock(s: Session) -> None:
+    # UPDATE가 첫 SQL: SQLite는 writer lock, Postgres는 행 잠금.
+    # 네트워크 호출은 이 짧은 트랜잭션이 끝난 뒤에만 수행한다.
+    s.execute(update(BudgetLock).where(BudgetLock.id == 1).values(epoch=BudgetLock.epoch + 1))
+    if s.get(BudgetLock, 1) is None:
+        raise DomainError("BUDGET_STORAGE", "예산 잠금 행이 없어요 — DB 마이그레이션을 확인하세요", status_code=503)
+
+
+def reserve(
+    s: Session, project_id: str, p: Provider, model: str, prompt_text: str, max_tokens: int, confirmed: bool
+) -> tuple[str, dict[str, Any]]:
+    """독립 트랜잭션에서 검사+예약을 원자적으로 커밋한다. 실패 시 호출 금지."""
     if not p.paid:
-        return None
-    price = price_of(s, p, model)
-    cost = None
-    if price and tokens_in is not None and tokens_out is not None:
-        cost = tokens_in / 1000 * price.input_per_1k + tokens_out / 1000 * price.output_per_1k
-    s.add(
-        UsageRecord(
-            project_id=project_id,
-            provider=p.kind,
-            model=model,
-            tokens_in=tokens_in or 0,
-            tokens_out=tokens_out or 0,
-            cost_est=cost,
-        )
-    )
-    return cost
+        raise ValueError("유료 제공자만 예약할 수 있어요")
+    rid = uuid4().hex
+    try:
+        with Session(_engine(s)) as ledger, ledger.begin():
+            _lock(ledger)
+            current = provider(ledger, p.id)
+            if current != p:
+                raise DomainError("PROVIDER_CHANGED", "제공자 설정이 바뀌었어요 — 다시 확인하세요", status_code=409)
+            proj = ledger.get(Project, project_id)
+            if proj is None or proj.deleted_at is not None:
+                raise DomainError("PROJECT_REQUIRED", "비용을 기록할 프로젝트가 없어요", status_code=422)
+            info = gate(ledger, project_id, current, model, prompt_text, max_tokens, confirmed)
+            price = price_of(ledger, current, model)
+            assert price is not None
+            amount = info["tokens_in_est"] / 1000 * price.input_per_1k + max_tokens / 1000 * price.output_per_1k
+            ledger.add(
+                BudgetReservation(
+                    id=rid,
+                    project_id=project_id,
+                    provider=current.kind,
+                    model=model,
+                    input_per_1k=price.input_per_1k,
+                    output_per_1k=price.output_per_1k,
+                    estimate=amount,
+                    state="reserved",
+                )
+            )
+    except SQLAlchemyError as e:
+        raise DomainError(
+            "BUDGET_STORAGE", "예산 예약을 저장하지 못해 호출하지 않았어요", status_code=503, stage="generate"
+        ) from e
+    return rid, {**info, "reservation_id": rid}
+
+
+def _valid_tokens(value: int | None) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def settle(
+    s: Session, reservation_id: str, tokens_in: int | None, tokens_out: int | None, *, not_sent: bool = False
+) -> float | None:
+    """예약 단가로 1회만 정산한다. 토큰 미상·전송 오류는 예약을 유지하고 추가 유료 호출을 차단한다."""
+    try:
+        with Session(_engine(s)) as ledger, ledger.begin():
+            _lock(ledger)
+            row = ledger.get(BudgetReservation, reservation_id)
+            if row is None:
+                raise DomainError("BUDGET_STORAGE", "정산할 예약이 없어요", status_code=503)
+            if row.state != "reserved":
+                return row.actual_cost
+            row.finished_at = datetime.now(UTC)
+            if not_sent:
+                row.state = "released"
+                return None
+            if _valid_tokens(tokens_in) and _valid_tokens(tokens_out):
+                assert tokens_in is not None and tokens_out is not None
+                row.actual_cost = tokens_in / 1000 * row.input_per_1k + tokens_out / 1000 * row.output_per_1k
+                row.state = "settled"
+            else:
+                row.state = "unknown"
+            ledger.add(
+                UsageRecord(
+                    project_id=row.project_id,
+                    provider=row.provider,
+                    model=row.model,
+                    tokens_in=(tokens_in or 0) if _valid_tokens(tokens_in) else 0,
+                    tokens_out=(tokens_out or 0) if _valid_tokens(tokens_out) else 0,
+                    cost_est=row.actual_cost,
+                    created_at=row.created_at,
+                )
+            )
+            return row.actual_cost
+    except SQLAlchemyError as e:
+        raise DomainError(
+            "BUDGET_STORAGE",
+            "정산에 실패했어요 — 예약은 유지돼요. 제공자 사용량을 확인하세요",
+            status_code=503,
+            stage="generate",
+        ) from e
+
+
+def call(
+    s: Session,
+    project_id: str,
+    p: Provider,
+    model: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    confirmed: bool,
+    *,
+    temperature: float = 0.0,
+    transport: httpx.BaseTransport | None = None,
+) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
+    """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
+    prompt = "\n".join(m["content"] for m in messages)
+    cfg = llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env)
+    if not p.paid:
+        info = gate(s, project_id, p, model, prompt, max_tokens, confirmed)
+        return llm.chat(cfg, messages, max_tokens, temperature, transport=transport), None, info
+    rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed)
+    try:
+        reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
+    except llm.LLMError as e:
+        settle(s, rid, None, None, not_sent=e.code == "API_KEY_MISSING")
+        raise
+    except Exception:
+        # 전송 여부나 과금 여부를 확정할 수 없으므로 보수적으로 예약 유지.
+        settle(s, rid, None, None)
+        raise
+    cost = settle(s, rid, reply.tokens_in, reply.tokens_out)
+    return reply, cost, {**info, "cost_status": "settled" if cost is not None else "unknown"}

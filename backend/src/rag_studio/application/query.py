@@ -1,7 +1,7 @@
 """질의 실행(P07·P08·P09): 검색(rag_runtime 엔진) → 답변 생성 → 인용 검증 → Run·Trace 저장(추가만).
 
 - 대상 구성: version_id → 활성 버전 → 초안 순.
-- 유료 LLM은 budget.gate를 통과해야만 호출한다(통과 못 하면 Run 없이 오류, 호출 0회).
+- 유료 LLM은 budget.call의 DB 예약을 통과해야만 호출한다(통과 못 하면 Run 없이 오류, 호출 0회).
 - 생성 단계도 Trace의 마지막 Stage로 남기며, 그 후보 = 생성 입력(근거). 인용은 이 안에 있어야 한다.
 """
 
@@ -126,16 +126,24 @@ def run_query(
         else:
             prov = budget.provider(s, p.provider_id)
             msgs = gen.build_messages(question, evidence)
-            info = budget.gate(s, pid, prov, p.model, "\n".join(m["content"] for m in msgs), p.max_tokens, confirm_cost)
-            cfg = llm.ProviderConfig(prov.kind, prov.base_url, p.model, prov.api_key_env)
             try:
-                reply = llm.chat(cfg, msgs, p.max_tokens, p.temperature, transport=TRANSPORT)
+                reply, cost, info = budget.call(
+                    s,
+                    pid,
+                    prov,
+                    p.model,
+                    msgs,
+                    p.max_tokens,
+                    confirm_cost,
+                    temperature=p.temperature,
+                    transport=TRANSPORT,
+                )
+                gen_notes["budget"] = info
                 res = gen.parse_llm_answer(reply.text, evidence)
                 if reply.tokens_in is not None and reply.tokens_out is not None:
                     tokens = TokenUsage(tokens_in=reply.tokens_in, tokens_out=reply.tokens_out)
-                cost = budget.record(s, pid, prov, p.model, reply.tokens_in, reply.tokens_out)
                 if prov.paid and cost is None:
-                    gen_notes["cost_note"] = "토큰 수를 받지 못해 비용은 미측정(—)"
+                    gen_notes["cost_note"] = "사용량 미확인 — 예약 유지, 추가 유료 호출 차단"
             except llm.LLMError as e:
                 res = gen.GenResult(
                     None,
@@ -143,7 +151,6 @@ def run_query(
                     "error",
                     error={"code": e.code, "message": e.message, "stage": "generate", "retryable": e.retryable},
                 )
-            gen_notes["budget"] = info
         forged = gen.verify_citations(res.citations, [e.chunk_id for e in evidence])
         if forged:
             res = gen.GenResult(
