@@ -97,6 +97,7 @@ function CaseReview() {
     qc.invalidateQueries({ queryKey: ["case", pid, cid] });
     qc.invalidateQueries({ queryKey: ["cases", pid, did] });
     qc.invalidateQueries({ queryKey: ["datasets", pid] });
+    qc.invalidateQueries({ queryKey: ["mapping", pid, cid] }); // 근거가 바뀌면 청크 매핑도 다시 계산(키 변화에만 기대지 않는다)
   };
   const onErr = (e: unknown) => toast({ tone: "err", message: errorMessage(e) });
   const goNext = (to?: EvalCaseItem) => nav(to ? `/projects/${pid}/datasets/${did}/cases/${to.id}` : `/projects/${pid}/datasets?ds=${did}`);
