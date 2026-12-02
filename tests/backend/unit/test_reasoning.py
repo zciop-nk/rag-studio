@@ -290,7 +290,9 @@ def test_adaptive_ablation_hit_at_two(question, gold, expected, steps):
 )
 def test_overlap_boundaries(subject, end, period, expected):
     validity = {
-        "a": reasoning.Validity.model_validate({"effective_from": "2024-01-01", "effective_to": end, "subject": "연차"}),
+        "a": reasoning.Validity.model_validate(
+            {"effective_from": "2024-01-01", "effective_to": end, "subject": "연차"}
+        ),
         "b": reasoning.Validity.model_validate({"effective_from": "2024-03-01", "subject": subject}),
     }
     conflicts = reasoning.conflicts(["a", "a", "b"], validity, period)
@@ -338,7 +340,9 @@ def test_overlap_reaches_runtime_trace_without_discarding_evidence():
     assert conflicts == [
         {"subject": "연차", "revisions": ["a", "b"], "overlap_from": "2024-03-01", "overlap_to": "2024-03-31"}
     ]
-    assert temporal_note["numeric_conflicts"] == [{**conflicts[0], "fact": "연차 일수", "unit": "일", "values": [10, 15]}]
+    assert temporal_note["numeric_conflicts"] == [
+        {**conflicts[0], "fact": "연차 일수", "unit": "일", "values": [10, 15]}
+    ]
 
 
 def test_answer_uses_connected_candidate_branch():
