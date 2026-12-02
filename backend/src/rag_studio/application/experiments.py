@@ -31,11 +31,15 @@ TERMINAL = {"succeeded", "failed", "partial", "cancelled", "interrupted"}
 COMPARABLE = {"succeeded", "partial"}
 
 
+def _contains_final_cases(s: Session, did: str, split: str | None) -> bool:
+    return split == "test" or (
+        split is None and any(c.review_status == "reviewed" and c.split == "test" for c in datasets.cases_of(s, did))
+    )
+
+
 def _guard_split(s: Session, did: str, split: str | None) -> None:
     """후보 탐색에서 잠긴 최종 test 문항이 사용되지 않게 한다."""
-    if split == "test" or (
-        split is None and any(c.review_status == "reviewed" and c.split == "test" for c in datasets.cases_of(s, did))
-    ):
+    if _contains_final_cases(s, did, split):
         raise DomainError(
             "TEST_SPLIT_RESERVED",
             "test 문항은 후보 비교에 쓸 수 없어요 — dev를 고르고 최종 후보는 평가 화면에서 검증하세요",
@@ -189,6 +193,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
     e = get(s, pid, eid)
     rows = []
     points: dict[str, dict[str, float]] = {}
+    allowed = not _contains_final_cases(s, e.dataset_id, e.split)
     for c in _latest_per_label(candidates_of(s, eid)):
         ev = s.get(EvaluationRow, c.evaluation_id)
         assert ev is not None
@@ -197,7 +202,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
         status = job.status if job else "unknown"
         prim = sm["metrics"].get(e.primary_metric, {})
         p50 = sm["latency_ms"]["p50"]
-        if _complete(s, ev, job) and prim.get("value") is not None:
+        if allowed and _complete(s, ev, job) and prim.get("value") is not None:
             points[c.label] = {"quality": prim["value"], "latency": p50}  # type: ignore[dict-item]
         v = s.get(PipelineVersion, c.version_id)
         rows.append(

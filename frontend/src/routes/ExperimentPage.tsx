@@ -331,7 +331,7 @@ export function ExperimentPage() {
               {METRIC_LABEL[e.primary_metric] ?? e.primary_metric}@{f.k}: {metricValue(applyTarget.metrics[e.primary_metric])} ({denominators(applyTarget.metrics[e.primary_metric])})
             </li>
             <li className={f.split === "test" ? undefined : "preflight__warn"}>
-              {f.split === "test" ? "잠긴 test split으로 평가한 결과예요." : "잠긴 test split으로는 아직 평가하지 않았어요 — 최종 확인은 test 실험으로 한 번 하세요."}
+              {f.split === "test" ? "잠긴 test split으로 평가한 결과예요." : "잠긴 test split으로는 아직 평가하지 않았어요 — 최종 확인은 평가 화면에서 test로 한 번 실행하세요."}
             </li>
           </ul>
         )}

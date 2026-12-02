@@ -66,8 +66,12 @@ def test_experiment_end_to_end(client: TestClient, app):
     r = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "검색 폭", "dataset_id": did})
     assert r.status_code == 409 and r.json()["error"]["code"] == "DATASET_NOT_FROZEN"  # 조건 고정: 잠긴 평가셋만
     frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    cases = client.get(f"/api/v1/projects/{pid}/datasets/{frozen}/cases").json()["data"]
+    dev = [c for c in cases if c["review_status"] == "reviewed" and c["split"] == "dev"]
+    eligible = sum(1 for c in dev if c["answerable"] and c["gold_locators"])
+    assert 0 < eligible <= len(dev) < len(cases)
     exp = client.post(
-        f"/api/v1/projects/{pid}/experiments", json={"name": "검색 폭", "dataset_id": frozen, "k": 3}
+        f"/api/v1/projects/{pid}/experiments", json={"name": "검색 폭", "dataset_id": frozen, "k": 3, "split": "dev"}
     ).json()["data"]
     eid = exp["id"]
     assert exp["fixed"]["dataset_version"] == 1 and exp["fixed"]["k"] == 3 and exp["primary_metric"] == "ndcg"
@@ -83,8 +87,11 @@ def test_experiment_end_to_end(client: TestClient, app):
 
     sm = client.get(base).json()["data"]
     rows = {c["label"]: c for c in sm["candidates"]}
-    assert all(c["status"] == "succeeded" and c["executed"] == 20 for c in rows.values())
-    assert rows["A"]["metrics"]["recall"]["eligible"] == 18  # 분모가 함께 온다
+    assert exp["fixed"]["split"] == "dev"
+    assert all(c["status"] == "succeeded" and c["executed"] == c["total"] == len(dev) for c in rows.values())
+    assert rows["A"]["metrics"]["recall"]["eligible"] == eligible  # 실제 dev 문항 기준 분모
+    result = client.get(f"/api/v1/projects/{pid}/evaluations/{rows['A']['evaluation_id']}/cases").json()["data"]
+    assert {r["case_id"] for r in result} == {c["id"] for c in dev}  # test 문항 실행 0건
     assert sm["pareto"] and set(sm["pareto"]) <= {"A", "B"}
 
     # 재실행 재현성: 같은 조건으로 다시 실행하면 결정적 지표가 같다
@@ -100,8 +107,9 @@ def test_experiment_end_to_end(client: TestClient, app):
     cmp1 = client.get(f"{base}/compare", params={"a": again["A"]["id"], "b": again["B"]["id"]}).json()["data"]
     cmp2 = client.get(f"{base}/compare", params={"a": again["A"]["id"], "b": again["B"]["id"]}).json()["data"]
     assert cmp1 == cmp2
-    assert cmp1["n"] == 18 and len(cmp1["ci95"]) == 2 and cmp1["ci95"][0] <= cmp1["diff"] <= cmp1["ci95"][1]
-    assert sum(cmp1["counts"].values()) == 18 and cmp1["small_sample"] is True  # 18문항 < 30 → 작은 표본 경고
+    assert cmp1["n"] == eligible and len(cmp1["ci95"]) == 2
+    assert cmp1["ci95"][0] <= cmp1["diff"] <= cmp1["ci95"][1]
+    assert sum(cmp1["counts"].values()) == eligible and cmp1["small_sample"] is True
     assert cmp1["verdict"]
     assert (
         client.get(
@@ -123,7 +131,7 @@ def test_condition_mismatch_and_isolation(client: TestClient, app):
     x = setup(client, app)
     pid, did = x["pid"], x["did"]
     frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
-    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "e", "dataset_id": frozen}).json()["data"]
+    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "e", "dataset_id": frozen, "split": "dev"}).json()["data"]
     # 다른 스냅샷을 고정한 버전 → 조건 불일치로 거부
     client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": 150}})
     drain(app)
@@ -147,7 +155,9 @@ def test_incomplete_candidates_cannot_be_compared_or_applied(client: TestClient,
     x = setup(client, app)
     pid, did = x["pid"], x["did"]
     frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
-    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "부분 실행", "dataset_id": frozen})
+    exp = client.post(
+        f"/api/v1/projects/{pid}/experiments", json={"name": "부분 실행", "dataset_id": frozen, "split": "dev"}
+    )
     base = f"/api/v1/projects/{pid}/experiments/{exp.json()['data']['id']}"
     a = client.post(f"{base}/candidates", json={"version_id": x["v1"]}).json()["data"]
     b = client.post(f"{base}/candidates", json={"version_id": x["v2"]}).json()["data"]
