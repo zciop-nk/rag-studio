@@ -261,6 +261,7 @@ def run_online(
             keep = set(kept)
             results[nid] = [(cid, score) for cid, score in results[src] if cid in keep]
             stype[nid] = stype[src]
+            overlaps = reasoning.conflicts([revisions[cid] for cid in kept], p.validity, period)
             notes.append(
                 {
                     "kind": "temporal",
@@ -269,7 +270,8 @@ def run_online(
                     "reference_date": p.reference_date or None,
                     "warning": "시간 조건 해석 불가 — 후보 제외" if unresolved else None,
                     "dropped": dropped,
-                    "potential_conflicts": reasoning.conflicts([revisions[cid] for cid in kept], p.validity, period),
+                    "potential_conflicts": overlaps,
+                    "numeric_conflicts": reasoning.numeric_conflicts(overlaps, p.validity),
                 }
             )
             notes += [{**d, "kind": "filter_dropped", "stage": nid} for d in dropped]
@@ -297,7 +299,9 @@ def run_online(
     if answer_source is not None:
         selected = next(st for st in stages if st.name.split(":", 1)[0] == answer_source)
         if selected is not stages[-1]:
-            stages.append(Stage(name=f"{answer_source}:selected_candidates", latency_ms=0, candidates=selected.candidates))
+            stages.append(
+                Stage(name=f"{answer_source}:selected_candidates", latency_ms=0, candidates=selected.candidates)
+            )
             notes.append({"kind": "answer_candidates", "source": answer_source})
     last = stages[-1].candidates if stages else []
     return list(last), stages, notes

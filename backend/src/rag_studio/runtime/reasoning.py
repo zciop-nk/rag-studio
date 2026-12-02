@@ -17,11 +17,20 @@ REL = re.compile(r"작년|지난해|올해|금년|내년|지난\s*달|이번\s*�
 REF = re.compile(r"(?:참조|관련\s*문서|연계\s*규정)\s*[:：]\s*([^\n.!?。]{2,80})")
 
 
+class NumericFact(BaseModel):
+    """원문을 검수한 사람이 입력하는 수치. 단위 변환이나 의미 추정은 하지 않는다."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    value: float = Field(allow_inf_nan=False, strict=True)
+    unit: str = Field(min_length=1, max_length=30)
+
+
 class Validity(BaseModel):
     model_config = ConfigDict(extra="forbid")
     effective_from: date
     effective_to: date | None = None
     subject: str = Field(min_length=1, max_length=100)
+    facts: dict[str, NumericFact] = Field(default_factory=dict, max_length=50)
 
     @model_validator(mode="after")
     def ordered(self) -> Validity:
@@ -133,6 +142,25 @@ def conflicts(
                         "revisions": [a, b],
                         "overlap_from": lo.isoformat(),
                         "overlap_to": hi.isoformat(),
+                    }
+                )
+    return out
+
+
+def numeric_conflicts(overlaps: list[dict[str, Any]], validity: dict[str, Validity]) -> list[dict[str, Any]]:
+    """기간이 겹치고 직접 입력된 동일 항목·동일 단위 수치가 다를 때만 표시한다."""
+    out = []
+    for overlap in overlaps:
+        a, b = overlap["revisions"]
+        x, y = validity[a].facts, validity[b].facts
+        for key in sorted(x.keys() & y.keys()):
+            if x[key].unit == y[key].unit and x[key].value != y[key].value:
+                out.append(
+                    {
+                        **overlap,
+                        "fact": key,
+                        "unit": x[key].unit,
+                        "values": [x[key].value, y[key].value],
                     }
                 )
     return out

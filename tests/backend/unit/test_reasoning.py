@@ -291,9 +291,7 @@ def test_adaptive_ablation_hit_at_two(question, gold, expected, steps):
 )
 def test_overlap_boundaries(subject, end, period, expected):
     validity = {
-        "a": reasoning.Validity.model_validate(
-            {"effective_from": "2024-01-01", "effective_to": end, "subject": "연차"}
-        ),
+        "a": reasoning.Validity.model_validate({"effective_from": "2024-01-01", "effective_to": end, "subject": "연차"}),
         "b": reasoning.Validity.model_validate({"effective_from": "2024-03-01", "subject": subject}),
     }
     conflicts = reasoning.conflicts(["a", "a", "b"], validity, period)
@@ -312,8 +310,16 @@ def test_overlap_reaches_runtime_trace_without_discarding_evidence():
             "type": "filter.temporal",
             "params": {
                 "validity": {
-                    "a": {"effective_from": "2024-01-01", "subject": "연차"},
-                    "b": {"effective_from": "2024-03-01", "subject": "연차"},
+                    "a": {
+                        "effective_from": "2024-01-01",
+                        "subject": "연차",
+                        "facts": {"연차 일수": {"value": 10, "unit": "일"}},
+                    },
+                    "b": {
+                        "effective_from": "2024-03-01",
+                        "subject": "연차",
+                        "facts": {"연차 일수": {"value": 15, "unit": "일"}},
+                    },
                 }
             },
         }
@@ -328,9 +334,13 @@ def test_overlap_reaches_runtime_trace_without_discarding_evidence():
     art = engine.build_offline(pipeline, corpus)
     hits, _, notes = engine.run_online(pipeline, art, "2024년 3월 연차휴가")
     assert {c.chunk_id for c in hits} == {"one", "two"}
-    conflicts = next(n["potential_conflicts"] for n in notes if n["kind"] == "temporal")
+    temporal_note = next(n for n in notes if n["kind"] == "temporal")
+    conflicts = temporal_note["potential_conflicts"]
     assert conflicts == [
         {"subject": "연차", "revisions": ["a", "b"], "overlap_from": "2024-03-01", "overlap_to": "2024-03-31"}
+    ]
+    assert temporal_note["numeric_conflicts"] == [
+        {**conflicts[0], "fact": "연차 일수", "unit": "일", "values": [10, 15]}
     ]
 
 
@@ -350,3 +360,32 @@ def test_answer_uses_connected_candidate_branch():
     assert {c.chunk_id for c in hits} == {"a", "b"}
     assert stages[-1].candidates == hits
     assert {"kind": "answer_candidates", "source": "r"} in notes
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "key", "subject", "start", "expected"),
+    [
+        (15, "일", "연차 일수", "연차", "2024-02-01", True),
+        (10, "일", "연차 일수", "연차", "2024-02-01", False),
+        (80, "시간", "연차 일수", "연차", "2024-02-01", False),
+        (15, "일", "병가 일수", "연차", "2024-02-01", False),
+        (15, "일", "연차 일수", "출장", "2024-02-01", False),
+        (15, "일", "연차 일수", "연차", "2025-01-01", False),
+    ],
+)
+def test_numeric_conflict_requires_comparable_explicit_facts(value, unit, key, subject, start, expected):
+    rules = {
+        "a": reasoning.Validity.model_validate(
+            {
+                "effective_from": "2024-01-01",
+                "effective_to": "2024-12-31",
+                "subject": "연차",
+                "facts": {"연차 일수": {"value": 10, "unit": "일"}},
+            }
+        ),
+        "b": reasoning.Validity.model_validate(
+            {"effective_from": start, "subject": subject, "facts": {key: {"value": value, "unit": unit}}}
+        ),
+    }
+    overlaps = reasoning.conflicts(["a", "b"], rules, None)
+    assert bool(reasoning.numeric_conflicts(overlaps, rules)) is expected

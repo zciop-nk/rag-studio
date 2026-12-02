@@ -242,6 +242,6 @@ multi_hop:
 
 temporal_reasoning:
   term: "시간 추론 (실험적)"
-  short: "유효기간으로 후보 필터 및 겹침 경고"
+  short: "유효기간으로 후보 필터 및 겹침 경고. 직접 입력한 동일 항목·단위 수치 차이도 표시하며 내용 모순으로 단정하지 않음"
   analogy: "질문에 맞춰 자료를 다시 찾기"
   when_to_change: "기준 검색과 비교할 때"

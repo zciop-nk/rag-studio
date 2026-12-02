@@ -101,7 +101,9 @@ class DecomposeP(_P):
 class TemporalP(_P):
     reference_date: str = Field("", title="기준일 (YYYY-MM-DD)", description="비우면 상대 시간은 해석하지 않아요")
     validity: dict[str, Validity] = Field(
-        default_factory=dict, title="리비전별 유효기간", description="리비전 ID → effective_from/effective_to/subject"
+        default_factory=dict,
+        title="리비전별 유효기간",
+        description="리비전 ID → effective_from/effective_to/subject; 선택 facts: 항목 → {value, unit}. 내보내기에 포함돼요.",
     )
 
     @model_validator(mode="after")

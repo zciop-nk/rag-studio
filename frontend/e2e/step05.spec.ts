@@ -140,6 +140,45 @@ test("STEP10: 이전 질문 동의·재작성·초기화", async ({ page }) => {
   await axeCritical(page, "STEP10");
 });
 
+test("STEP10: 실제 문서 유효기간 겹침과 등록 수치 차이 경고", async ({ page }) => {
+  test.setTimeout(150_000);
+  const api = page.request;
+  const project = (await (await api.post("/api/v1/projects", { data: { name: "STEP 10 기간 충돌 검증" } })).json()).data.id;
+  const base = `/api/v1/projects/${project}`;
+  const validity: Record<string, unknown> = {};
+  for (const [name, value] of [["연차규정A.md", 10], ["연차규정B.md", 15]] as const) {
+    const upload = await api.post(`${base}/sources`, { multipart: { files: { name, mimeType: "text/markdown", buffer: Buffer.from(`# 연차 규정\n직원 연차휴가는 ${value}일입니다.`) } } });
+    expect(upload.ok()).toBeTruthy();
+    const revision = (await upload.json()).data.results[0].revision_id;
+    expect(revision).toBeTruthy();
+    validity[revision] = { effective_from: "2024-01-01", subject: "연차", facts: { "연차 일수": { value, unit: "일" } } };
+  }
+  await expect.poll(async () => {
+    const response = await api.get(`${base}/sources`);
+    if (!response.ok()) return false;
+    const docs = (await response.json()).data as { status: string }[];
+    return docs.length === 2 && docs.every((d) => d.status === "parsed");
+  }, { timeout: 90_000 }).toBe(true);
+  expect((await api.post(`${base}/snapshots`, { data: { chunk_config: { max_chars: 200 } } })).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(`${base}/snapshots`)).json()).data.length, { timeout: 20_000 }).toBe(1);
+  const spec = (await (await api.get(`${base}/pipelines/default/draft`)).json()).data.spec;
+  spec.nodes.find((n: { id: string }) => n.id === "dense_idx").params.embedder = "hash";
+  spec.nodes.push({ id: "time", type: "filter.temporal", params: { reference_date: "2024-03-01", validity } });
+  spec.edges.push(["q", "time"], ["fuse", "time"]);
+  spec.lanes.online.push("time");
+  expect((await api.put(`${base}/pipelines/default/draft`, { data: spec })).ok()).toBeTruthy();
+  expect((await api.post(`${base}/indexes`, { data: {} })).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(`${base}/indexes`)).json()).data[0]?.status, { timeout: 30_000 }).toBe("ready");
+  await page.goto(`/projects/${project}/playground`);
+  await page.getByRole("checkbox", { name: "검색만(생성 생략)" }).check();
+  await page.getByLabel("질문", { exact: true }).fill("2024년 3월 연차휴가");
+  await page.getByRole("button", { name: "실행", exact: true }).click();
+  await expect(page.getByText("같은 주제의 문서 유효기간이 겹쳐요.", { exact: true })).toBeVisible();
+  await expect(page.getByText("같은 적용 기간에 등록한 수치가 달라요.", { exact: true })).toBeVisible();
+  await expect(page.getByText(/연차 일수: (10일 \/ 15일|15일 \/ 10일)/)).toBeVisible();
+  await axeCritical(page, "STEP10 기간 충돌");
+});
+
 test("ST02: 제공자 목록·연결 테스트(Ollama 미실행 → 사실대로 실패)·단가 추가", async ({ page }) => {
   await page.goto("/settings/models");
   await expect(page.getByRole("heading", { name: "제공자", exact: true })).toBeVisible();

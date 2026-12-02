@@ -210,12 +210,18 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       <p className="muted">{run.question}</p>
       {r.notes.filter((n) => n.kind === "temporal").map((n, i) => {
         const overlaps = Array.isArray(n.potential_conflicts) ? n.potential_conflicts as { subject: string; revisions: string[]; overlap_from: string; overlap_to: string }[] : [];
+        const numbers = Array.isArray(n.numeric_conflicts) ? n.numeric_conflicts as { fact: string; unit: string; values: number[]; revisions: string[] }[] : [];
         return <div key={i}>
           {typeof n.warning === "string" && <Notice tone="warn">{n.warning}</Notice>}
           {overlaps.length > 0 && <Notice tone="warn">
             <strong>같은 주제의 문서 유효기간이 겹쳐요.</strong>
             <p>내용이 서로 모순된다는 뜻은 아니에요. 적용할 문서 버전과 원문을 확인하세요.</p>
             <ul>{overlaps.map((o, j) => <li key={j}>{o.subject} · {o.overlap_from} ~ {o.overlap_to} · 리비전 {o.revisions.join(" / ")}</li>)}</ul>
+          </Notice>}
+          {numbers.length > 0 && <Notice tone="warn">
+            <strong>같은 적용 기간에 등록한 수치가 달라요.</strong>
+            <p>직접 등록된 수치 비교예요. 원문을 확인하기 전에는 어느 값이 맞는지 확정하지 마세요.</p>
+            <ul>{numbers.map((o, j) => <li key={j}>{o.fact}: {o.values[0]}{o.unit} / {o.values[1]}{o.unit} · 리비전 {o.revisions.join(" / ")}</li>)}</ul>
           </Notice>}
         </div>;
       })}
