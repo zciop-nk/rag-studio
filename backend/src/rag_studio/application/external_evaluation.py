@@ -134,9 +134,7 @@ def test(s: Session, pid: str, cid: str, body: TestConnectionInput) -> dict[str,
     return {"capability": row.capability, "mapped": result, "latency_ms": (time.monotonic() - t0) * 1000}
 
 
-def _new_eval(
-    s: Session, pid: str, did: str, split: str, k: int, target: str, config: dict[str, Any]
-) -> EvaluationRow:
+def _new_eval(s: Session, pid: str, did: str, split: str, k: int, target: str, config: dict[str, Any]) -> EvaluationRow:
     final_test.lock(s)
     ds = datasets.get_dataset(s, pid, did)
     if not ds.frozen:

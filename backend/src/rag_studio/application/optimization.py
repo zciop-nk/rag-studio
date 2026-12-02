@@ -175,9 +175,7 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         )
         if feasible:
             points[c["id"]] = {"quality": value, "latency": latency}
-        candidates.append(
-            {"id": c["id"], "changes": c["changes"], "state": c["state"], **data, "feasible": feasible}
-        )
+        candidates.append({"id": c["id"], "changes": c["changes"], "state": c["state"], **data, "feasible": feasible})
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
     recommended = None
     if job and job.status == "succeeded" and pareto:
@@ -304,9 +302,7 @@ def apply(s: Session, pid: str, oid: str, candidate_id: str, confirm: bool) -> P
     if snap.id != row.config["snapshot_id"]:
         raise _blocked("스냅샷이 바뀌었어요 — 다시 탐색하세요", "CONDITION_MISMATCH")
     pipeline = pipelines.get_pipeline(s, pid)
-    seq = (
-        s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == pipeline.id)) or 0
-    ) + 1
+    seq = (s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == pipeline.id)) or 0) + 1
     version = PipelineVersion(
         id=jobs.new_id("plv"),
         project_id=pid,

@@ -630,9 +630,8 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.k == ev.k
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
-            and bool(e.preflight.get("conditions", {}).get("external")) == bool(
-                ev.preflight.get("conditions", {}).get("external")
-            )
+            and bool(e.preflight.get("conditions", {}).get("external"))
+            == bool(ev.preflight.get("conditions", {}).get("external"))
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,
