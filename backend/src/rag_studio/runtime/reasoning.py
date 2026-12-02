@@ -119,7 +119,12 @@ def conflicts(
             hi = min(x.effective_to or date.max, y.effective_to or date.max, period[1] if period else date.max)
             if lo <= hi:
                 out.append(
-                    {"subject": x.subject, "revisions": [a, b], "overlap_from": lo.isoformat(), "overlap_to": hi.isoformat()}
+                    {
+                        "subject": x.subject,
+                        "revisions": [a, b],
+                        "overlap_from": lo.isoformat(),
+                        "overlap_to": hi.isoformat(),
+                    }
                 )
     return out
 
