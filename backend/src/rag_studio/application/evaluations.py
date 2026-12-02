@@ -291,7 +291,8 @@ def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
 def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confirm_cost: bool) -> CaseResultRow:
     """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
     gold = [Locator.model_validate(g) for g in case.gold_locators]
-    t0 = time.perf_counter()
+    t0 = time.monotonic()
+    deadline = t0 + ev.limits.get("timeout_s", 30)
     out: dict[str, Any] | None = None
     sys_err: str | None = None
     try:
@@ -306,17 +307,19 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             group_id=ev.id,
             snapshot_id=ev.snapshot_id,
             kind="eval_case",
+            deadline=deadline,
         )
+        if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
+            sys_err = "TIMEOUT"
+        llm.check_deadline(deadline)
+    except llm.LLMError as exc:
+        sys_err = "TIMEOUT" if exc.code == "LLM_TIMEOUT" else exc.code
     except DomainError as e:
         if e.code in budget.STOP_CODES:
             raise
         sys_err = e.code
     except Exception as e:  # noqa: BLE001 — 문항 하나의 실패는 0점으로 남기고 계속
         sys_err = f"INTERNAL:{type(e).__name__}"
-    latency = (time.perf_counter() - t0) * 1000
-    if sys_err is None and latency > ev.limits.get("timeout_s", 30) * 1000:
-        sys_err = "TIMEOUT"
-
     stages: list[diagnose.StageView] = []
     final: list[dict[str, Any]] = []
     evidence: list[Locator] = []
@@ -324,9 +327,10 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
     answer_status = None
     err_code = None
     run_id = None
+    if out is not None:
+        run_id = out["run"]["run_id"]
     if out is not None and sys_err is None:
         run = out["run"]
-        run_id = run["run_id"]
         ids = [c["chunk_id"] for st in run["stages"] for c in st["candidates"]]
         with s.no_autoflush:
             locs = _locators(s, ids)
@@ -347,6 +351,37 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         citations = [Locator.model_validate(c["locator"]) for c in run.get("citations", [])]
         answer_status = run.get("answer_status")
         err_code = (run.get("error") or {}).get("code")
+
+    jv: MetricValue | None = None
+    if "faithfulness_judge" in ev.metrics:
+        run_out = out or {}
+        texts = run_out.get("texts", {})
+        stages_all = run_out.get("run", {}).get("stages", [])
+        gen_ids = [c["chunk_id"] for st in stages_all if ":answer." in st["name"] for c in st["candidates"]]
+        try:
+            jv = _judge(
+                s,
+                ev,
+                case.question,
+                run_out.get("run", {}).get("answer"),
+                [texts[i] for i in gen_ids if i in texts],
+                sys_err,
+                answer_status,
+                confirm_cost,
+                deadline=deadline,
+            )
+        except llm.LLMError as exc:
+            sys_err = "TIMEOUT" if exc.code == "LLM_TIMEOUT" else exc.code
+            jv = MetricValue.failed(sys_err)
+    if sys_err is None and time.monotonic() >= deadline:
+        sys_err = "TIMEOUT"
+        if jv is not None:
+            jv = MetricValue.failed(sys_err)
+    if sys_err == "TIMEOUT":
+        # 마감 후 반환된 답변은 성공·보류로 해석하지 않는다.
+        final, stages, evidence, citations = [], [], [], []
+        answer_status = None
+    latency = (time.monotonic() - t0) * 1000
 
     with s.no_autoflush:
         snap_revs = set(_snapshot_revs(s, ev))
@@ -383,21 +418,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         )
         values["abstention_accuracy"] = abst.model_dump(mode="json")
         values["citation_validity"] = cite.model_dump(mode="json")
-    if "faithfulness_judge" in ev.metrics:
-        run_out = out or {}
-        texts = run_out.get("texts", {})
-        stages_all = run_out.get("run", {}).get("stages", [])
-        gen_ids = [c["chunk_id"] for st in stages_all if ":answer." in st["name"] for c in st["candidates"]]
-        jv = _judge(
-            s,
-            ev,
-            case.question,
-            run_out.get("run", {}).get("answer"),
-            [texts[i] for i in gen_ids if i in texts],
-            sys_err,
-            answer_status,
-            confirm_cost,
-        )
+    if jv is not None:
         values["faithfulness_judge"] = jv.model_dump(mode="json")
     row = CaseResultRow(
         id=jobs.new_id("cr"),
@@ -428,6 +449,8 @@ def _judge(
     sys_err: str | None,
     answer_status: str | None,
     confirm_cost: bool,
+    *,
+    deadline: float | None = None,
 ) -> MetricValue:
     """근거 충실도 LLM 판정(추정). 답이 없으면 제외, 실행·판정 실패는 0점."""
     if sys_err:
@@ -437,6 +460,7 @@ def _judge(
     cfg = (ev.preflight.get("conditions") or {}).get("judge") or {}
     msgs = judge.build_messages(question, answer, evidence)
     try:
+        llm.check_deadline(deadline)
         with s.no_autoflush:
             prov = budget.provider(s, cfg["provider_id"])
             reply, _cost, _info = budget.call(
@@ -449,12 +473,15 @@ def _judge(
                 confirm_cost,
                 transport=query.TRANSPORT,
                 evaluation_id=ev.id,
+                deadline=deadline,
             )
     except DomainError as e:
         if e.code in budget.STOP_CODES:
             raise
         return MetricValue.failed(f"판정 차단: {e.code}")
     except llm.LLMError as e:
+        if e.code == "LLM_TIMEOUT":
+            raise
         return MetricValue.failed(f"판정 실패: {e.code}")
     score, why = judge.parse(reply.text)
     if score is None:

@@ -303,3 +303,69 @@ def test_paid_generation_and_judge_settle_in_same_case(
         assert sm["metrics"]["faithfulness_judge"]["scored"] == sm["total"]
         assert len(calls) == 2 * sm["total"]
         assert usage["total_cost_est"] == pytest.approx(0.14 * len(calls))
+
+
+def test_generation_and_judge_share_deadline(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    """생성 뒤 남은 시간만 판정에 할당하고, 판정 timeout도 문항 실패로 기록한다."""
+    pid, did = setup(client, app, answer=False, activate=False)
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ans", "type": "answer.llm", "params": {"provider_id": "ollama", "model": "qwen"}})
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+    timeouts: list[float] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        timeouts.append(req.extensions["timeout"]["read"])
+        if len(timeouts) % 2 == 0:
+            raise httpx.ReadTimeout("판정 시간 초과", request=req)
+        return httpx.Response(
+            200,
+            json={"message": {"content": "근거에 따른 답변 [1]"}, "prompt_eval_count": 9, "eval_count": 3},
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    sm = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "faithfulness_judge", "abstention_accuracy"],
+        judge={"provider_id": "ollama", "model": "qwen"},
+        limits={"timeout_s": 10},
+    )
+    assert sm["total"] > 0 and sm["executed"] == sm["total"]
+    assert len(timeouts) == 2 * sm["total"]
+    assert all(0 < timeouts[i + 1] < timeouts[i] <= 10 for i in range(0, len(timeouts), 2))
+    assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]
+    assert sm["metrics"]["abstention_accuracy"]["failed"] == sm["total"]
+    cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
+    assert all(c["failed"] and c["failure_reason"] == "TIMEOUT" for c in cases)
+
+
+def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid, did = setup(client, app)
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        raise AssertionError("마감 뒤 호출 금지")
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    sm = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        mode="answer",
+        metrics=["recall", "faithfulness_judge"],
+        judge={"provider_id": "ollama", "model": "qwen"},
+        limits={"timeout_s": 1e-9},
+    )
+    assert calls == []
+    assert sm["executed"] == sm["total"]
+    assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]

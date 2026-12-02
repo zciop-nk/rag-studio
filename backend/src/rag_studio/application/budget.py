@@ -372,14 +372,25 @@ def call(
     temperature: float = 0.0,
     transport: httpx.BaseTransport | None = None,
     evaluation_id: str | None = None,
+    deadline: float | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     prompt = "\n".join(m["content"] for m in messages)
     cfg = llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env)
+    llm.check_deadline(deadline)
     if not p.paid:
         info = gate(s, project_id, p, model, prompt, max_tokens, confirmed)
-        return llm.chat(cfg, messages, max_tokens, temperature, transport=transport), None, info
+        cfg.timeout = llm.remaining_timeout(deadline)
+        reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
+        llm.check_deadline(deadline)
+        return reply, None, info
     rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed, evaluation_id=evaluation_id)
+    try:
+        cfg.timeout = llm.remaining_timeout(deadline)
+    except llm.LLMError:
+        # 예약 후 마감됐지만 네트워크 전송은 아직 하지 않았다.
+        settle(s, rid, None, None, not_sent=True)
+        raise
     try:
         reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
     except llm.LLMError as e:
@@ -390,4 +401,6 @@ def call(
         settle(s, rid, None, None)
         raise
     cost = settle(s, rid, reply.tokens_in, reply.tokens_out)
+    # 늦게 도착했어도 이미 확인한 사용량은 정산한 뒤 시간 초과를 기록한다.
+    llm.check_deadline(deadline)
     return reply, cost, {**info, "cost_status": "settled" if cost is not None else "unknown"}
