@@ -81,3 +81,5 @@ CI 통과 및 미완료 항목 확인 전 main 병합·STEP 완료 표기 금지
 - RETECO 공식 지표 로컬 어댑터: 주최 측 pytrec_eval API를 구현하는 MIT Terrier 포크 0.5.11(Windows/Linux CPython 3.12 wheel 및 PyPI 해시)을 추가한다. 주최 측 starter kit의 순수 Python binary scorer와는 구별한다. qrels 4열/TREC 6열 검증, 완전 topic 포함 및 중복/동점/순위 불일치 차단, native nDCG@10 도메인 macro, 입력 해시와 실행 버전을 별도 0015 테이블에 저장. 원본 대회 데이터나 코드는 커밋하지 않는다. 제공된 train/dev 도메인 로컬 점수이며 official leaderboard 점수 아님. 합성 fixture native 검증 추가, 실제 대회 데이터·upstream pytrec_eval 0.5 대조는 미검증. https://datascienceuibk.github.io/RETECO/participate.html 및 https://pypi.org/project/pytrec-eval-terrier/0.5.11/ 참고.
 
 - 최종 QA: 동일 최종 평가 동시 접수 및 일반 평가 동시 재시도(2개 독립 요청) 회귀 추가. 일반 평가 재시도는 접수 트랜잭션에서 현재 Job 연결을 새 Job으로 변경하고 이전 Job의 재접수를 차단한다. 작업 실행에서도 현재 Job/프로젝트 일치 검증. 실제 native scorer P17 입력·macro·3폭/axe·이력 재조회 E2E를 추가한다. 실제 공식 대회 데이터 전송은 없음.
+
+- CI 46824476445: 7/7 성공, 283 passed/1 skipped (각 DB/OS), E2E 29 passed, 타입 오류 0. 후속 CI 46825169019에서 신규 scorer E2E 성공 및 기존 P11 근거 저장 확인 간헐 실패(gold=[] 및 mapping=[]). 검색 결과 목록과 저장된 근거 목록을 구별하도록 E2E locator를 수정하고 실제 매핑 표시 이후 API 원문 매핑 검증을 유지한다. 최신 전체 CI 필요.

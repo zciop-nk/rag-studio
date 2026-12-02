@@ -69,7 +69,9 @@ test("P10: 평가셋 만들기 → CSV 가져오기(누락 행 보고) · P11: �
   await page.getByLabel("원문에서 찾기").fill("15일");
   await expect(page.getByText("일치 1곳")).toBeVisible();
   await page.getByRole("button", { name: "이 문장을 근거로 추가" }).click();
-  await expect(page.getByRole("listitem").filter({ hasText: "직원은 매년 15일의 연차 유급휴가를 받는다." }).first()).toBeVisible();
+  // 검색 결과 목록이 아니라 서버에 저장된 정답 근거만 기다린다.
+  await expect(page.locator(".gold-list").getByRole("listitem").filter({ hasText: "직원은 매년 15일의 연차 유급휴가를 받는다." })).toHaveCount(1);
+  await expect(page.getByText(/현재 스냅샷 청크 #\d+/)).toBeVisible();
   // 진단: 화면에 매핑이 안 보이면 API 응답을 그대로 남긴다(CI 간헐 실패 원인 확인용)
   {
     const api = page.request;
