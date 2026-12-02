@@ -1,4 +1,4 @@
-"""P16 실제 검색 최적화: 격자 + 동일 dev 부분집합 가지치기. 자식 Job 대기 없음."""
+"""P16 검색 최적화: 격자+가지치기 및 Optuna TPE. 자식 Job 대기 없음."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import random
 import time
 from typing import Any
 
+import optuna
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -39,8 +40,6 @@ def _blocked(message: str, code: str = "OPT_INVALID") -> DomainError:
 
 def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     get_project(s, pid)
-    if body.strategy != "grid":
-        raise _blocked("Optuna TPE 의존성 및 동일 예산 검증 전에는 사용할 수 없어요", "STRATEGY_UNAVAILABLE")
     ds = datasets.get_dataset(s, pid, body.dataset_id)
     if not ds.frozen:
         raise _blocked("잠긴 평가셋의 dev split만 탐색할 수 있어요")
@@ -97,7 +96,10 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     case_ids.insert(0, first)
     warmup = max(1, (len(case_ids) + 1) // 2)
     survivors = max(1, (len(candidates) + 1) // 2)
-    planned = len(candidates) * warmup + survivors * (len(case_ids) - warmup)
+    grid_runs = len(candidates) * warmup + survivors * (len(case_ids) - warmup)
+    # 두 전략의 동일 비교 상한. TPE는 완전한 dev 평가 단위로만 후보를 학습한다.
+    trial_limit = min(len(candidates), max(1, grid_runs // len(case_ids)))
+    planned = trial_limit * len(case_ids) if body.strategy == "bayesian" else grid_runs
     return {
         "input": body.model_dump(mode="json"),
         "dataset_version": ds.version,
@@ -109,6 +111,8 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "warmup": warmup,
         "survivors": survivors,
         "planned_case_runs": planned,
+        "comparison_case_cap": min(grid_runs, body.max_case_runs),
+        "trial_limit": trial_limit,
         "estimated_seconds": round(planned * evaluations.DEFAULT_SECONDS_PER_CASE, 1),
         "estimated_cost": 0,
     }
@@ -125,6 +129,9 @@ def preview(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "estimated_seconds": p["estimated_seconds"],
         "estimated_cost": 0,
         "budget_may_stop": p["planned_case_runs"] > body.max_case_runs,
+        "strategy": body.strategy,
+        "comparison_case_cap": p["comparison_case_cap"],
+        "trial_limit": p["trial_limit"],
     }
 
 
@@ -177,7 +184,16 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         )
         if feasible and value is not None and latency is not None:
             points[c["id"]] = {"quality": float(value), "latency": float(latency)}
-        candidates.append({"id": c["id"], "changes": c["changes"], "state": c["state"], **data, "feasible": feasible})
+        candidates.append(
+            {
+                "id": c["id"],
+                "changes": c["changes"],
+                "state": c["state"],
+                "trial": c.get("trial"),
+                **data,
+                "feasible": feasible,
+            }
+        )
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
     recommended = None
     if job and job.status == "succeeded" and pareto:
@@ -190,6 +206,7 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         "conditions": body,
         "dev_cases": total,
         "planned_case_runs": row.config["planned_case_runs"],
+        "comparison_case_cap": row.config.get("comparison_case_cap", body["max_case_runs"]),
         "executed_case_runs": sum(c["executed"] for c in candidates),
         "candidates": candidates,
         "pareto": pareto,
@@ -234,7 +251,7 @@ def run(ctx: jobs.JobContext) -> None:
             with ctx.db.session() as s:
                 if s.scalar(select(Job.cancel_requested).where(Job.id == ctx.job_id)):
                     raise jobs.Cancelled()
-                if used >= body["max_case_runs"] or time.monotonic() >= deadline:
+                if used >= cfg.get("comparison_case_cap", body["max_case_runs"]) or time.monotonic() >= deadline:
                     raise jobs.PolicyStopped(_blocked("탐색 실행 한도에 도달했어요", "OPT_LIMIT"), completed=used > 0)
                 case = s.get(EvalCaseRow, cid)
                 if case is None or case.project_id != ctx.project_id or case.split != "dev":
@@ -267,6 +284,52 @@ def run(ctx: jobs.JobContext) -> None:
             )
             c["state"] = "screening"
             _save(ctx, oid, candidates, used)
+
+    if body["strategy"] == "bayesian":
+        # categorical TPE uses the actual parameter values and observed dev scores.
+        sampler = optuna.samplers.TPESampler(seed=body["seed"], n_startup_trials=1)
+        study = optuna.create_study(direction="maximize", sampler=sampler)
+        fields = [f"{v['node_id']}:{v['parameter']}" for v in body["space"]]
+        unseen = {tuple(v["value"] for v in c["changes"]): c for c in candidates}
+        for i in range(cfg["trial_limit"]):
+            # TPE can suggest previously evaluated combinations. Never pay/evaluate twice.
+            # After bounded retries, enqueue the first deterministic unseen combination.
+            trial = study.ask()
+            key = tuple(
+                trial.suggest_categorical(name, v["values"])
+                for name, v in zip(fields, body["space"], strict=True)
+            )
+            for _ in range(16):
+                if key in unseen:
+                    break
+                study.tell(trial, state=optuna.trial.TrialState.FAIL)
+                trial = study.ask()
+                key = tuple(
+                    trial.suggest_categorical(name, v["values"])
+                    for name, v in zip(fields, body["space"], strict=True)
+                )
+            if key not in unseen:
+                study.tell(trial, state=optuna.trial.TrialState.FAIL)
+                key = next(iter(unseen))
+                study.enqueue_trial(dict(zip(fields, key, strict=True)))
+                trial = study.ask()
+                for name, v in zip(fields, body["space"], strict=True):
+                    trial.suggest_categorical(name, v["values"])
+            c = unseen.pop(key)
+            c["trial"] = i + 1
+            execute(c, cfg["case_ids"])
+            c["state"] = "complete"
+            result = _metrics(c, cfg)["metric"]
+            if result["value"] is None or result["failed"]:
+                study.tell(trial, state=optuna.trial.TrialState.FAIL)
+            else:
+                study.tell(trial, float(result["value"]))
+            _save(ctx, oid, candidates, used)
+        for c in unseen.values():
+            c["state"] = "not_sampled"
+        _save(ctx, oid, candidates, used)
+        ctx.event("log", f"Optuna TPE 완료 — 실제 문항 실행 {used}회, 자동 활성화하지 않아요")
+        return
 
     warm = cfg["case_ids"][: cfg["warmup"]]
     rest = cfg["case_ids"][cfg["warmup"] :]

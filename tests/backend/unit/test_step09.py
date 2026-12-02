@@ -144,3 +144,47 @@ def test_failed_search_candidates_never_recommended(app, monkeypatch: pytest.Mon
     assert result["executed_case_runs"] > 0
     assert result["recommended"] is None and result["pareto"] == []
     assert any(c["metric"]["failed"] > 0 for c in result["candidates"])
+
+
+def test_bayesian_uses_real_tpe_and_same_grid_budget(app):
+    client = TestClient(app)
+    base, vid, did = setup(client, app)
+    body = {
+        "dataset_id": did,
+        "version_id": vid,
+        "space": [
+            {"node_id": "fuse", "parameter": "top", "values": [2, 5, 10]},
+            {"node_id": "bm25", "parameter": "k", "values": [5, 10]},
+        ],
+        "max_case_runs": 100,
+        "seed": 42,
+    }
+    previews = {}
+    results = {}
+    for strategy in ("grid", "bayesian"):
+        cfg = body | {"strategy": strategy}
+        p = client.post(f"{base}/optimizations:preview", json=cfg)
+        assert p.is_success, p.text
+        previews[strategy] = p.json()["data"]
+        for _ in range(2 if strategy == "bayesian" else 1):
+            r = client.post(f"{base}/optimizations", json=cfg)
+            assert r.status_code == 202, r.text
+            oid = r.json()["data"]["id"]
+            jobs.run_pending(app.state.db, app.state.files)
+            result = client.get(f"{base}/optimizations/{oid}").json()["data"]
+            assert result["status"] == "succeeded", result
+            assert result["executed_case_runs"] <= p.json()["data"]["comparison_case_cap"]
+            assert result["recommended"]
+            if strategy in results:
+                old = results[strategy]
+                assert [(c["id"], c["trial"], c["metric"]) for c in old["candidates"]] == [
+                    (c["id"], c["trial"], c["metric"]) for c in result["candidates"]
+                ]
+            results[strategy] = result
+    assert previews["grid"]["comparison_case_cap"] == previews["bayesian"]["comparison_case_cap"]
+    tpe = results["bayesian"]
+    complete = [c for c in tpe["candidates"] if c["state"] == "complete"]
+    assert len(complete) == previews["bayesian"]["trial_limit"]
+    assert len({c["trial"] for c in complete}) == len(complete)
+    assert all(c["executed"] == tpe["dev_cases"] for c in complete)
+    assert all(c["state"] in ("complete", "not_sampled") for c in tpe["candidates"])
