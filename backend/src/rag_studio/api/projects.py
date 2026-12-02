@@ -16,7 +16,7 @@ from ..storage.files import FileStore
 from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["projects"])
-DB = Annotated[Session, Depends(db_session)]
+DB = Annotated[Session, Depends(db_session, scope="function")]
 FS = Annotated[FileStore | None, Depends(file_store)]
 IDEMPOTENCY_TTL = timedelta(hours=24)
 

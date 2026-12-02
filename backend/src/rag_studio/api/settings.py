@@ -15,7 +15,7 @@ from ..storage.db import Project, UsageRecord
 from .deps import db_session
 
 router = APIRouter(prefix="/api/v1", tags=["settings"])
-DB = Annotated[Session, Depends(db_session)]
+DB = Annotated[Session, Depends(db_session, scope="function")]
 
 
 @router.get("/settings/{section}")

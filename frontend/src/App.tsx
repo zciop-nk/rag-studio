@@ -11,6 +11,9 @@ import { ProjectsPage } from "./routes/ProjectsPage";
 import { BuilderPage } from "./routes/BuilderPage";
 import { CaseReviewPage } from "./routes/CaseReviewPage";
 import { DatasetsPage } from "./routes/DatasetsPage";
+import { EvalReportPage } from "./routes/EvalReportPage";
+import { EvaluationsPage } from "./routes/EvaluationsPage";
+import { FailureCasePage } from "./routes/FailureCasePage";
 import { PlaygroundPage } from "./routes/PlaygroundPage";
 import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
@@ -41,6 +44,9 @@ export function routes() {
         { path: "/projects/:pid/playground", element: <PlaygroundPage /> },
         { path: "/projects/:pid/datasets", element: <DatasetsPage /> },
         { path: "/projects/:pid/datasets/:did/cases/:cid", element: <CaseReviewPage /> },
+        { path: "/projects/:pid/evaluations", element: <EvaluationsPage /> },
+        { path: "/projects/:pid/evaluations/:eid", element: <EvalReportPage /> },
+        { path: "/projects/:pid/evaluations/:eid/cases/:crid", element: <FailureCasePage /> },
         { path: "*", element: <NotFound /> },
       ],
     },
