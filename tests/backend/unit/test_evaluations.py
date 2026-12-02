@@ -232,7 +232,9 @@ def test_interpretation_names_weakest_type_only_when_types_differ():
 
 
 @pytest.mark.parametrize("cap", [False, True])
-def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, monkeypatch: pytest.MonkeyPatch, cap: bool):
+def test_paid_generation_and_judge_settle_in_same_case(
+    client: TestClient, app, monkeypatch: pytest.MonkeyPatch, cap: bool
+):
     """생성·판정 각각 독립 정산. 한도 초과 정산 뒤 다음 호출 차단 및 부분 결과 보존."""
     pid, did = setup(client, app, answer=False, activate=False)
     spec = plsvc.guided_template(embedder="hash")
