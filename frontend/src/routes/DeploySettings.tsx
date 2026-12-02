@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../api/client";
 
@@ -7,6 +8,18 @@ interface Session { id: string; device: string; expires_at: string; current: boo
 interface AuthEvent { kind: string; created_at: string }
 export function DeploySettings() {
   const qc = useQueryClient();
+  const [file, setFile] = useState<File | null>(null);
+  const upload = useMutation({ mutationFn: async () => {
+    if (!file || file.size > 32 * 1024 * 1024) throw new Error("32 MiB 이하 .rsproj 파일을 선택하세요.");
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()))).map((v) => v.toString(16).padStart(2, "0")).join("");
+    const slot = await api.post<{ ticket: string; grant: string }>("/remote/import/slot", { size: file.size, sha256: hash });
+    const signed = await fetch("/api/blob-sign", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ grant: slot.grant }) });
+    if (!signed.ok) throw new Error("업로드 서명을 발급하지 못했어요.");
+    const { presignedUrl } = await signed.json();
+    const sent = await fetch(presignedUrl, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    if (!sent.ok) throw new Error("Private Blob 업로드에 실패했어요.");
+    return api.post(`/remote/import/${slot.ticket}:finish`);
+  }, onSuccess: () => { setFile(null); void qc.invalidateQueries({ queryKey: ["projects"] }); } });
   const deploy = useQuery({ queryKey: ["deploy"], queryFn: () => api.get<Deploy>("/settings/deploy") });
   const remote = deploy.data?.mode === "vercel";
   const usage = useQuery({ queryKey: ["platform-usage"], queryFn: () => api.get<Usage[]>("/usage/platform"), enabled: remote });
@@ -24,6 +37,7 @@ export function DeploySettings() {
     <h3>사용량·한도</h3><table><thead><tr><th>항목</th><th>측정</th><th>한도</th><th>상태</th></tr></thead><tbody>{usage.data?.map((u) => <tr key={u.metric}><td>{u.metric}</td><td>{u.used ?? "—"} {u.unit} · {u.source}</td><td>{u.limit ?? "—"}</td><td>{u.warning}</td></tr>)}</tbody></table>
     {usage.isError && <p role="alert">{errorMessage(usage.error)}</p>}
     <h3>백업</h3><pre>{JSON.stringify(deploy.data?.backup ?? "미확인", null, 2)}</pre>
+    <h3>로컬 프로젝트 가져오기</h3><p>32 MiB 이하 .rsproj 파일을 Private Blob에 직접 올리고 해시를 확인해요.</p><input aria-label="프로젝트 파일" type="file" accept=".rsproj" onChange={(e) => setFile(e.target.files?.[0] ?? null)} /><button disabled={!file || upload.isPending} onClick={() => upload.mutate()}>가져오기</button>{upload.isSuccess && <p>가져오기 완료</p>}{upload.isError && <p role="alert">{upload.error instanceof Error ? upload.error.message : "가져오기 실패"}</p>}
     <h3>원격 작업</h3><p>현재 검색 평가만 한 문항씩 체크포인트를 남겨 재개할 수 있어요. 탭 기반 수동 진행이며 클라우드 큐는 검증되지 않았어요.</p>
     {pending.data?.map((id) => <p key={id}>{id} <button disabled={advance.isPending} onClick={() => advance.mutate(id)}>다음 조각 실행</button></p>)}
     {(pending.isError || advance.isError) && <p role="alert">{errorMessage(pending.error ?? advance.error)}</p>}

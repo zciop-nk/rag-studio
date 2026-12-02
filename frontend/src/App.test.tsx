@@ -36,6 +36,7 @@ function renderAt(path: string) {
 }
 
 const base: Handler = (url) => {
+  if (url.endsWith("/auth/status")) return { data: { mode: "local", authenticated: true, configured: true, read_only: false } };
   if (url.endsWith("/health")) return { data: { ok: true, mode: "local", db: "sqlite" } };
   if (url.endsWith("/system/info")) return { data: { app_version: "0.0.1", schema_version: 1, mode: "local", python: "3.12", os: "Windows", db_dialect: "sqlite" } };
   if (url.endsWith("/settings/budget")) return { data: { app_limit: 0, currency: "KRW", on_limit: "stop_save_partial", warn_ratio: 0.7 } };
