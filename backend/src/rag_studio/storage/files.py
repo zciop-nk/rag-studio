@@ -117,9 +117,12 @@ class BlobFileStore:
         key = project_key(pid, rel)
         if len(data) > self.MAX_BYTES:
             raise StorageError("파일 크기 상한을 초과했어요")
-        result = self.sdk.put_blob(
-            key, data, access="private", allow_overwrite=True, content_type="application/octet-stream"
-        )
+        try:
+            result = self.sdk.put_blob(
+                key, data, access="private", allow_overwrite=True, content_type="application/octet-stream"
+            )
+        except self.sdk.BlobError as e:
+            raise StorageError("Private Blob 저장 실패") from e
         if result.pathname != key:
             raise StorageError("Blob 경로 불일치")
         return key
@@ -135,6 +138,8 @@ class BlobFileStore:
                         raise StorageError("파일 크기 상한을 초과했어요")
         except self.sdk.BlobNotFoundError as e:
             raise FileNotFoundError("Blob 파일이 없어요") from e
+        except self.sdk.BlobError as e:
+            raise StorageError("Private Blob 읽기 실패") from e
         return bytes(out)
 
     def exists(self, pid: str, rel: str) -> bool:

@@ -135,14 +135,16 @@ def make_engine(url: str) -> Engine:
 
 
 class Database:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, remote: bool = False) -> None:
         self.url = url
+        self.remote = remote
         self.engine = make_engine(url)
         self._session = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager
     def session(self) -> Iterator[Session]:
         s = self._session()
+        s.info["remote"] = self.remote
         try:
             yield s
             s.commit()

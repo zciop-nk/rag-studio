@@ -20,7 +20,7 @@ from .errors import DomainError
 from .settings import Mode, Settings
 from .storage import models_data  # noqa: F401 — 테이블 등록
 from .storage.db import Database
-from .storage.files import BlobFileStore, LocalFileStore, NotConfiguredError, StorageError
+from .storage.files import BlobFileStore, FileStore, LocalFileStore, NotConfiguredError, StorageError
 
 API = "/api/v1"
 
@@ -33,7 +33,8 @@ def _error(request: Request, status: int, code: str, message: str, **kw: Any) ->
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
-    db = Database(settings.database_url)
+    db = Database(settings.database_url, remote=settings.mode == Mode.VERCEL)
+    files: FileStore | None
     if settings.mode == Mode.LOCAL:
         files = LocalFileStore(settings.data_dir)
     else:
@@ -127,6 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = "찾을 수 없어요" if exc.status_code == 404 else str(exc.detail)
         return _error(request, exc.status_code, code, message)
 
+    from .api import deployment as deployment_api
     from .api import datasets as datasets_api
     from .api import evaluations as evaluations_api
     from .api import experiments as experiments_api
@@ -142,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .api import step09 as step09_api
     from .api import templates as templates_api
 
+    app.include_router(deployment_api.router)
     app.include_router(projects_api.router)
     app.include_router(settings_api.router)
     app.include_router(sources_api.router)

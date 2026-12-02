@@ -1,0 +1,100 @@
+"""ST11 운영 상태: 실측과 미측정을 구별하고 비밀값을 노출하지 않는다."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import os
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select, text
+
+from ..storage.db import Base, Database
+from ..storage.files import BlobFileStore, FileStore
+from .project_archive import encode, sha
+
+OPS = "system"
+MAX_BACKUP = 32 * 1024 * 1024
+OMIT = {"owner_sessions", "auth_gate", "auth_events", "idempotency_keys"}
+
+
+def warning(used: float | None, limit: float | None) -> str:
+    if used is None or limit is None or limit <= 0:
+        return "unmeasured"
+    if used / limit >= 0.9:
+        return "critical"
+    return "caution" if used / limit >= 0.7 else "normal"
+
+
+def measure(db: Database, files: FileStore | None) -> list[dict[str, Any]]:
+    database_size = None
+    blob_size = None
+    if db.remote:
+        try:
+            with db.engine.connect() as c:
+                database_size = int(c.execute(text("SELECT pg_database_size(current_database())")).scalar_one())
+        except Exception:
+            pass
+        if isinstance(files, BlobFileStore):
+            try:
+                blob_size = files.usage_bytes()
+            except Exception:
+                pass
+    measured_at = datetime.now(UTC).isoformat()
+    return [
+        {"metric": key, "used": used, "limit": limit, "unit": unit,
+         "source": source if used is not None else None, "measured_at": measured_at if used is not None else None,
+         "warning": warning(used, limit)}
+        for key, used, limit, unit, source in (
+            ("active_cpu", None, None, "seconds", "Vercel"),
+            ("blob_storage", blob_size, 1_000_000_000 if db.remote else None, "bytes", "Blob 목록 합계(추정)"),
+            ("database", database_size, 1_000_000_000 if db.remote else None, "bytes", "pg_database_size(추정)"),
+        )
+    ]
+
+
+def status(db: Database, store: FileStore | None) -> dict[str, Any]:
+    last = None
+    if db.remote and isinstance(store, BlobFileStore):
+        try:
+            if store.exists(OPS, "backups/latest.json"):
+                last = json.loads(store.get(OPS, "backups/latest.json"))
+        except Exception:
+            pass
+    return {
+        "mode": "vercel" if db.remote else "local",
+        "url": f"https://{os.environ['VERCEL_URL']}" if db.remote and os.environ.get("VERCEL_URL") else None,
+        "protection": None,
+        "blob_configured": isinstance(store, BlobFileStore),
+        "backup": last,
+        "job_backend": "tab_fallback" if db.remote else "local",
+        "queue_verified": False,
+    }
+
+
+def dump(db: Database, store: FileStore) -> dict[str, Any]:
+    # DB logical export of metadata (original source/index files already reside in private Blob).
+    # Do not back up reusable owner sessions or login counters.
+    stamp = datetime.now(UTC).strftime("%Y-%m-%d")
+    rel = f"backups/{stamp}.json.gz"
+    with db.engine.connect().execution_options(isolation_level="REPEATABLE READ") as c:
+        with c.begin():
+            rows = {
+                t.name: [dict(r) for r in c.execute(select(t).order_by(*t.primary_key.columns)).mappings()]
+                for t in Base.metadata.sorted_tables if t.name not in OMIT
+            }
+    data = gzip.compress(encode({"format": 1, "date": stamp, "tables": rows}), mtime=0)
+    if len(data) > MAX_BACKUP:
+        raise ValueError("백업 크기 상한 초과")
+    store.put(OPS, rel, data)
+    if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
+        raise ValueError("백업 해시 불일치")
+    meta = {"date": stamp, "path": rel, "sha256": sha(data), "size": len(data),
+            "kind": "logical_metadata", "restore_verified": False}
+    store.put(OPS, "backups/latest.json", encode(meta))
+    files = sorted(x for x in store.list(OPS, "backups/") if x.endswith(".json.gz"))
+    for old in files[:-3]:
+        store.delete(OPS, old)
+    return meta
