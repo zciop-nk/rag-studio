@@ -28,8 +28,10 @@ def _fs(fs: FileStore | None) -> FileStore:
 
 def _history(body: dict[str, Any]) -> list[str]:
     value = body.get("history", [])
-    if not isinstance(value, list) or len(value) > 5 or any(
-        not isinstance(q, str) or not q.strip() or len(q) > 2000 for q in value
+    if (
+        not isinstance(value, list)
+        or len(value) > 5
+        or any(not isinstance(q, str) or not q.strip() or len(q) > 2000 for q in value)
     ):
         raise DomainError("VALIDATION_ERROR", "이전 질문은 최대 5개(각 2000자)까지 입력하세요", status_code=422)
     return value
@@ -62,6 +64,7 @@ def compare(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) ->
     versions = body.get("version_ids") or []
     if len(versions) != 2:
         raise DomainError("VALIDATION_ERROR", "비교할 버전 두 개를 고르세요", status_code=422)
+    history = _history(body)
     group = jobs.new_id("grp")
     out: list[dict[str, Any]] = []
     for v in versions:
@@ -78,7 +81,7 @@ def compare(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) ->
                             version_id=v,
                             mode=body.get("mode", "answer"),
                             group_id=group,
-                            history=_history(body),
+                            history=history,
                         ),
                     }
                 )

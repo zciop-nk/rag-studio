@@ -51,6 +51,10 @@ def _month(year: int, month: int) -> tuple[date, date]:
     return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
 
 
+def has_time(question: str) -> bool:
+    return bool(ISO.search(question) or ABS.search(question) or REL.search(question))
+
+
 def temporal(question: str, reference: date | None) -> tuple[date, date] | None:
     """기준일은 명시 입력만 사용하며 복수 기간은 추측하지 않는다."""
     iso = list(ISO.finditer(question))

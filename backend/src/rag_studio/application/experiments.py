@@ -159,9 +159,7 @@ def add_candidate(
     for old in existing:
         prior = s.get(EvaluationRow, old.evaluation_id)
         if prior is not None and prior.preflight.get("conversation", {}) != pf.get("conversation", {}):
-            raise DomainError(
-                "CONDITION_MISMATCH", "대화 이력 조건이 달라 새 실험을 만들어야 해요", status_code=409
-            )
+            raise DomainError("CONDITION_MISMATCH", "대화 이력 조건이 달라 새 실험을 만들어야 해요", status_code=409)
     ev, _job = evaluations.create(s, pid, _eval_body(e, version_id, confirm_cost))
     if rerun_of:
         label = next(c.label for c in existing if c.id == rerun_of)

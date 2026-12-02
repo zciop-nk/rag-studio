@@ -116,6 +116,8 @@ def run_online(
         )
     results: dict[str, list[tuple[str, float]]] = {}
     queries: dict[str, list[str]] = {}
+    # 검색 질의 분해와 원 질문 재작성은 별개다. 연결된 경로의 맥락만 전달한다.
+    context_questions: dict[str, str] = {}
     stype: dict[str, ScoreType] = {}
     stages: list[Stage] = []
     notes: list[dict[str, Any]] = []
@@ -142,15 +144,23 @@ def run_online(
         t0 = time.perf_counter()
         if node.type == "query.input":
             queries[nid] = [question]
+            context_questions[nid] = question
             continue
         if node.type.startswith("answer."):
+            qsrc = _producer(spec, nid, "query")[0]
+            if context_questions[qsrc] != question:
+                notes.append({"kind": "answer_query", "stage": nid, "question": context_questions[qsrc]})
             continue  # 생성은 검색 후 별도 단계(runtime.generate)
         if node.type in ("query.expand", "query.context", "query.decompose"):
-            base = queries[_producer(spec, nid, "query")[0]]
+            parent = _producer(spec, nid, "query")[0]
+            base = queries[parent]
+            context_questions[nid] = context_questions[parent]
             if node.type == "query.context":
-                rewritten, detail = reasoning.rewrite(base[0], history or [], p.max_turns)
-                queries[nid] = [rewritten, *base[1:]]
-                notes.append({"kind": "context", "stage": nid, "original": base[0], "rewritten": rewritten, **detail})
+                original = context_questions[parent]
+                rewritten, detail = reasoning.rewrite(original, history or [], p.max_turns)
+                context_questions[nid] = rewritten
+                queries[nid] = [rewritten] if rewritten != original else base
+                notes.append({"kind": "context", "stage": nid, "original": original, "rewritten": rewritten, **detail})
             elif node.type == "query.decompose":
                 sub = [q for v in base for q in reasoning.decompose(v, p.max_queries)]
                 queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]
@@ -194,9 +204,7 @@ def run_online(
                     hits = multi([extra_query], lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
                     ranked.append(hits)
                     trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})
-            results[nid] = (
-                ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
-            )
+            results[nid] = ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
             stype[nid] = ScoreType.BM25 if len(ranked) == 1 and len(qs) == 1 else ScoreType.RRF
             notes.append({"kind": "reasoning_steps", "stage": nid, "steps": trace, "experimental": True})
         elif node.type == "retrieve.dense":
@@ -225,10 +233,15 @@ def run_online(
             stype[nid] = stype[src]
             notes.append({"kind": "expansions", "stage": nid, "groups": groups})
         elif node.type == "filter.temporal":
-            period = reasoning.temporal(question, date.fromisoformat(p.reference_date) if p.reference_date else None)
+            temporal_question = question if reasoning.has_time(question) else context_questions[qsrc[0]]
+            period = reasoning.temporal(temporal_question, date.fromisoformat(p.reference_date) if p.reference_date else None)
+            unresolved = period is None and reasoning.has_time(temporal_question)
             src = _producer(spec, nid, "candidates")[0]
             revisions = {cid: str(art.corpus[cid].meta.get("revision_id", "")) for cid, _ in results[src]}
             kept, dropped = reasoning.filter_time(list(revisions), revisions, p.validity, period)
+            if unresolved:
+                dropped = [{"chunk_id": cid, "reason": "시간 조건 해석 불가"} for cid in revisions]
+                kept = []
             keep = set(kept)
             results[nid] = [(cid, score) for cid, score in results[src] if cid in keep]
             stype[nid] = stype[src]
@@ -238,7 +251,7 @@ def run_online(
                     "stage": nid,
                     "period": [d.isoformat() for d in period] if period else None,
                     "reference_date": p.reference_date or None,
-                    "warning": None if period else "시간 조건 없음 또는 해석 불가 — 필터 미적용",
+                    "warning": "시간 조건 해석 불가 — 후보 제외" if unresolved else None,
                     "dropped": dropped,
                     "potential_conflicts": reasoning.conflicts([revisions[cid] for cid in kept], p.validity, period),
                 }

@@ -171,3 +171,43 @@ def test_temporal_fixture_filters_expired_version():
     assert {c.chunk_id for c in before} == {"old", "new"}
     assert [c.chunk_id for c in after] == ["new"]
     assert notes[0]["dropped"][0]["chunk_id"] == "old"
+
+def test_answer_context_follows_connected_query_only():
+    raw = spec(middle="query.context").model_dump(mode="json")
+    raw["nodes"].append({"id": "ans", "type": "answer.extractive", "params": {}})
+    raw["lanes"]["online"].append("ans")
+    raw["edges"] += [["q", "ans"], ["r", "ans"]]
+    direct = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(direct, [engine.ChunkRecord("a", "연차휴가 15일")])
+    _, _, notes = engine.run_online(direct, art, "그럼 며칠?", history=["연차휴가"])
+    assert any(n["kind"] == "context" for n in notes)
+    assert not any(n["kind"] == "answer_query" for n in notes)
+    raw["edges"].remove(["q", "ans"])
+    raw["edges"].append(["m", "ans"])
+    linked = PipelineSpec.model_validate(raw)
+    _, _, notes = engine.run_online(linked, art, "그럼 며칠?", history=["연차휴가"])
+    assert next(n["question"] for n in notes if n["kind"] == "answer_query") == "연차휴가 그럼 며칠?"
+
+
+def test_temporal_inherits_connected_history_and_blocks_ambiguity():
+    raw = spec(middle="query.context").model_dump(mode="json")
+    raw["nodes"].append(
+        {
+            "id": "time",
+            "type": "filter.temporal",
+            "params": {
+                "reference_date": "2024-03-01",
+                "validity": {"new": {"effective_from": "2024-01-01", "subject": "연차"}},
+            },
+        }
+    )
+    raw["edges"] += [["m", "time"], ["r", "time"]]
+    raw["lanes"]["online"].append("time")
+    temporal = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(temporal, [engine.ChunkRecord("a", "연차휴가 15일", {"revision_id": "new"})])
+    hits, _, notes = engine.run_online(temporal, art, "그럼 며칠?", history=["올해 연차휴가"])
+    assert [h.chunk_id for h in hits] == ["a"]
+    assert next(n["period"] for n in notes if n["kind"] == "temporal") == ["2024-01-01", "2024-12-31"]
+    hits, _, notes = engine.run_online(temporal, art, "그럼 작년과 올해 비교?", history=["연차휴가"])
+    assert hits == []
+    assert next(n["warning"] for n in notes if n["kind"] == "temporal") == "시간 조건 해석 불가 — 후보 제외"

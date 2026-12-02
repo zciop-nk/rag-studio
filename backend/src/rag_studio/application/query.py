@@ -121,7 +121,7 @@ def run_query(
     except SpecError as e:
         raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
 
-    rewritten = next((n["rewritten"] for n in reversed(notes) if n["kind"] == "context"), question)
+    rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), question)
     answer_node = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
     answer: str | None = None
     ans_status: AnswerStatus | None = None
