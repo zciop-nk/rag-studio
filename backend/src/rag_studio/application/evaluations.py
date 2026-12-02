@@ -107,6 +107,10 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     if limits["max_cost"] is not None and (not math.isfinite(limits["max_cost"]) or limits["max_cost"] < 0):
         raise DomainError("VALIDATION_ERROR", "비용 한도는 유한한 0 이상의 숫자여야 해요", status_code=422)
     blockers: list[dict[str, str]] = []
+    if s.info.get("remote") and (mode != "retrieve" or "faithfulness_judge" in wanted):
+        blockers.append(_block("REMOTE_LOCAL_REQUIRED", "원격에서는 검색 평가만 지원해요 — 답변 평가는 로컬에서 진행하세요"))
+    if s.info.get("remote") and limits["timeout_s"] > 240:
+        blockers.append(_block("REMOTE_TIMEOUT", "원격 문항 시간 한도는 240초 이하여야 해요"))
     for m in wanted:
         if m not in known:
             raise DomainError("VALIDATION_ERROR", f"알 수 없는 지표: {m}", status_code=422)

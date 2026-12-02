@@ -63,7 +63,9 @@ def test_five_failures_lock_even_correct_password(protected):
     assert client.post("/api/v1/auth/session", json={"password": password}, headers=headers).status_code == 423
 
 
-@pytest.mark.parametrize(("used", "expected"), [(None, "unmeasured"), (69, "normal"), (70, "caution"), (90, "critical")])
+@pytest.mark.parametrize(
+    ("used", "expected"), [(None, "unmeasured"), (69, "normal"), (70, "caution"), (90, "critical")]
+)
 def test_usage_threshold(used, expected):
     assert deployment.warning(used, 100) == expected
 
@@ -78,3 +80,39 @@ def test_postgres_backup_hash(migrated_url: str, tmp_path: Path):
     info = deployment.dump(db, store)
     assert deployment.sha(store.get("system", info["path"])) == info["sha256"]
     assert info["restore_verified"] is False
+
+
+def test_mobile_session_remains_read_only(protected):
+    client, password = protected
+    headers = {"Origin": "https://studio.test", "User-Agent": "iPhone"}
+    assert client.post("/api/v1/auth/session", json={"password": password}, headers=headers).status_code == 200
+    headers = {"Origin": "https://studio.test", "X-CSRF-Token": client.cookies[owner_auth.CSRF]}
+    assert client.get("/api/v1/auth/status").json()["data"]["read_only"] is True
+    assert client.post("/api/v1/projects", headers=headers).status_code == 403
+
+
+def test_expired_upload_cleanup_preserves_live_and_completed(migrated_url: str, tmp_path: Path):
+    from rag_studio.storage.db import AppSetting
+    from rag_studio.storage.files import LocalFileStore
+
+    db = Database(migrated_url)
+    store = LocalFileStore(tmp_path)
+    expired, live, completed = ("up_" + x * 32 for x in "abc")
+    with db.session() as s:
+        s.add_all(
+            [
+                AppSetting(section=expired, value={"expires": 100}),
+                AppSetting(section=live, value={"expires": 2000}),
+                AppSetting(section=completed, value={"expires": 100, "result": {"project_id": "prj_fixture"}}),
+            ]
+        )
+    for ticket in (expired, live, completed):
+        store.put("system", f"imports/{ticket}.rsproj", b"fixture")
+    assert deployment.clean_uploads(db, store, current=1000) == 2
+    assert store.exists("system", f"imports/{live}.rsproj")
+    assert not store.exists("system", f"imports/{expired}.rsproj")
+    assert not store.exists("system", f"imports/{completed}.rsproj")
+    with db.session() as s:
+        assert s.get(AppSetting, expired) is None
+        assert s.get(AppSetting, live) is not None
+        assert s.get(AppSetting, completed) is not None

@@ -351,7 +351,7 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
                 target = stage / new_rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-            with (db.session() if session is None else nullcontext(session)) as s:
+            with db.session() if session is None else nullcontext(session) as s:
                 # 선언되지 않은 참조가 기존 타 프로젝트의 레코드를 가리키면 가져오지 않는다.
                 foreign_ids = set()
                 for t in tables():

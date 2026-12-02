@@ -6,13 +6,15 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select, text
 
-from ..storage.db import Base, Database
+from ..storage.db import AppSetting, Base, Database
 from ..storage.files import BlobFileStore, FileStore
 from .project_archive import encode, sha
 
@@ -110,3 +112,31 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
     for old in files[:-3]:
         store.delete(OPS, old)
     return meta
+
+
+def clean_uploads(db: Database, store: FileStore, *, current: float | None = None) -> int:
+    """만료된 임시 업로드만 정리한다. 유효한 서명 URL·완료 응답 재시도는 건드리지 않는다."""
+    cutoff = time.time() if current is None else current
+    count = 0
+    with db.session() as s:
+        records = list(
+            s.scalars(select(AppSetting).where(AppSetting.section.like("up\\_%", escape="\\")).with_for_update())
+        )
+        for record in records:
+            if not re.fullmatch(r"up_[a-f0-9]{32}", record.section):
+                continue
+            expiry = record.value.get("expires")
+            if not isinstance(expiry, int) or expiry + 300 >= cutoff:
+                continue
+            rel = f"imports/{record.section}.rsproj"
+            # 삭제 오류는 다음 크론에서 재시도할 수 있도록 DB 레코드를 보존한다.
+            try:
+                if store.exists(OPS, rel):
+                    store.delete(OPS, rel)
+            except Exception:
+                continue
+            # 완료 응답은 24시간 재시도를 허용하되 임시 파일은 이미 삭제한다.
+            if not record.value.get("result") or expiry + 86400 < cutoff:
+                s.delete(record)
+            count += 1
+    return count

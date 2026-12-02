@@ -158,6 +158,7 @@ class Database:
     def dialect(self) -> str:
         return self.engine.dialect.name
 
+
 class OwnerSession(Base):
     """원본 세션/CSRF 토큰을 저장하지 않는다."""
 

@@ -53,7 +53,9 @@ def cron(request: Request) -> dict[str, Any]:
     if not secret or not hmac.compare_digest(provided, f"Bearer {secret}"):
         raise DomainError("CRON_AUTH", "크론 인증이 필요해요", status_code=401)
     fs = remote_store(request)
-    return {"data": deployment.dump(request.app.state.db, fs)}
+    result = deployment.dump(request.app.state.db, fs)
+    result["expired_uploads_cleaned"] = deployment.clean_uploads(request.app.state.db, fs)
+    return {"data": result}
 
 
 @router.get("/remote/jobs/pending")

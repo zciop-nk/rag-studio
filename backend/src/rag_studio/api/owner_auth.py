@@ -117,16 +117,19 @@ def install(app: FastAPI) -> None:
     def status(request: Request) -> dict[str, Any]:
         remote = app.state.settings.mode == Mode.VERCEL
         valid = not remote
+        read_only = remote and mobile(request)
         if remote and configured() and request.cookies.get(COOKIE):
             with app.state.db.session() as s:
                 row = s.get(OwnerSession, digest(request.cookies[COOKIE]))
                 valid = bool(row and row.revoked_at is None and aware(row.expires_at) > now())
+                if valid and row is not None and row.device == "휴대폰":
+                    read_only = True
         return {
             "data": {
                 "mode": app.state.settings.mode.value,
                 "authenticated": valid,
                 "configured": configured() if remote else True,
-                "read_only": remote and mobile(request),
+                "read_only": read_only,
             }
         }
 
