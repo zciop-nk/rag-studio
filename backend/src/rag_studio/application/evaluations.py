@@ -21,7 +21,16 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import diagnose
 from ..runtime import metrics as M
 from ..runtime.nodes import params_of
-from ..storage.models_data import CaseResultRow, Chunk, EvalCaseRow, EvaluationRow, Pipeline, PipelineVersion, RunRow
+from ..storage.models_data import (
+    CaseResultRow,
+    Chunk,
+    EvalCaseRow,
+    EvaluationRow,
+    Pipeline,
+    PipelineVersion,
+    RunRow,
+    Snapshot,
+)
 from . import budget, datasets, jobs, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
@@ -361,8 +370,6 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
 
 
 def _snapshot_revs(s: Session, ev: EvaluationRow) -> list[str]:
-    from ..storage.models_data import Snapshot
-
     snap = s.get(Snapshot, ev.snapshot_id)
     return list(snap.revision_ids) if snap else []
 
