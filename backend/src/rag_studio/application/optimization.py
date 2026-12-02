@@ -15,7 +15,7 @@ import optuna
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from ..domain.schemas import Locator, MetricResult, MetricValue
+from ..domain.schemas import Locator, MetricResult, MetricValue, PipelineSpec
 from ..domain.step09 import OptimizationInput
 from ..errors import DomainError, NotFoundError
 from ..runtime import engine, llm, stats
@@ -26,6 +26,7 @@ from . import datasets, evaluations, final_test, jobs, pipelines
 from .projects import get_project
 
 SPACE = {
+    "index.bm25": {"k1", "b"},
     "retrieve.bm25": {"k"},
     "retrieve.dense": {"k"},
     "retrieve.sparse": {"k"},
@@ -66,6 +67,8 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         n = by_id.get(var.node_id)
         if key in seen or n is None or var.parameter not in SPACE.get(n.type, set()):
             raise _blocked("검색 레인의 허용된 정수 파라미터만 중복 없이 탐색해요")
+        if n.type != "index.bm25" and any(not isinstance(x, int) for x in var.values):
+            raise _blocked("온라인 검색 파라미터는 정수만 사용할 수 있어요")
         if len(set(var.values)) != len(var.values):
             raise _blocked("탐색 값이 중복됐어요")
         seen.add(key)
@@ -82,11 +85,20 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
             node["params"][var.parameter] = value
             changes.append({"node_id": var.node_id, "parameter": var.parameter, "value": value})
         candidate = pipelines.parse_spec(raw)
-        if validate_spec(candidate) or candidate.config_hash("offline") != spec.config_hash("offline"):
-            raise _blocked("유효하지 않거나 재색인이 필요한 후보가 포함돼 있어요")
+        if validate_spec(candidate):
+            raise _blocked("유효하지 않은 후보가 포함돼 있어요")
         key = candidate.config_hash()
         if key not in unique:
-            candidates.append({"id": key, "spec": raw, "changes": changes, "cases": [], "state": "pending"})
+            candidates.append(
+                {
+                    "id": key,
+                    "spec": raw,
+                    "changes": changes,
+                    "cases": [],
+                    "state": "pending",
+                    "offline_hash": candidate.config_hash("offline"),
+                }
+            )
             unique.add(key)
     # 먼저 평가 가능한 문항을 포함하는 동일 부분집합에서 선별한다.
     case_ids = [c.id for c in cases]
@@ -116,6 +128,7 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "planned_case_runs": planned,
         "comparison_case_cap": min(grid_runs, body.max_case_runs),
         "trial_limit": trial_limit,
+        "reindex_candidates": sum(c["offline_hash"] != spec.config_hash("offline") for c in candidates),
         "estimated_seconds": round(planned * evaluations.DEFAULT_SECONDS_PER_CASE, 1),
         "estimated_cost": 0,
     }
@@ -135,6 +148,7 @@ def preview(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "strategy": body.strategy,
         "comparison_case_cap": p["comparison_case_cap"],
         "trial_limit": p["trial_limit"],
+        "reindex_candidates": p["reindex_candidates"],
     }
 
 
@@ -193,6 +207,8 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
                 "changes": c["changes"],
                 "state": c["state"],
                 "trial": c.get("trial"),
+                "index_id": c.get("index_id"),
+                "build_ms": c.get("build_ms"),
                 **data,
                 "feasible": feasible,
             }
@@ -244,8 +260,10 @@ def _save(ctx: jobs.JobContext, oid: str, candidates: list[dict[str, Any]], used
 
 @jobs.handler("optimization.run")
 def run(ctx: jobs.JobContext) -> None:
-    if ctx.files is None:
+    files = ctx.files
+    if files is None:
         raise _blocked("파일 저장소가 연결되지 않았어요")
+    start = time.monotonic()
     oid = ctx.params["optimization_id"]
     with ctx.db.session() as s:
         row = get(s, ctx.project_id, oid)
@@ -256,16 +274,75 @@ def run(ctx: jobs.JobContext) -> None:
         index = s.get(IndexRow, cfg["index_id"])
         if index is None or index.project_id != ctx.project_id or index.status != "ready":
             raise _blocked("고정 색인을 읽을 수 없어요", "INDEX_REQUIRED")
-        art = pipelines.load_artifacts(ctx.files, index)
+        art = pipelines.load_artifacts(files, index)
+        base_spec = pipelines.parse_spec(index.offline_spec)
         s.execute(update(Job).where(Job.id == ctx.job_id).values(progress_total=cfg["planned_case_runs"]))
     body = cfg["input"]
-    start = time.monotonic()
     deadline = start + body["max_seconds"]
     used = 0
 
+    def check_limit() -> None:
+        with ctx.db.session() as s:
+            if s.scalar(select(Job.cancel_requested).where(Job.id == ctx.job_id)):
+                raise jobs.Cancelled()
+        if used >= cfg.get("comparison_case_cap", body["max_case_runs"]) or time.monotonic() >= deadline:
+            raise jobs.PolicyStopped(_blocked("탐색 실행 한도에 도달했어요", "OPT_LIMIT"), completed=used > 0)
+
+    def candidate_artifacts(c: dict[str, Any], spec: PipelineSpec) -> engine.Artifacts:
+        check_limit()
+        offline_hash = spec.config_hash("offline")
+        if offline_hash == art.offline_hash:
+            c["index_id"] = cfg["index_id"]
+            return art
+        # 같은 코퍼스에서 변경된 BM25만 재구축하고 다른 색인은 그대로 재사용한다.
+        with ctx.db.session() as s:
+            ready = pipelines.find_index(s, ctx.project_id, cfg["snapshot_id"], offline_hash)
+            if ready is not None:
+                c["index_id"] = ready.id
+                return pipelines.load_artifacts(files, ready)
+        built = engine.Artifacts(
+            offline_hash=offline_hash,
+            bm25=dict(art.bm25),
+            dense=dict(art.dense),
+            sparse=dict(art.sparse),
+            corpus=dict(art.corpus),
+        )
+        old = {n.id: n for n in base_spec.nodes}
+        t0 = time.monotonic()
+        for node in spec.nodes:
+            if node.id in spec.lanes.offline and node != old[node.id]:
+                check_limit()
+                if node.type != "index.bm25":
+                    raise _blocked("BM25 이외의 구축 파라미터는 변경할 수 없어요")
+                engine.build_node(spec, node.id, built, pipelines.embedder_factory)
+        check_limit()
+        index_id = jobs.new_id("idx")
+        models = pipelines.save_artifacts(files, ctx.project_id, index_id, built)
+        with ctx.db.session() as s:
+            s.add(
+                IndexRow(
+                    id=index_id,
+                    project_id=ctx.project_id,
+                    snapshot_id=cfg["snapshot_id"],
+                    offline_hash=offline_hash,
+                    offline_spec=c["spec"],
+                    status="ready",
+                    models=models,
+                    chunk_count=len(built.corpus),
+                    job_id=ctx.job_id,
+                )
+            )
+        c["index_id"] = index_id
+        c["build_ms"] = (time.monotonic() - t0) * 1000
+        return built
+
     def execute(c: dict[str, Any], ids: list[str]) -> None:
         nonlocal used
+        if not ids:
+            return
         spec = pipelines.parse_spec(c["spec"])
+        candidate_art = candidate_artifacts(c, spec)
+        check_limit()
         for cid in ids:
             with ctx.db.session() as s:
                 if s.scalar(select(Job.cancel_requested).where(Job.id == ctx.job_id)):
@@ -283,7 +360,7 @@ def run(ctx: jobs.JobContext) -> None:
                 try:
                     hits, _, _ = engine.run_online(
                         spec,
-                        art,
+                        candidate_art,
                         case.question,
                         pipelines.embedder_factory,
                         checkpoint=lambda deadline=case_deadline: llm.check_deadline(deadline),
@@ -383,6 +460,15 @@ def apply(s: Session, pid: str, oid: str, candidate_id: str, confirm: bool) -> P
     snap = pipelines.resolve_snapshot(s, pid, spec, None)
     if snap.id != row.config["snapshot_id"]:
         raise _blocked("스냅샷이 바뀌었어요 — 다시 탐색하세요", "CONDITION_MISMATCH")
+    ready = s.get(IndexRow, candidate.get("index_id") or row.config["index_id"])
+    if (
+        ready is None
+        or ready.project_id != pid
+        or ready.status != "ready"
+        or ready.snapshot_id != snap.id
+        or ready.offline_hash != spec.config_hash("offline")
+    ):
+        raise _blocked("후보 색인을 찾을 수 없어요", "INDEX_REQUIRED")
     pipeline = pipelines.get_pipeline(s, pid)
     seq = (s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == pipeline.id)) or 0) + 1
     version = PipelineVersion(

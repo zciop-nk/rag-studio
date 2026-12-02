@@ -247,3 +247,31 @@ def test_external_mixed_dns_addresses_are_blocked(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(DomainError) as err:
         external.resolve_public("example.com")
     assert err.value.code == "SSRF_BLOCKED"
+
+
+def test_bm25_reindex_candidates_keep_baseline_and_apply_ready_index(app):
+    client = TestClient(app)
+    base, vid, did = setup(client, app)
+    body = {
+        "dataset_id": did,
+        "version_id": vid,
+        "space": [{"node_id": "bm25_idx", "parameter": "b", "values": [0.25, 0.5]}],
+    }
+    preview = client.post(f"{base}/optimizations:preview", json=body)
+    assert preview.is_success, preview.text
+    assert preview.json()["data"]["reindex_candidates"] == 2
+    before = client.get(f"{base}/pipelines/default/versions").json()["data"]
+    assert [v["id"] for v in before if v["active"]] == [vid]
+    response = client.post(f"{base}/optimizations", json=body)
+    assert response.status_code == 202, response.text
+    oid = response.json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    result = client.get(f"{base}/optimizations/{oid}").json()["data"]
+    assert result["status"] == "succeeded", result
+    candidates = result["candidates"]
+    assert len({c["index_id"] for c in candidates}) == 2
+    assert all(c["build_ms"] is not None for c in candidates)
+    assert [v["id"] for v in client.get(f"{base}/pipelines/default/versions").json()["data"] if v["active"]] == [vid]
+    approval = {"candidate_id": result["recommended"], "confirm": True}
+    applied = client.post(f"{base}/optimizations/{oid}:apply", json=approval)
+    assert applied.is_success, applied.text

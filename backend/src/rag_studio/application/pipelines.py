@@ -282,30 +282,38 @@ def _build(ctx: jobs.JobContext) -> None:
             if r:
                 r.status = "failed"
         raise
-    models = []
-    for nid, bm in art.bm25.items():
-        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.bm25.json"), bm.to_json().encode("utf-8"))
-        models.append(
-            {"node": nid, "kind": "bm25", "tokenizer": bm.tokenizer_name, "tokenizer_version": bm.tokenizer_version}
-        )
-    for nid, sx in art.sparse.items():
-        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.sparse.json"), sx.to_json().encode("utf-8"))
-        models.append(
-            {"node": nid, "kind": "sparse", "tokenizer": sx.tokenizer_name, "tokenizer_version": sx.tokenizer_version}
-        )
-    for nid, vi in art.dense.items():
-        files.put(ctx.project_id, _key(ctx.params["index_id"], f"{nid}.dense.npz"), index_to_bytes(vi))
-        models.append({"node": nid, "kind": "dense", "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim})
-    files.put(
-        ctx.project_id,
-        _key(ctx.params["index_id"], "corpus.json"),
-        json.dumps([{"id": c.id, "text": c.text, "meta": c.meta} for c in corpus], ensure_ascii=False).encode("utf-8"),
-    )
+    models = save_artifacts(files, ctx.project_id, ctx.params["index_id"], art)
     with ctx.db.session() as s:
         r = s.get(IndexRow, ctx.params["index_id"])
         assert r is not None
         r.status, r.models, r.chunk_count = "ready", models, len(corpus)
     ctx.event("log", f"색인 완료 — 청크 {len(corpus)}개, 산출물 {len(models)}개")
+
+
+def save_artifacts(files: FileStore, pid: str, index_id: str, art: engine.Artifacts) -> list[dict[str, Any]]:
+    """일반 구축과 최적화에서 동일한 산출물 저장 형식을 공유한다."""
+    models = []
+    for nid, bm in art.bm25.items():
+        files.put(pid, _key(index_id, f"{nid}.bm25.json"), bm.to_json().encode("utf-8"))
+        models.append(
+            {"node": nid, "kind": "bm25", "tokenizer": bm.tokenizer_name, "tokenizer_version": bm.tokenizer_version}
+        )
+    for nid, sx in art.sparse.items():
+        files.put(pid, _key(index_id, f"{nid}.sparse.json"), sx.to_json().encode("utf-8"))
+        models.append(
+            {"node": nid, "kind": "sparse", "tokenizer": sx.tokenizer_name, "tokenizer_version": sx.tokenizer_version}
+        )
+    for nid, vi in art.dense.items():
+        files.put(pid, _key(index_id, f"{nid}.dense.npz"), index_to_bytes(vi))
+        models.append({"node": nid, "kind": "dense", "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim})
+    files.put(
+        pid,
+        _key(index_id, "corpus.json"),
+        json.dumps(
+            [{"id": c.id, "text": c.text, "meta": c.meta} for c in art.corpus.values()], ensure_ascii=False
+        ).encode("utf-8"),
+    )
+    return models
 
 
 def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:

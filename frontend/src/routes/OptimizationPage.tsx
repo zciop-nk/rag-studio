@@ -5,11 +5,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, type DatasetInfo, type MetricResultInfo, type PipelineVersionInfo } from "../api/client";
 import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
 
-type Preview = { strategy: "grid" | "bayesian"; comparison_case_cap: number; trial_limit: number; candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
-type Candidate = { id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
+type Preview = { strategy: "grid" | "bayesian"; comparison_case_cap: number; trial_limit: number; reindex_candidates: number; candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
+type Candidate = { build_ms?: number | null; index_id?: string | null; id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
 type Result = { comparison_key: string | null; conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
 type Version = PipelineVersionInfo & { spec: { nodes: { id: string; type: string; params: Record<string, unknown> }[] } };
-const allowed: Record<string, string[]> = { "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
+const allowed: Record<string, string[]> = { "index.bm25": ["k1", "b"], "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
 
 export function OptimizationPage() {
   const { pid = "" } = useParams();
@@ -39,7 +39,7 @@ export function OptimizationPage() {
     const [node_id, parameter] = v.field.split(":");
     return { node_id, parameter, values: v.values.split(",").map((x) => Number(x.trim())) };
   });
-  const valid = !!dataset && !!version && effective.every((v) => !!v.field && v.values.split(",").every((x) => x.trim() !== "")) && new Set(effective.map((v) => v.field)).size === effective.length && space.every((v) => v.values.length <= 8 && new Set(v.values).size === v.values.length && v.values.every((x) => Number.isInteger(x) && x >= 0)) && Number.isInteger(Number(maxRuns)) && Number(maxRuns) > 0 && Number(maxRuns) <= 10000 && Number(seconds) > 0 && Number(seconds) <= 600 && quality.trim() !== "" && Number(quality) >= 0 && Number(quality) <= 1 && Number(latency) > 0 && Number(latency) <= 600000;
+  const valid = !!dataset && !!version && effective.every((v) => !!v.field && v.values.split(",").every((x) => x.trim() !== "")) && new Set(effective.map((v) => v.field)).size === effective.length && space.every((v) => v.values.length <= 8 && new Set(v.values).size === v.values.length && v.values.every((x) => Number.isFinite(x) && x >= 0 && (v.parameter === "k1" || v.parameter === "b" || Number.isInteger(x)))) && Number.isInteger(Number(maxRuns)) && Number(maxRuns) > 0 && Number(maxRuns) <= 10000 && Number(seconds) > 0 && Number(seconds) <= 600 && quality.trim() !== "" && Number(quality) >= 0 && Number(quality) <= 1 && Number(latency) > 0 && Number(latency) <= 600000;
   const body = { dataset_id: dataset, version_id: version, strategy, space, max_case_runs: Number(maxRuns), max_seconds: Number(seconds), min_quality: Number(quality), max_p95_ms: Number(latency), max_cost: 0 };
   const key = JSON.stringify(body);
   const preview = useMutation({ mutationFn: () => api.post<Preview>(`${base}/optimizations:preview`, body) });
@@ -85,7 +85,7 @@ export function OptimizationPage() {
         </div>
         {preview.isError && <Notice tone="err">{errorMessage(preview.error)}</Notice>}
         {submit.isError && <Notice tone="err">{errorMessage(submit.error)}</Notice>}
-        {currentPreview && <Notice tone={currentPreview.budget_may_stop ? "warn" : "neutral"}>후보 {currentPreview.candidates}개 · dev {currentPreview.dev_cases}문항 · {currentPreview.strategy === "grid" ? `선별 ${currentPreview.screen_cases}문항 후 ${currentPreview.survivors}개 후보` : `완전 평가 최대 ${currentPreview.trial_limit}개 후보`} · 예정 {currentPreview.planned_case_runs}회 · 공통 상한 {currentPreview.comparison_case_cap}회 · 예상 {currentPreview.estimated_seconds}초(추정) · 0원. {currentPreview.budget_may_stop && "설정한 실행 한도에서 중단될 수 있어요."}</Notice>}
+        {currentPreview && <Notice tone={currentPreview.budget_may_stop ? "warn" : "neutral"}>후보 {currentPreview.candidates}개 · dev {currentPreview.dev_cases}문항 · {currentPreview.strategy === "grid" ? `선별 ${currentPreview.screen_cases}문항 후 ${currentPreview.survivors}개 후보` : `완전 평가 최대 ${currentPreview.trial_limit}개 후보`} · 재색인 대상 {currentPreview.reindex_candidates}개 · 예정 {currentPreview.planned_case_runs}회 · 공통 상한 {currentPreview.comparison_case_cap}회 · 예상 {currentPreview.estimated_seconds}초(추정) · 0원. {currentPreview.budget_may_stop && "설정한 실행 한도에서 중단될 수 있어요."}</Notice>}
       </Card>
       <Card title="실행 결과">
         {list.isError && <Notice tone="err">{errorMessage(list.error)}</Notice>}
@@ -100,8 +100,8 @@ export function OptimizationPage() {
             </tbody></table>
             <p className="muted">상한은 같지만 TPE는 완전 평가 단위로 실행하므로 실제 사용량이 다를 수 있어요. 이 dev 결과만으로 우월한 전략을 일반화하지 않아요.</p>
           </section>}
-          <table className="table"><thead><tr><th>후보</th><th>상태</th><th>평가 문항</th><th>nDCG</th><th>p95(ms)</th><th>판정</th></tr></thead><tbody>
-            {result.candidates.map((c) => <tr key={c.id}><td>{c.changes.map((v) => `${v.node_id}.${v.parameter}=${v.value}`).join(" · ")}</td><td>{c.state}</td><td>{c.executed}/{result.dev_cases}</td><td>{c.metric.value?.toFixed(3) ?? "—"}</td><td>{c.p95_ms?.toFixed(1) ?? "—"}</td><td>{result.recommended === c.id ? "추천" : result.pareto.includes(c.id) ? "Pareto" : c.feasible ? "제약 충족" : "—"}</td></tr>)}
+          <table className="table"><thead><tr><th>후보</th><th>상태</th><th>평가 문항</th><th>nDCG</th><th>p95(ms)</th><th>신규 색인(ms)</th><th>판정</th></tr></thead><tbody>
+            {result.candidates.map((c) => <tr key={c.id}><td>{c.changes.map((v) => `${v.node_id}.${v.parameter}=${v.value}`).join(" · ")}</td><td>{c.state}</td><td>{c.executed}/{result.dev_cases}</td><td>{c.metric.value?.toFixed(3) ?? "—"}</td><td>{c.p95_ms?.toFixed(1) ?? "—"}</td><td>{c.build_ms?.toFixed(1) ?? "—"}</td><td>{result.recommended === c.id ? "추천" : result.pareto.includes(c.id) ? "Pareto" : c.feasible ? "제약 충족" : "—"}</td></tr>)}
           </tbody></table>
           {result.applied_version_id ? <Notice tone="ok">승인한 새 버전이 적용됐어요: {result.applied_version_id}</Notice> : result.recommended && <>
             <Checkbox id="opt-approve" label="추천 후보를 새 활성 버전으로 적용합니다" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />

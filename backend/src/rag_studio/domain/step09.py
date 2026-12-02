@@ -14,7 +14,7 @@ class _Input(BaseModel):
 class SearchVariable(_Input):
     node_id: str = Field(min_length=1, max_length=64)
     parameter: str = Field(min_length=1, max_length=32)
-    values: list[int] = Field(min_length=1, max_length=8)
+    values: list[int | float] = Field(min_length=1, max_length=8)
 
 
 class OptimizationInput(_Input):
