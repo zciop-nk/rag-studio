@@ -511,6 +511,7 @@ export interface EvaluationSummary {
   executed: number;
   total: number;
   partial: boolean;
+  cost: { settled_est: number; reserved_est: number; tracked_calls: number; max_cost: number | null; tracked: boolean };
   metrics: Record<string, MetricResultInfo>;
   failures: Record<string, { count: number; confirmed: number; label: string }>;
   latency_ms: { p50: number | null; p95: number | null };

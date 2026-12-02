@@ -116,6 +116,9 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
   const [picked, setPicked] = useState<string[] | null>(null);
   const [k, setK] = useState("5");
   const [timeout, setTimeoutS] = useState("30");
+  const [maxCost, setMaxCost] = useState("");
+  const costLimit = maxCost.trim() === "" ? null : Number(maxCost);
+  const costError = costLimit !== null && (!Number.isFinite(costLimit) || costLimit < 0) ? "0 이상의 숫자를 입력하세요" : undefined;
   const [judge, setJudge] = useState({ provider_id: "", model: "" });
   const [confirmCost, setConfirmCost] = useState(false);
 
@@ -130,13 +133,13 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
     mode,
     metrics,
     k: Number(k) || 5,
-    limits: { timeout_s: Number(timeout) || 30 },
+    limits: { timeout_s: Number(timeout) || 30, max_cost: costLimit },
     judge: metrics.includes("faithfulness_judge") ? judge : undefined,
     confirm_cost: confirmCost,
   };
   const pf = useQuery({
     queryKey: ["preflight", pid, body],
-    enabled: open && !!did,
+    enabled: open && !!did && !costError,
     queryFn: () => api.post<PreflightInfo>(`/projects/${pid}/evaluations:preflight`, body),
   });
   const run = useMutation({
@@ -257,6 +260,13 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                 <TextField id="ev-timeout" label="문항당 제한 시간(초)" inputMode="decimal" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} hint="넘으면 그 문항은 실패(0점)로 셉니다" />
               </div>
 
+              {mode === "answer" && (
+                <TextField id="ev-max-cost" label="이번 평가 비용 한도(원)" inputMode="decimal" value={maxCost}
+                  onChange={(e) => { setMaxCost(e.target.value); setConfirmCost(false); }}
+                  error={costError}
+                  hint="비워 두면 앱·프로젝트 한도만 적용해요. 0원은 유료 호출 금지예요. 생성·판정 추정 비용을 합산해 검사해요." />
+              )}
+
               <section className="preflight" aria-label="실행 전 점검">
                 <h3 className="preflight__title">실행 전 점검</h3>
                 {pf.isLoading ? (
@@ -288,7 +298,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
               </section>
               {run.isError && <Notice tone="err">{errorMessage(run.error)}</Notice>}
               <footer className="row eval-drawer__foot">
-                <Button variant="primary" disabled={!pf.data || blockers.length > 0 || run.isPending} onClick={() => run.mutate()}>
+                <Button variant="primary" disabled={!pf.data || !!costError || blockers.length > 0 || run.isPending} onClick={() => run.mutate()}>
                   평가 실행
                 </Button>
               </footer>
