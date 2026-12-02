@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { createBrowserRouter, Link, RouterProvider } from "react-router-dom";
 import { AppShell } from "./app/AppShell";
-import { EmptyState } from "./components/ui";
+import { EmptyState, Spinner } from "./components/ui";
 import { ToastProvider } from "./components/Toast";
 import { AppSettings } from "./routes/AppSettings";
 import { ProjectHome } from "./routes/ProjectHome";
@@ -13,11 +13,15 @@ import { CaseReviewPage } from "./routes/CaseReviewPage";
 import { DatasetsPage } from "./routes/DatasetsPage";
 import { EvalReportPage } from "./routes/EvalReportPage";
 import { EvaluationsPage } from "./routes/EvaluationsPage";
+import { ExperimentsPage } from "./routes/ExperimentsPage";
 import { FailureCasePage } from "./routes/FailureCasePage";
 import { PlaygroundPage } from "./routes/PlaygroundPage";
 import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
 import { SourcesPage } from "./routes/SourcesPage";
+
+// 실험 상세(P15)는 차트 라이브러리(Recharts)를 쓰므로 열 때만 불러온다(번들 분리)
+const ExperimentPage = lazy(() => import("./routes/ExperimentPage").then((m) => ({ default: m.ExperimentPage })));
 
 function NotFound() {
   return (
@@ -47,6 +51,13 @@ export function routes() {
         { path: "/projects/:pid/evaluations", element: <EvaluationsPage /> },
         { path: "/projects/:pid/evaluations/:eid", element: <EvalReportPage /> },
         { path: "/projects/:pid/evaluations/:eid/cases/:crid", element: <FailureCasePage /> },
+        { path: "/projects/:pid/experiments", element: <ExperimentsPage /> },
+        { path: "/projects/:pid/experiments/:xid", element: (
+            <Suspense fallback={<Spinner />}>
+              <ExperimentPage />
+            </Suspense>
+          ),
+        },
         { path: "*", element: <NotFound /> },
       ],
     },

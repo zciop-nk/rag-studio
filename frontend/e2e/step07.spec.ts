@@ -1,0 +1,113 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+// STEP 07 화면: P15 실험 비교 — 실제 백엔드, 조건 고정·차이 검정(95% 구간)·Pareto·승인 후 적용·되돌리기
+const WIDTHS = [1280, 1440, 1920] as const;
+const SHOTS = "../docs/screenshots/step07";
+
+async function axeCritical(page: Page, label: string) {
+  const res = await new AxeBuilder({ page }).analyze();
+  expect(res.violations.filter((v) => v.impact === "critical").map((v) => `${label}: ${v.id}`)).toEqual([]);
+}
+
+async function shots(page: Page, name: string) {
+  for (const w of WIDTHS) {
+    await page.setViewportSize({ width: w, height: 900 });
+    await page.screenshot({ path: `${SHOTS}/${name}-${w}.png`, fullPage: true });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `${name} ${w}px 가로 넘침`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}
+
+test.describe.configure({ mode: "serial", timeout: 120_000 }); // 평가 작업은 공용 큐를 거친다
+let pid = "";
+
+test("준비: 자료·스냅샷·색인·버전 2개(v1 기본, v2 좁은 검색)·잠긴 평가셋", async ({ page }) => {
+  test.setTimeout(180_000);
+  const api = page.request;
+  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 07 실험 E2E" } })).json()).data.id;
+  const docs: Record<string, string> = {
+    "휴가.md": "# 휴가\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 신청\n연차는 하루 전까지 신청한다.",
+    "출장.md": "# 출장비\n국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.",
+  };
+  for (const [name, text] of Object.entries(docs)) {
+    await api.post(`/api/v1/projects/${pid}/sources`, { multipart: { files: { name, mimeType: "text/markdown", buffer: Buffer.from(text) } } });
+  }
+  await expect
+    .poll(async () => {
+      const r = await api.get(`/api/v1/projects/${pid}/sources`);
+      if (!r.ok()) return `HTTP ${r.status()}`;
+      const d = (await r.json()).data as { status: string }[];
+      return d.length === 2 && d.every((x) => x.status === "parsed");
+    }, { timeout: 90_000 })
+    .toBe(true);
+  await api.post(`/api/v1/projects/${pid}/snapshots`, { data: { chunk_config: { max_chars: 200 } } });
+  await expect.poll(async () => (await (await api.get(`/api/v1/projects/${pid}/snapshots`)).json()).data?.length, { timeout: 60_000 }).toBe(1);
+  const draft = (await (await api.get(`/api/v1/projects/${pid}/pipelines/default/draft`)).json()).data;
+  const spec = draft.spec;
+  for (const n of spec.nodes) if (n.type === "index.dense") n.params.embedder = "hash";
+  expect((await api.put(`/api/v1/projects/${pid}/pipelines/default/draft`, { data: spec, headers: { "If-Match": String(draft.etag) } })).ok()).toBe(true);
+  await api.post(`/api/v1/projects/${pid}/indexes`, { data: {} });
+  await expect
+    .poll(async () => {
+      const jobs = (await (await api.get(`/api/v1/projects/${pid}/jobs`)).json()).data as { kind: string; status: string }[];
+      return jobs.find((j) => j.kind === "index.build")?.status;
+    }, { timeout: 90_000 })
+    .toBe("succeeded");
+  const v1 = (await (await api.post(`/api/v1/projects/${pid}/pipelines/default/versions`, { data: { note: "기본" } })).json()).data.id;
+  await api.post(`/api/v1/projects/${pid}/pipelines/default/versions/${v1}:activate`);
+  const cur = (await (await api.get(`/api/v1/projects/${pid}/pipelines/default/draft`)).json()).data;
+  for (const n of cur.spec.nodes) {
+    if (n.id === "bm25" || n.id === "dense") n.params.k = 1;
+    if (n.id === "fuse") n.params.top = 1;
+  }
+  expect((await api.put(`/api/v1/projects/${pid}/pipelines/default/draft`, { data: cur.spec, headers: { "If-Match": String(cur.etag) } })).ok()).toBe(true);
+  await api.post(`/api/v1/projects/${pid}/pipelines/default/versions`, { data: { note: "좁게" } });
+  const did = (await (await api.post(`/api/v1/projects/${pid}/datasets`, { data: { name: "기준" } })).json()).data.id;
+  const csv =
+    "question,answerable,type,gold_doc,gold_quote\n" +
+    "연차 휴가는 1년에 며칠인가요?,true,fact,휴가.md,직원은 매년 15일의 연차 유급휴가를 받는다.\n" +
+    "연차 신청은 언제까지 하나요?,true,fact,휴가.md,연차는 하루 전까지 신청한다.\n" +
+    "출장 숙박비 한도는 얼마인가요?,true,table,출장.md,국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.\n";
+  expect((await (await api.post(`/api/v1/projects/${pid}/datasets/${did}:import`, { data: { format: "csv", text: csv } })).json()).data.added).toBe(3);
+  for (const c of (await (await api.get(`/api/v1/projects/${pid}/datasets/${did}/cases`)).json()).data) {
+    await api.patch(`/api/v1/projects/${pid}/cases/${c.id}`, { data: { review_status: "reviewed" } });
+  }
+  expect((await api.post(`/api/v1/projects/${pid}/datasets/${did}:freeze`)).ok()).toBe(true);
+});
+
+test("P15: 실험 만들기 → 후보 2개 → 차이 검정(95% 구간·작은 표본) → Pareto → 승인 후 적용 → 되돌리기", async ({ page }) => {
+  await page.goto(`/projects/${pid}/experiments`);
+  await expect(page.getByRole("heading", { name: "실험", exact: true })).toBeVisible();
+  await expect(page.getByText("아직 실험이 없어요")).toBeVisible();
+  await page.getByRole("button", { name: "새 실험" }).click();
+  await page.getByRole("button", { name: "실험 만들기" }).click();
+  await expect(page.getByLabel("고정 조건")).toContainText("평가셋 v1");
+
+  const pick = page.getByLabel("후보로 추가할 버전");
+  await pick.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "후보 추가" }).click();
+  await expect(page.getByRole("cell", { name: /^A/ })).toBeVisible();
+  await pick.selectOption({ index: 1 });
+  await page.getByRole("button", { name: "후보 추가" }).click();
+  await expect(page.getByText("완료", { exact: true })).toHaveCount(2, { timeout: 60_000 });
+  await expect(page.getByText("평가 3 / 3").first()).toBeVisible(); // 분모가 붙는다
+  await expect(page.getByLabel("품질-지연 산점도")).toBeVisible();
+
+  await page.getByRole("button", { name: "차이 검정" }).click();
+  await expect(page.getByText(/95% 구간 \[/)).toBeVisible();
+  await expect(page.getByText(/비교 문항이 3개로 적어요/)).toBeVisible();
+  await axeCritical(page, "P15");
+  await shots(page, "P15");
+
+  // 활성(v1)이 아닌 후보를 적용 → 확인 모달 → 적용 → 이전 버전으로 되돌리기
+  const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: "적용…", disabled: false }) }).first();
+  await row.getByRole("button", { name: "적용…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText(/잠긴 test split으로는 아직 평가하지 않았어요/)).toBeVisible();
+  await dialog.getByRole("button", { name: "적용", exact: true }).click();
+  await expect(page.getByText(/을 활성 버전으로 적용했어요/)).toBeVisible();
+  await page.getByRole("button", { name: /이전 버전 v1로 되돌리기/ }).click();
+  await expect(page.getByText("이전 활성 버전으로 되돌렸어요")).toBeVisible();
+});

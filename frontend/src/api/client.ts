@@ -556,3 +556,73 @@ export interface PipelineVersionInfo {
   created_at: string;
   active: boolean;
 }
+
+// ---------------------------------------------------------------- 실험 (STEP 07)
+
+export interface ExperimentListItem {
+  id: string;
+  name: string;
+  dataset_id: string;
+  split: string | null;
+  created_at: string;
+  candidates: number;
+}
+
+export interface ExperimentCandidate {
+  id: string;
+  label: string;
+  version_id: string;
+  version_seq: number | null;
+  evaluation_id: string;
+  job_id: string | null;
+  status: JobStatus | "unknown";
+  error: { code: string; message: string } | null;
+  executed: number;
+  total: number;
+  metrics: Record<string, MetricResultInfo>;
+  latency_ms: { p50: number | null; p95: number | null };
+  failures: number;
+  runs: number;
+}
+
+export interface ExperimentSummary {
+  id: string;
+  name: string;
+  fixed: {
+    dataset_id: string;
+    dataset_version: number;
+    split: string | null;
+    snapshot_id: string;
+    mode: "retrieve" | "answer";
+    k: number;
+    metrics: string[];
+    metric_def_version: string;
+    limits: { timeout_s: number };
+    seed: number;
+  };
+  primary_metric: string;
+  candidates: ExperimentCandidate[];
+  pareto: string[];
+  active_version_id: string | null;
+  created_at: string;
+}
+
+export interface ExperimentCompare {
+  metric: string;
+  a: { id: string; label: string };
+  b: { id: string; label: string };
+  n: number;
+  only_in_one: number;
+  mean_a: number;
+  mean_b: number;
+  diff: number;
+  ci95: [number, number];
+  p_value: number;
+  significant: boolean;
+  verdict: string;
+  small_sample: boolean;
+  resamples: number;
+  seed: number;
+  counts: { improved: number; worsened: number; same: number };
+  cases: { case_id: string; seq: number | null; question: string | null; a: number; b: number; change: "improved" | "worsened" | "same" }[];
+}
