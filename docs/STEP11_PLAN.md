@@ -24,3 +24,5 @@
 ## 추가 회귀 — CI 46834773082 (8a6ecc5)
 
 E2E 33 passed(STEP04 및 STEP11 포함), 프론트 2환경·Linux SQLite·Postgres·비밀 검사 성공. Windows SQLite만 377 passed, 1 failed, 1 skipped: 비교 준비 Job이 failed. 이전 동일 구현이 성공했던 간헐적 실패이며 당시 로그의 Job 오류 상세가 생략되어 직접 원인은 확정하지 못했다. 코드 검토에서 동일 created_at의 무작위 ID 정렬로 색인보다 비교 준비가 먼저 실행될 수 있는 결함을 확인했다. 색인 Job ID를 의존성으로 기록하고 queued/running 선행 작업이 남으면 비교 접수를 건너뛰도록 수정. 취소·실패한 선행 색인은 평가 접수 전 명시적 오류로 차단. 회귀 테스트는 비교 준비 시각을 강제로 앞당겨 순서 역전을 재현하고 선행 취소도 검사한다. 최신 CI 검증 필요. 다중 워커/원격 큐는 STEP14에서 별도 검증한다.
+
+- CI 46835445212 (09d60c0): Postgres 379 passed/1 skipped, E2E 33 passed, 프론트 2환경·비밀 검사 성공. SQLite 두 환경은 jobs.py의 Ruff format 체인 줄바꿈 한 곳에서만 실패하여 로그 143302612960대로 수정. 기능 코드 의미 변경 없음. 최신 CI 확인 필요.

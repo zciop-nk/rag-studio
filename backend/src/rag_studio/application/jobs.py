@@ -212,11 +212,13 @@ def _claim(db: Database) -> Job | None:
             if candidate.kind == "learning.compare":
                 dependencies = candidate.params.get("index_job_ids", [])
                 pending = s.scalar(
-                    select(Job.id).where(
+                    select(Job.id)
+                    .where(
                         Job.id.in_(dependencies),
                         Job.project_id == candidate.project_id,
                         Job.status.in_(("queued", "running")),
-                    ).limit(1)
+                    )
+                    .limit(1)
                 )
                 if pending is not None:
                     continue
