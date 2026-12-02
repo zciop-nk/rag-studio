@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
+from ..runtime.chunking import ChunkConfig
 from ..runtime.dense import index_from_bytes, index_to_bytes
 from ..secret_patterns import PATTERNS
 from ..storage.db import Base, Database
 from ..storage.files import LocalFileStore, StorageError, project_key
-from . import jobs, model_library, projects
+from . import jobs, model_library, projects, snapshots
 
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_EXPANDED = 512 * 1024 * 1024
@@ -90,6 +91,10 @@ def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
         data = entries.get("files/" + rel)
         if data is None or sha(data) != rev["sha256"]:
             raise DomainError("ARCHIVE_SOURCE_HASH", "원문 파일이 없거나 해시가 일치하지 않아요", status_code=409)
+    try:
+        validate_contents(rows, {n[6:]: v for n, v in entries.items() if n.startswith("files/")})
+    except (ValueError, KeyError, TypeError) as e:
+        raise DomainError("ARCHIVE_CONTENT", "스냅샷 또는 색인 파일이 불완전해요", status_code=409) from e
     if encode(rows_of(s, pid)) != raw:
         raise DomainError("ARCHIVE_CHANGED", "백업 도중 프로젝트가 변경됐어요. 다시 시도하세요", status_code=409)
     manifest = {
@@ -108,6 +113,45 @@ def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
     if len(result) > MAX_ARCHIVE:
         raise DomainError("ARCHIVE_SIZE", "압축 파일이 256MiB를 넘어요", status_code=413)
     return result
+
+
+def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, bytes]) -> None:
+    revisions = {r["id"]: r for r in rows["document_revisions"]}
+    documents = {r["id"] for r in rows["documents"]}
+    chunks = rows["chunks"]
+    for c in chunks:
+        if c["document_id"] not in documents or revisions[c["revision_id"]]["document_id"] != c["document_id"]:
+            raise ValueError("chunk scope")
+        if sha(c["text"].encode()) != c["content_hash"]:
+            raise ValueError("chunk hash")
+    for sn in rows["snapshots"]:
+        cfg = ChunkConfig(**sn["chunk_config"])
+        if cfg.hash() != sn["chunk_config_hash"]:
+            raise ValueError("chunk config")
+        entries = []
+        count = 0
+        for rid in sn["revision_ids"]:
+            matching = sorted(
+                (c for c in chunks if c["revision_id"] == rid and c["config_hash"] == cfg.hash()),
+                key=lambda c: c["seq"],
+            )
+            count += len(matching)
+            entries.append((revisions[rid]["sha256"], [c["content_hash"] for c in matching]))
+        if count != sn["chunk_count"] or snapshots.snapshot_hash(entries, cfg.hash()) != sn["content_hash"]:
+            raise ValueError("snapshot hash")
+    snapshot_ids = {sn["id"] for sn in rows["snapshots"]}
+    for idx in rows["indexes"]:
+        if idx["snapshot_id"] not in snapshot_ids:
+            raise ValueError("index scope")
+        if idx["status"] not in ("ready", "model_missing"):
+            continue
+        prefix = f"indexes/{idx['id']}/"
+        required = [prefix + "corpus.json"]
+        for m in idx["models"]:
+            extension = {"bm25": "bm25.json", "sparse": "sparse.json", "dense": "dense.npz"}[m["kind"]]
+            required.append(prefix + m["node"] + "." + extension)
+        if any(name not in files for name in required):
+            raise ValueError("missing index artifact")
 
 
 def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], dict[str, bytes]]:
@@ -161,6 +205,7 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
                 raise ValueError("source scope")
             if sha(files[key.split("/", 2)[2]]) != rev["sha256"]:
                 raise ValueError("source hash")
+        validate_contents(rows, files)
         return m, rows, files
     except (
         zipfile.BadZipFile,
@@ -328,7 +373,7 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                         for col in t.c:
                             if isinstance(col.type, DateTime) and row[col.name] is not None:
                                 row[col.name] = datetime.fromisoformat(row[col.name])
-                            if col.primary_key and isinstance(col.type, Integer):
+                            if col.primary_key and col.autoincrement is True and isinstance(col.type, Integer):
                                 row.pop(col.name)
                         s.execute(t.insert().values(**row))
                 if dest.exists():

@@ -50,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if worker:
                 worker.stop()
+            db.engine.dispose()
 
     app = FastAPI(
         title="RAG Studio",

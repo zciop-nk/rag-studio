@@ -152,7 +152,7 @@ def remove(s: Session, root: Path) -> None:
 
 
 def mark_available(s: Session, revision: str) -> None:
-    for idx in s.scalars(select(IndexRow).where(IndexRow.status == "model_missing")):
+    for idx in s.scalars(select(IndexRow).where(IndexRow.status.in_(("ready", "model_missing")))):
         models = [m for m in idx.models if m.get("model_id") == MODEL_ID]
-        if models and all(m.get("revision") == revision for m in models):
-            idx.status = "ready"
+        if models:
+            idx.status = "ready" if all(m.get("revision") == revision for m in models) else "model_missing"

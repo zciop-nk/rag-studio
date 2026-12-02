@@ -15,7 +15,7 @@ from sqlalchemy import select
 from rag_studio.app import create_app
 from rag_studio.application import jobs, model_library, pipelines, project_archive
 from rag_studio.settings import Settings
-from rag_studio.storage.models_data import CaseResultRow, DocumentRevision, IndexRow, Snapshot
+from rag_studio.storage.models_data import CaseResultRow, DocumentRevision, IndexRow, JobCheckpointRow, Snapshot
 
 
 @pytest.fixture
@@ -83,6 +83,13 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
         a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
         b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
         assert a.content_hash == b.content_hash and a.id != b.id
+        original_seq = sorted(
+            s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == pid))
+        )
+        restored_seq = sorted(
+            s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == new))
+        )
+        assert original_seq and original_seq == restored_seq
     out = data(client.post(f"/api/v1/projects/{new}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
     assert out["status"] == "ok"
 

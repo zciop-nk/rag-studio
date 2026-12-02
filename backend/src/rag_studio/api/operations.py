@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..application import model_library as models
 from ..application import operations as svc
+from ..application import pipelines
 from ..application import project_archive as archive
 from ..errors import DomainError
 from ..storage.db import Project
@@ -59,6 +60,7 @@ def download(mid: Literal["onnx.e5_small_q8"], body: Confirm, s: DB, request: Re
     with model_lock:
         models.ensure_idle(s)
         result = models.download(model_root(request))
+        pipelines._embedder.cache_clear()
         models.mark_available(s, result["revision"])
         return {"data": models.info(s, model_root(request))}
 

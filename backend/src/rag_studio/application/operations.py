@@ -35,9 +35,12 @@ def resources(root: Path) -> dict[str, Any]:
         m.length = ctypes.sizeof(m)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):  # type: ignore[attr-defined]
             ram = int(m.total)
-    elif hasattr(os, "sysconf"):
-        with suppress(OSError, ValueError):
-            ram = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
+    else:
+        sysconf = getattr(os, "sysconf", None)  # noqa: B009 — Windows에는 이 속성이 없다
+        if sysconf is not None:
+            with suppress(OSError, ValueError):
+                measured = int(sysconf("SC_PHYS_PAGES") * sysconf("SC_PAGE_SIZE"))
+                ram = measured if measured > 0 else None
     root.mkdir(parents=True, exist_ok=True)
     disk = shutil.disk_usage(root)
     return {

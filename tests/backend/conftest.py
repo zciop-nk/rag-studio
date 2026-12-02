@@ -8,7 +8,27 @@ from pathlib import Path
 
 import pytest
 
+from sqlalchemy import Engine
+
+from rag_studio.storage import db
 from rag_studio.storage.migrate import downgrade, upgrade
+
+
+@pytest.fixture(autouse=True)
+def close_test_engines(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # TestClient를 컨텍스트 밖에서 쓰는 기존 테스트도 연결 풀을 테스트별로 정리한다.
+    engines: list[Engine] = []
+    original = db.make_engine
+
+    def tracked(url: str) -> Engine:
+        engine = original(url)
+        engines.append(engine)
+        return engine
+
+    monkeypatch.setattr(db, "make_engine", tracked)
+    yield
+    for engine in engines:
+        engine.dispose()
 
 
 @pytest.fixture
