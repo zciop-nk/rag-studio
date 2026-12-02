@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from itertools import count
 from pathlib import Path
 
 import httpx
@@ -132,9 +133,14 @@ def test_full_run_denominators_match_preflight(client: TestClient, app):
         assert c["cause"] != "system_error" and c["diagnosis"]["hypotheses"]
 
 
-def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app):
+def test_timeout_is_zero_not_excluded_and_not_abstain(
+    client: TestClient, app, monkeypatch: pytest.MonkeyPatch
+):
     pid, did = setup(client, app)
-    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", limits={"timeout_s": 1e-9})
+    # 1초씩 증가하는 단조 시계로 0.5초 마감을 확실히 넘긴다.
+    ticks = count(100)
+    monkeypatch.setattr(llm, "monotonic", lambda: float(next(ticks)))
+    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", limits={"timeout_s": 0.5})
     rec = sm["metrics"]["recall"]
     assert rec["failed"] == 18 and rec["value"] == 0.0 and rec["excluded"] == 2  # 실패 0점, 답변 불가는 제외
     assert sm["metrics"]["abstention_accuracy"]["failed"] == 20  # 시간 초과는 보류로 세지 않음
@@ -356,6 +362,8 @@ def test_generation_and_judge_share_deadline(client: TestClient, app, monkeypatc
 
 def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
     pid, did = setup(client, app)
+    ticks = count(100)
+    monkeypatch.setattr(llm, "monotonic", lambda: float(next(ticks)))
     calls = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -371,7 +379,7 @@ def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: p
         mode="answer",
         metrics=["recall", "faithfulness_judge"],
         judge={"provider_id": "ollama", "model": "qwen"},
-        limits={"timeout_s": 1e-9},
+        limits={"timeout_s": 0.5},
     )
     assert calls == []
     assert sm["executed"] == sm["total"]
