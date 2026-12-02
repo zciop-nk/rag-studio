@@ -16,18 +16,20 @@ function newKey() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 }
 
-export function NewProjectModal({ mode, onClose }: { mode: ProjectMode | null; onClose: () => void }) {
+export function NewProjectModal({ mode, onClose, templateId }: { mode: ProjectMode | null; onClose: () => void; templateId?: string }) {
   // 열 때마다 새로 마운트해 입력·멱등 키를 초기화한다(취소 시 아무것도 만들지 않음).
-  return mode === null ? null : <NewProjectDialog initialMode={mode} onClose={onClose} />;
+  return mode === null ? null : <NewProjectDialog initialMode={mode} onClose={onClose} templateId={templateId} />;
 }
 
-function NewProjectDialog({ initialMode, onClose }: { initialMode: ProjectMode; onClose: () => void }) {
+function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: ProjectMode; onClose: () => void; templateId?: string }) {
   const open = true;
   const nav = useNavigate();
   const qc = useQueryClient();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState("");
   const [start, setStart] = useState<ProjectMode>(initialMode);
+  const [template, setTemplate] = useState(templateId ?? "");
+  const templates = useQuery({ queryKey: ["templates"], queryFn: () => api.get<{ id: string; name: string }[]>("/templates"), enabled: start === "template" });
   const [language, setLanguage] = useState<ProjectLanguage>("ko");
   const [budget, setBudget] = useState("0");
   const [created, setCreated] = useState<Project | null>(null);
@@ -50,11 +52,11 @@ function NewProjectDialog({ initialMode, onClose }: { initialMode: ProjectMode; 
   }, [budget, budgetNum, appLimit]);
 
   const nameError = name.length > 0 && check.data && !check.data.valid ? check.data.message : name.trim() === "" && name.length > 0 ? "이름을 입력하세요" : null;
-  const canNext = name.trim().length > 0 && !nameError && !budgetError && !check.isFetching;
+  const canNext = name.trim().length > 0 && !nameError && !budgetError && !check.isFetching && (start !== "template" || !!template && !!templates.data?.some((t) => t.id === template));
 
   const create = useMutation({
     mutationFn: () =>
-      api.post<Project>("/projects", { name, modes: [start], language, budget_limit: budgetNum }, { "Idempotency-Key": idem.current }),
+      api.post<Project>("/projects", { name, modes: [start], language, budget_limit: budgetNum, ...(start === "template" ? { template_id: template } : {}) }, { "Idempotency-Key": idem.current }),
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ["projects"] });
       setCreated(p);
@@ -123,6 +125,7 @@ function NewProjectDialog({ initialMode, onClose }: { initialMode: ProjectMode; 
               ))}
             </div>
           </fieldset>
+          {start === "template" && <><SelectField id="project-template" label="시작 템플릿" value={template} onChange={(e) => setTemplate(e.target.value)} options={[{ value: "", label: "템플릿 선택" }, ...(templates.data ?? []).map((t) => ({ value: t.id, label: t.name }))]} hint="구성만 복사하고 원문과 평가 결과는 가져오지 않아요." />{templates.isError && <Notice tone="err">{errorMessage(templates.error)}</Notice>}</>}
           <div className="grid-3">
             <SelectField
               id="project-language"
