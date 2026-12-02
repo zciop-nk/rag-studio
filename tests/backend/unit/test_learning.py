@@ -102,7 +102,10 @@ def test_learning_api_isolation_and_empty(client: TestClient, app):
     assert rec["stats"]["chunks"] > 0 and rec["stats"]["documents"] > 0
     other_base = f"/api/v1/projects/{other}"
     assert client.post(f"{other_base}/recommendations", json={}).status_code == 422
-    assert client.post(f"{other_base}/recommendations", json={"snapshot_id": rec["stats"]["snapshot_id"]}).status_code == 404
+    assert (
+        client.post(f"{other_base}/recommendations", json={"snapshot_id": rec["stats"]["snapshot_id"]}).status_code
+        == 404
+    )
     assert client.get("/api/v1/projects/not-real/insights", params={"term": "metric.recall"}).status_code == 404
 
 
@@ -134,9 +137,12 @@ def test_three_real_candidates_and_report_metric_identity(client: TestClient, ap
             assert insight.json()["data"]["evaluation_id"] == eid
     other = client.post("/api/v1/projects", json={"name": "다른 프로젝트"}).json()["data"]["id"]
     eid = exp["candidates"][0]["evaluation_id"]
-    assert client.get(
-        f"/api/v1/projects/{other}/insights", params={"term": "metric.recall", "evaluation_id": eid}
-    ).status_code == 404
+    assert (
+        client.get(
+            f"/api/v1/projects/{other}/insights", params={"term": "metric.recall", "evaluation_id": eid}
+        ).status_code
+        == 404
+    )
     assert client.get(f"{base}/pipelines/default/draft").json()["data"] == draft
     assert len(client.get(f"{base}/pipelines/default/versions").json()["data"]) == 3
 
@@ -149,9 +155,7 @@ def test_parameter_experiment_uses_saved_draft_and_preserves_it(client: TestClie
     raw = rec["candidates"][0]["spec"]
     draft = client.put(f"{base}/pipelines/default/draft", json=raw).json()["data"]
     variants = learning.parameter_variants(raw, "bm25", "k")
-    values = [
-        next(n["params"]["k"] for n in c["spec"]["nodes"] if n["id"] == "bm25") for c in variants
-    ]
+    values = [next(n["params"]["k"] for n in c["spec"]["nodes"] if n["id"] == "bm25") for c in variants]
     assert len(set(values)) == 3 and 10 in values
     req = {"dataset_id": did, "split": "dev", "node_id": "bm25", "parameter": "k", "etag": draft["etag"]}
     assert client.post(f"{base}/learning:experiment", json=req | {"etag": draft["etag"] + 1}).status_code == 409
