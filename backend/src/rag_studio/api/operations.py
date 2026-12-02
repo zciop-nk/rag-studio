@@ -89,8 +89,10 @@ def db_check(request: Request) -> dict[str, Any]:
 
 
 @router.get("/system/resources")
-def resources(request: Request) -> dict[str, Any]:
-    return {"data": svc.resources(request.app.state.settings.data_dir)}
+def resources(request: Request, s: DB) -> dict[str, Any]:
+    from ..application.settings_service import get_section
+
+    return {"data": {**svc.resources(request.app.state.settings.data_dir), **get_section(s, "compute")}}
 
 
 @router.post("/system:diagnose")
@@ -102,6 +104,8 @@ def diagnose(request: Request) -> dict[str, Any]:
 @router.get("/storage")
 def storage(request: Request) -> dict[str, Any]:
     root = local(request).root
+    root.mkdir(parents=True, exist_ok=True)
+
     def size(folder: Path) -> int:
         return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file() and not p.is_symlink())
     return {"data": {"projects": size(root / "projects"), "models": size(root / "models"),

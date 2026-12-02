@@ -204,6 +204,8 @@ def _rewrite(rows: dict[str, list[dict[str, Any]]], mapping: dict[str, str]) -> 
         row["status"] = "active"
     for row in rewritten["jobs"]:
         row["params"]["imported_history"] = True
+    for row in rewritten["evaluations"]:
+        row["preflight"]["budget_scope_version"] = None
     return rewritten
 
 
@@ -237,7 +239,18 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".restore-") as temp:
             stage = Path(temp) / "project"
             stage.mkdir()
+            chunk_ids = {row["id"] for row in rows["chunks"]}
+            index_ids = {row["id"] for row in rows["indexes"]}
+            revision_ids = {row["id"] for row in rows["document_revisions"]}
+            document_ids = {row["id"] for row in rows["documents"]}
             for rel, data in files.items():
+                parts = rel.split("/")
+                if parts[0] == "indexes" and parts[1] not in index_ids:
+                    raise ValueError("unknown index")
+                if parts[0] == "parsed" and parts[1] not in revision_ids:
+                    raise ValueError("unknown revision")
+                if parts[0] == "sources" and (parts[1] not in document_ids or parts[2].split(".")[0] not in revision_ids):
+                    raise ValueError("unknown source")
                 new_rel = _path(rel, mapping)
                 if rel == "project.json":
                     data = encode({"id": pid, "schema_version": 1})
@@ -246,10 +259,19 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                         if sum(i.file_size for i in z.infolist()) > MAX_EXPANDED:
                             raise ValueError("dense size")
                     index = index_from_bytes(data)
-                    index.ids = [mapping.get(i, i) for i in index.ids]
+                    if not set(index.ids) <= chunk_ids:
+                        raise ValueError("foreign chunk")
+                    index.ids = [mapping[i] for i in index.ids]
                     data = index_to_bytes(index)
                 elif rel.startswith("indexes/") and rel.endswith(".json"):
-                    data = encode(_remap(json.loads(data), mapping))
+                    obj = json.loads(data)
+                    if rel.endswith("corpus.json"):
+                        if any(c["id"] not in chunk_ids or c.get("meta", {}).get("document_id") not in document_ids
+                               or c.get("meta", {}).get("revision_id") not in revision_ids for c in obj):
+                            raise ValueError("foreign corpus")
+                    elif not set(obj["doc_ids"]) <= chunk_ids:
+                        raise ValueError("foreign index")
+                    data = encode(_remap(obj, mapping))
                 target = stage / new_rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)

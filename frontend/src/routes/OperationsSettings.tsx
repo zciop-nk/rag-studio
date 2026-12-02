@@ -204,7 +204,7 @@ export function RegressionPanel({ pid, eid, comparable }: { pid: string; eid: st
   const [base, setBase] = useState("");
   const list = useQuery({ queryKey: ["evaluations", pid], queryFn: () => api.get<EvaluationListItem[]>(`/projects/${pid}/evaluations`) });
   const result = useMutation({ mutationFn: () => api.post<Regression>(`/projects/${pid}/regression`, { baseline_id: base, candidate_id: eid }) });
-  const choices = (list.data ?? []).filter((e) => e.id !== eid && comparable.includes(e.id));
+  const choices = (list.data ?? []).filter((e) => e.id !== eid && e.ended_at && e.executed === e.total && comparable.includes(e.id));
   return <Card title="회귀 검사">
     <p>이 결과가 기준 평가보다 악화된 문항을 찾아요. 같은 스냅샷·평가셋·지표 조건만 비교해요.</p>
     <SelectField id="regression-baseline" label="기준 평가" value={base} onChange={(e) => { setBase(e.target.value); result.reset(); }} options={[{ value: "", label: "기준 평가 선택" }, ...choices.map((e) => ({ value: e.id, label: e.id + " · " + new Date(e.created_at).toLocaleString("ko-KR") }))]} />

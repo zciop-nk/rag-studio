@@ -99,7 +99,8 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
     a = evaluations.get_evaluation(s, pid, baseline_id)
     b = evaluations.get_evaluation(s, pid, candidate_id)
     def condition(e: Any) -> tuple[Any, ...]:
-        return (e.dataset_id, e.split, e.snapshot_id, e.mode, e.k, e.metric_def_version, set(e.case_ids))
+        return (e.dataset_id, e.split, e.snapshot_id, e.mode, e.k, e.metric_def_version, set(e.case_ids),
+                e.preflight.get("conversation", {}), bool(e.preflight.get("conditions", {}).get("external")))
 
     if condition(a) != condition(b) or not a.ended_at or not b.ended_at:
         raise DomainError("REGRESSION_CONDITIONS", "완료된 동일 조건 평가끼리만 비교할 수 있어요", status_code=409)

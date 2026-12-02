@@ -1,0 +1,199 @@
+"""STEP12 실제 데이터 왕복, 사용처 및 운영 안전장치."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs, model_library, pipelines, project_archive
+from rag_studio.settings import Settings
+from rag_studio.storage.models_data import CaseResultRow, DocumentRevision, IndexRow, Snapshot
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "한글", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def drain(app):
+    jobs.run_pending(app.state.db, app.state.files)
+
+
+def data(response):
+    assert response.is_success, response.text
+    return response.json()["data"]
+
+
+def sample(client: TestClient, app) -> str:
+    pid = data(client.post("/api/v1/projects:sample"))["id"]
+    drain(app)
+    data(client.post(f"/api/v1/projects/{pid}/snapshots", json={}))
+    drain(app)
+    return pid
+
+
+def prepare(client: TestClient, app, pid: str) -> dict:
+    base = f"/api/v1/projects/{pid}"
+    spec = pipelines.guided_template("hash")
+    snap = data(client.get(base + "/snapshots"))[0]
+    spec["nodes"][0]["params"]["snapshot_id"] = snap["id"]
+    data(client.put(base + "/pipelines/default/draft", json=spec))
+    data(client.post(base + "/pipelines/default/versions", json={}))
+    data(client.post(base + "/indexes", json={}))
+    drain(app)
+    return data(client.post(base + "/pipelines/default:dry-run", json={"question": "연차 휴가"}))
+
+
+def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, app):
+    pid = sample(client, app)
+    original = prepare(client, app, pid)
+    assert original["status"] == "ok"
+    base = f"/api/v1/projects/{pid}"
+    res = client.post(base + ":export-project")
+    assert res.is_success, res.text
+    raw = res.content
+    manifest, _, files = project_archive.read(raw)
+    assert manifest["project_id"] == pid
+    assert any(n.endswith(".dense.npz") for n in files)
+    imported = data(client.post("/api/v1/projects:import", files={"file": ("project.rsproj", raw)}))
+    new = imported["project_id"]
+    assert new != pid
+    assert imported["archive_sha256"] == project_archive.sha(raw)
+    with app.state.db.session() as s:
+        def hashes(p):
+            return sorted(r.sha256 for r in s.scalars(select(DocumentRevision).where(DocumentRevision.project_id == p)))
+        assert hashes(pid) == hashes(new)
+        a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
+        b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
+        assert a.content_hash == b.content_hash and a.id != b.id
+    out = data(client.post(f"/api/v1/projects/{new}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
+    assert out["status"] == "ok"
+    def ranks(result):
+        return [[(c["rank"], c["text"], c["score"]) for c in st["candidates"]] for st in result["stages"]]
+    assert ranks(out) == ranks(original)
+    assert client.get(f"/api/v1/projects/{new}/sources/{data(client.get(base + '/sources'))[0]['id']}").status_code == 404
+    assert data(client.get(f"/api/v1/projects/{new}"))["budget_limit"] == 0
+
+
+def test_backup_restore_and_current_state_safety(client: TestClient, app):
+    pid = sample(client, app)
+    old = data(client.post(f"/api/v1/projects/{pid}:backup"))
+    downloaded = client.get(f"/api/v1/backups/{old['id']}/download")
+    assert project_archive.sha(downloaded.content) == old["sha256"]
+    data(client.patch(f"/api/v1/projects/{pid}", json={"name": "변경 후"}))
+    restored = data(client.post(f"/api/v1/backups/{old['id']}:restore", json={"confirm": True}))
+    assert restored["safety_backup"]["project_name"] == "변경 후"
+    assert restored["archive_sha256"] == old["sha256"]
+    assert data(client.get(f"/api/v1/projects/{pid}"))["name"] == "변경 후"
+    assert data(client.get(f"/api/v1/projects/{restored['project_id']}"))["name"] == old["project_name"]
+    assert len(data(client.get("/api/v1/backups"))) == 2
+
+
+def test_archive_tamper_traversal_and_busy(client: TestClient, app):
+    pid = sample(client, app)
+    raw = client.post(f"/api/v1/projects/{pid}:export-project").content
+    for path in ("rows.json", "../escape.txt"):
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(output, "w") as dst:
+            for name in src.namelist():
+                dst.writestr(name, b"corrupt" if path == name else src.read(name))
+            if path != "rows.json":
+                dst.writestr(path, b"escape")
+        r = client.post("/api/v1/projects:import", files={"file": ("bad.rsproj", output.getvalue())})
+        assert r.status_code == 422
+    assert len(data(client.get("/api/v1/projects"))) == 1
+    data(client.post(f"/api/v1/projects/{pid}/snapshots", json={}))
+    assert client.post(f"/api/v1/projects/{pid}:backup").status_code == 423
+
+
+def test_models_usage_hash_delete_and_reinstall(client: TestClient, app, monkeypatch, tmp_path: Path):
+    pid = sample(client, app)
+    base = f"/api/v1/projects/{pid}"
+    data(client.get(base + "/pipelines/default/draft"))
+    data(client.post(base + "/pipelines/default/versions", json={}))
+    # 실제 외부 모델 대신 명시적인 작은 파일 fixture: 다운로드·해시·사용처 계약을 검사한다.
+    fixture = tmp_path / "fixture.bin"
+    fixture.write_bytes(b"STEP12 hash fixture")
+    revision = "a" * 40
+    monkeypatch.setattr(model_library, "HfApi", lambda: SimpleNamespace(
+        model_info=lambda *args, **kw: SimpleNamespace(sha=revision, card_data=SimpleNamespace(license="fixture"))
+    ))
+    monkeypatch.setattr(model_library, "hf_hub_download", lambda *args, **kw: str(fixture))
+    assert client.post("/api/v1/models/onnx.e5_small_q8:download", json={"confirm": False}).status_code == 422
+    d = data(client.post("/api/v1/models/onnx.e5_small_q8:download", json={"confirm": True}))
+    assert d["artifact"]["revision"] == revision
+    assert d["usage"][0]["drafts"] and d["usage"][0]["versions"]
+    assert data(client.post("/api/v1/models/onnx.e5_small_q8:verify"))["valid"]
+    with app.state.db.session() as s:
+        sn = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
+        s.add(IndexRow(id="idx_fixture", project_id=pid, snapshot_id=sn.id, offline_hash="a" * 64,
+                       offline_spec=pipelines.guided_template(), status="ready",
+                       models=[{"model_id": model_library.MODEL_ID, "revision": revision}], chunk_count=1))
+    assert data(client.get("/api/v1/models"))["usage"][0]["indexes"][0]["id"] == "idx_fixture"
+    root = app.state.settings.data_dir / "models"
+    (root / model_library.MODEL / "tokenizer.json").write_bytes(b"bad")
+    assert not data(client.post("/api/v1/models/onnx.e5_small_q8:verify"))["valid"]
+    assert client.delete("/api/v1/models/onnx.e5_small_q8?confirm=false").status_code == 422
+    removed = data(client.delete("/api/v1/models/onnx.e5_small_q8?confirm=true"))
+    assert removed["artifact"] is None and removed["usage"][0]["indexes"][0]["status"] == "model_missing"
+    reinstalled = data(client.post("/api/v1/models/onnx.e5_small_q8:download", json={"confirm": True}))
+    assert reinstalled["usage"][0]["indexes"][0]["status"] == "ready"
+
+
+def test_environment_and_compute(client: TestClient, app):
+    db = data(client.post("/api/v1/storage/db:check"))
+    assert db["connected"]
+    if db["dialect"] == "sqlite":
+        assert db["journal_mode"] == "wal" and db["integrity_ok"] is True
+    else:
+        assert db["integrity_ok"] is None
+    assert data(client.get("/api/v1/system/resources"))["cpu_threads"] > 0
+    assert data(client.patch("/api/v1/settings/compute", json={"embedding_batch": 16}))["embedding_batch"] == 16
+    assert data(client.get("/api/v1/system/resources"))["embedding_batch"] == 16
+    assert pipelines._embedding_batch == 16
+    assert client.patch("/api/v1/settings/compute", json={"embedding_batch": 0}).status_code == 422
+    d = data(client.post("/api/v1/system:diagnose"))
+    assert d["checks"][0]["ok"] is True
+    assert app.state.settings.database_url not in json.dumps(d)
+
+
+def test_regression_from_real_evaluations(client: TestClient, app):
+    pid = sample(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = data(client.post(base + "/datasets", json={"name": "기준"}))["id"]
+    data(client.post(base + f"/datasets/{did}:import-sample"))
+    for c in data(client.get(base + f"/datasets/{did}/cases")):
+        data(client.patch(base + f"/cases/{c['id']}", json={"review_status": "reviewed"}))
+    frozen = data(client.post(base + f"/datasets/{did}:freeze"))["frozen"]["id"]
+    out = data(client.post(base + "/recommendations:experiment", json={"dataset_id": frozen, "split": "dev"}))
+    drain(app)
+    exp = data(client.get(base + f"/experiments/{out['experiment_id']}"))
+    ids = [c["evaluation_id"] for c in exp["candidates"]]
+    # 실제 실행 결과에서 의도적 악화 fixture를 명시적으로 만들고 검출한다.
+    with app.state.db.session() as s:
+        a = list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == ids[0])))
+        b = {r.case_id: r for r in s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == ids[1]))}
+        old = next(r for r in a if r.values["recall"]["status"] == "scored")
+        old.values = {**old.values, "recall": {"status": "scored", "value": 1.0}}
+        changed = b[old.case_id]
+        changed.values = {**changed.values, "recall": {"status": "scored", "value": 0.0}}
+        case_id = old.case_id
+    r = data(client.post(base + "/regression", json={"baseline_id": ids[0], "candidate_id": ids[1]}))
+    assert {"case_id": case_id, "metric": "recall", "before": 1.0, "after": 0.0} in r["worse"]
+    other = data(client.post("/api/v1/projects", json={"name": "다른 프로젝트"}))["id"]
+    assert client.post(f"/api/v1/projects/{other}/regression", json={"baseline_id": ids[0], "candidate_id": ids[1]}).status_code == 404
