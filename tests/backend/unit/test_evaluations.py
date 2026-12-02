@@ -14,6 +14,7 @@ from rag_studio.application import evaluations as evsvc
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
 from rag_studio.application import query as qsvc
+from rag_studio.runtime import llm
 from rag_studio.settings import Settings
 
 
@@ -315,11 +316,16 @@ def test_generation_and_judge_share_deadline(client: TestClient, app, monkeypatc
     assert client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec).is_success
     vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
     timeouts: list[float] = []
+    # 실제 OS 시계의 해상도·스케줄링에 의존하지 않고 생성에 2초가 걸린 상황을 재현한다.
+    clock = [100.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: clock[0])
 
     def handler(req: httpx.Request) -> httpx.Response:
         timeouts.append(req.extensions["timeout"]["read"])
         if len(timeouts) % 2 == 0:
+            clock[0] += 8.0
             raise httpx.ReadTimeout("판정 시간 초과", request=req)
+        clock[0] += 2.0
         return httpx.Response(
             200,
             json={"message": {"content": "근거에 따른 답변 [1]"}, "prompt_eval_count": 9, "eval_count": 3},
@@ -340,11 +346,12 @@ def test_generation_and_judge_share_deadline(client: TestClient, app, monkeypatc
     )
     assert sm["total"] > 0 and sm["executed"] == sm["total"]
     assert len(timeouts) == 2 * sm["total"]
-    assert all(0 < timeouts[i + 1] < timeouts[i] <= 10 for i in range(0, len(timeouts), 2))
+    assert timeouts == [10.0, 8.0] * sm["total"]
     assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]
     assert sm["metrics"]["abstention_accuracy"]["failed"] == sm["total"]
     cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
     assert all(c["failed"] and c["failure_reason"] == "TIMEOUT" for c in cases)
+    assert all(c["latency_ms"] == pytest.approx(10000) for c in cases)
 
 
 def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):

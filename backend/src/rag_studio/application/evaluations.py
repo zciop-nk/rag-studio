@@ -11,7 +11,6 @@ from __future__ import annotations
 import csv
 import io
 import math
-import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -291,7 +290,7 @@ def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
 def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confirm_cost: bool) -> CaseResultRow:
     """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
     gold = [Locator.model_validate(g) for g in case.gold_locators]
-    t0 = time.monotonic()
+    t0 = llm.monotonic()
     deadline = t0 + ev.limits.get("timeout_s", 30)
     out: dict[str, Any] | None = None
     sys_err: str | None = None
@@ -373,7 +372,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         except llm.LLMError as exc:
             sys_err = "TIMEOUT" if exc.code == "LLM_TIMEOUT" else exc.code
             jv = MetricValue.failed(sys_err)
-    if sys_err is None and time.monotonic() >= deadline:
+    if sys_err is None and llm.monotonic() >= deadline:
         sys_err = "TIMEOUT"
         if jv is not None:
             jv = MetricValue.failed(sys_err)
@@ -381,7 +380,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         # 마감 후 반환된 답변은 성공·보류로 해석하지 않는다.
         final, stages, evidence, citations = [], [], [], []
         answer_status = None
-    latency = (time.monotonic() - t0) * 1000
+    latency = (llm.monotonic() - t0) * 1000
 
     with s.no_autoflush:
         snap_revs = set(_snapshot_revs(s, ev))
