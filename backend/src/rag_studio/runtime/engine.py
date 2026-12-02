@@ -9,10 +9,11 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
-from . import filters
+from . import filters, reasoning
 from .bm25 import BM25Index
 from .dense import Embedder, VectorIndex, get_embedder
 from .fusion import rrf
@@ -99,6 +100,7 @@ def run_online(
     embedders: EmbedderFactory = get_embedder,
     *,
     checkpoint: Callable[[], None] | None = None,
+    history: list[str] | None = None,
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
     """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
@@ -143,10 +145,20 @@ def run_online(
             continue
         if node.type.startswith("answer."):
             continue  # 생성은 검색 후 별도 단계(runtime.generate)
-        if node.type == "query.expand":
+        if node.type in ("query.expand", "query.context", "query.decompose"):
             base = queries[_producer(spec, nid, "query")[0]]
-            queries[nid] = expand_queries(base[0], p.max_queries)
-            notes.append({"kind": "queries", "stage": nid, "queries": queries[nid]})
+            if node.type == "query.context":
+                rewritten, detail = reasoning.rewrite(base[0], history or [], p.max_turns)
+                queries[nid] = [rewritten, *base[1:]]
+                notes.append({"kind": "context", "stage": nid, "original": base[0], "rewritten": rewritten, **detail})
+            elif node.type == "query.decompose":
+                sub = [q for v in base for q in reasoning.decompose(v, p.max_queries)]
+                queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]
+                notes.append({"kind": "queries", "stage": nid, "queries": queries[nid], "experimental": True})
+            else:
+                sub = [q for v in base for q in expand_queries(v, p.max_queries)]
+                queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]
+                notes.append({"kind": "queries", "stage": nid, "queries": queries[nid]})
             continue
         qsrc = _producer(spec, nid, "query")
         qs = queries[qsrc[0]] if qsrc else [question]
@@ -154,6 +166,39 @@ def run_online(
             idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
             results[nid] = multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+        elif node.type in ("retrieve.adaptive", "retrieve.multihop"):
+            idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
+            ranked = [multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)]
+            trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
+            if node.type == "retrieve.adaptive":
+                if len(ranked[0]) < p.min_hits:
+                    extra = [q for q in expand_queries(qs[0], 2) if q not in qs]
+                    if extra:
+                        hits = multi(extra, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                        ranked.append(hits)
+                        trace.append({"queries": extra, "ids": [cid for cid, _ in hits]})
+            else:
+                seen_queries = set(qs)
+                for _ in range(1, p.max_hops):
+                    extra_query = next(
+                        (
+                            link
+                            for cid, _ in ranked[-1]
+                            if (link := reasoning.linked_query(art.corpus[cid].text)) and link not in seen_queries
+                        ),
+                        None,
+                    )
+                    if extra_query is None:
+                        break
+                    seen_queries.add(extra_query)
+                    hits = multi([extra_query], lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                    ranked.append(hits)
+                    trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})
+            results[nid] = (
+                ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
+            )
+            stype[nid] = ScoreType.BM25 if len(ranked) == 1 and len(qs) == 1 else ScoreType.RRF
+            notes.append({"kind": "reasoning_steps", "stage": nid, "steps": trace, "experimental": True})
         elif node.type == "retrieve.dense":
             src = _producer(spec, nid, "dense_index")[0]
             vi, emb = art.dense[src], embedders(_dense_param(spec, src))
@@ -179,6 +224,26 @@ def run_online(
             results[nid] = [(c, score[c]) for c in kept]
             stype[nid] = stype[src]
             notes.append({"kind": "expansions", "stage": nid, "groups": groups})
+        elif node.type == "filter.temporal":
+            period = reasoning.temporal(question, date.fromisoformat(p.reference_date) if p.reference_date else None)
+            src = _producer(spec, nid, "candidates")[0]
+            revisions = {cid: str(art.corpus[cid].meta.get("revision_id", "")) for cid, _ in results[src]}
+            kept, dropped = reasoning.filter_time(list(revisions), revisions, p.validity, period)
+            keep = set(kept)
+            results[nid] = [(cid, score) for cid, score in results[src] if cid in keep]
+            stype[nid] = stype[src]
+            notes.append(
+                {
+                    "kind": "temporal",
+                    "stage": nid,
+                    "period": [d.isoformat() for d in period] if period else None,
+                    "reference_date": p.reference_date or None,
+                    "warning": None if period else "시간 조건 없음 또는 해석 불가 — 필터 미적용",
+                    "dropped": dropped,
+                    "potential_conflicts": reasoning.conflicts([revisions[cid] for cid in kept], p.validity, period),
+                }
+            )
+            notes += [{**d, "kind": "filter_dropped", "stage": nid} for d in dropped]
         elif node.type == "filter.meta":
             src = _producer(spec, nid, "candidates")[0]
             meta = {c: art.corpus[c].meta for c, _ in results[src] if c in art.corpus}

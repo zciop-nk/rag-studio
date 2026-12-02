@@ -35,7 +35,7 @@ from .projects import get_project
 PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
 TEMPLATE = PKG_ROOT / "export_template"
 RUNTIME_FILES = sorted(p.name for p in (PKG_ROOT / "runtime").glob("*.py"))
-NEEDS_TEXT = ("rerank.", "expand.parent")
+NEEDS_TEXT = ("rerank.", "expand.parent", "retrieve.multihop")
 BASE_DEPS = ("fastapi", "uvicorn", "pydantic", "numpy", "httpx")
 KIWI_DEPS = ("kiwipiepy", "kiwipiepy_model")
 ONNX_DEPS = ("onnxruntime", "tokenizers", "huggingface_hub")
