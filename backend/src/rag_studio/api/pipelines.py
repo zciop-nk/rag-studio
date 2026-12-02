@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..application import pipelines as svc
+from ..application import versions as versions_svc
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime.nodes import validate_spec
@@ -116,3 +117,17 @@ def list_indexes(pid: str, s: DB) -> dict[str, Any]:
     get_project(s, pid)
     rows = s.scalars(select(IndexRow).where(IndexRow.project_id == pid).order_by(IndexRow.created_at.desc()))
     return {"data": [svc.index_out(r) for r in rows]}
+
+
+@router.get("/projects/{pid}/pipelines/{pl}/versions/{a}/diff/{b}")
+def version_diff(pid: str, pl: str, a: str, b: str, s: DB) -> dict[str, Any]:
+    """P06: 설정 차이 + 같은 조건(평가셋·split·스냅샷·k·지표 정의)에서 둘 다 평가된 결과."""
+    svc.get_pipeline(s, pid, pl)
+    return {"data": versions_svc.diff(s, pid, a, b)}
+
+
+@router.post("/projects/{pid}/pipelines/{pl}/versions/{vid}:restore", status_code=201)
+def restore_version(pid: str, pl: str, vid: str, s: DB) -> dict[str, Any]:
+    """되돌리기: 이 버전의 사본을 새 버전으로 만들어 활성화한다(이력은 지우지 않는다)."""
+    svc.get_pipeline(s, pid, pl)
+    return {"data": versions_svc.restore(s, pid, vid)}

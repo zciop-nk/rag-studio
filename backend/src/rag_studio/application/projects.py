@@ -12,12 +12,9 @@ from sqlalchemy.orm import Session
 
 from ..domain.projects import (
     NameCheck,
-    NextAction,
-    Overview,
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
-    StageStatus,
     clean_name,
 )
 from ..errors import DomainError, NotFoundError
@@ -223,42 +220,3 @@ def source_count(s: Session, pid: str) -> int:
     from .sources import document_count
 
     return document_count(s, pid)
-
-
-def overview(s: Session, files: FileStore | None, pid: str) -> Overview:
-    p = get_project(s, pid)
-    n_src = source_count(s, pid)
-    base = f"/projects/{pid}"
-    if n_src == 0:
-        nxt = NextAction(
-            kind="add_sources",
-            label="자료 추가하기",
-            reason="아직 자료가 없어요 — 문서를 넣어야 구성을 시작할 수 있어요",
-            href=f"{base}/sources",
-        )
-    else:
-        nxt = NextAction(
-            kind="configure_pipeline",
-            label="파이프라인 구성하기",
-            reason=f"자료 {n_src}개가 있어요 — 검색·답변 구성을 만들 차례예요",
-            href=f"{base}/builder",
-        )
-    stages = [
-        StageStatus(
-            key="sources",
-            label="자료",
-            status="done" if n_src else "todo",
-            detail=f"{n_src}개" if n_src else "아직 없음",
-        ),
-        StageStatus(key="pipeline", label="구성", status="todo", detail="아직 없음"),
-        StageStatus(key="dataset", label="평가셋", status="todo", detail="아직 없음"),
-        StageStatus(key="evaluation", label="평가", status="todo", detail="아직 없음"),
-        StageStatus(key="export", label="내보내기", status="todo", detail="아직 없음"),
-    ]
-    return Overview(
-        project=to_out(p),
-        next_action=nxt,
-        change_summary="기준 평가를 실행하면 이후 변화를 여기서 보여줘요",
-        stages=stages,
-        source_count=n_src,
-    )

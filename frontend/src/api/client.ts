@@ -115,12 +115,27 @@ export interface StageStatus {
   detail: string;
 }
 
+export interface ChangeSummary {
+  comparable: boolean;
+  sentence: string;
+  metric: string | null;
+  before: number | null;
+  after: number | null;
+  eligible_before: number | null;
+  eligible_after: number | null;
+  evaluation_ids: string[];
+  conditions: Record<string, unknown> | null;
+}
+
 export interface Overview {
   project: Project;
   next_action: NextAction;
   change_summary: string;
+  change: ChangeSummary;
   stages: StageStatus[];
   source_count: number;
+  active_version: { id: string; seq: number; note: string | null; config_hash: string } | null;
+  recent_jobs: { id: string; kind: string; status: JobStatus; created_at: string }[];
 }
 
 export interface GeneralSettings {
@@ -625,4 +640,27 @@ export interface ExperimentCompare {
   seed: number;
   counts: { improved: number; worsened: number; same: number };
   cases: { case_id: string; seq: number | null; question: string | null; a: number; b: number; change: "improved" | "worsened" | "same" }[];
+}
+
+// ---------------------------------------------------------------- 버전 비교 (P06)
+
+export interface SpecChange {
+  kind: "node_added" | "node_removed" | "type_changed" | "param_changed" | "edge_added" | "edge_removed" | "lane_changed";
+  node: string;
+  path?: string;
+  a: unknown;
+  b: unknown;
+}
+
+export interface VersionDiff {
+  a: { id: string; seq: number; config_hash: string; note: string | null; created_at: string };
+  b: { id: string; seq: number; config_hash: string; note: string | null; created_at: string };
+  same_config: boolean;
+  changes: SpecChange[];
+  results: {
+    condition: { dataset_id: string; split: string | null; snapshot_id: string; k: number; metric_def_version: string; mode: string };
+    a: { evaluation_id: string; metrics: Record<string, MetricResultInfo> };
+    b: { evaluation_id: string; metrics: Record<string, MetricResultInfo> };
+  }[];
+  experiments: { id: string; name: string }[];
 }

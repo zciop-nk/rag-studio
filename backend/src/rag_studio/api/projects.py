@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy.orm import Session
 
+from ..application import overview as overview_svc
 from ..application import projects as svc
 from ..domain.projects import NameCheck, Overview, ProjectCreate, ProjectOut, ProjectUpdate
 from ..errors import DomainError
@@ -108,7 +109,7 @@ def duplicate(pid: str, s: DB, fs: FS) -> dict[str, ProjectOut]:
 
 @router.get("/projects/{pid}/overview")
 def overview(pid: str, s: DB, fs: FS) -> dict[str, Overview]:
-    return {"data": svc.overview(s, fs, pid)}
+    return {"data": overview_svc.overview(s, pid)}
 
 
 @router.get("/trash/projects")
