@@ -7,10 +7,11 @@ import platform
 import shutil
 import socket
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError
@@ -34,10 +35,8 @@ def resources(root: Path) -> dict[str, Any]:
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):  # type: ignore[attr-defined]
             ram = int(m.total)
     elif hasattr(os, "sysconf"):
-        try:
+        with suppress(OSError, ValueError):
             ram = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
-        except (OSError, ValueError):
-            pass
     root.mkdir(parents=True, exist_ok=True)
     disk = shutil.disk_usage(root)
     return {"cpu_threads": os.cpu_count(), "ram_bytes": ram, "gpu": None, "disk_free": disk.free,

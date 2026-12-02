@@ -20,7 +20,7 @@ from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime.dense import index_from_bytes, index_to_bytes
 from ..secret_patterns import PATTERNS
-from ..storage.db import Base, Database, Project
+from ..storage.db import Base, Database
 from ..storage.files import LocalFileStore, StorageError, project_key
 from . import jobs, model_library, projects
 
@@ -157,7 +157,9 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
             if sha(files[key.split("/", 2)[2]]) != rev["sha256"]:
                 raise ValueError("source hash")
         return m, rows, files
-    except (zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StorageError) as e:
+    except (
+        zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StorageError
+    ) as e:
         raise DomainError("ARCHIVE_INVALID", "파일 형식·해시·프로젝트 참조를 확인하지 못했어요", status_code=422) from e
 
 
@@ -249,7 +251,9 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                     raise ValueError("unknown index")
                 if parts[0] == "parsed" and parts[1] not in revision_ids:
                     raise ValueError("unknown revision")
-                if parts[0] == "sources" and (parts[1] not in document_ids or parts[2].split(".")[0] not in revision_ids):
+                if parts[0] == "sources" and (
+                    parts[1] not in document_ids or parts[2].split(".")[0] not in revision_ids
+                ):
                     raise ValueError("unknown source")
                 new_rel = _path(rel, mapping)
                 if rel == "project.json":

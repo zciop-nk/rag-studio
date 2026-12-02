@@ -118,7 +118,9 @@ def download(root: Path) -> dict[str, Any]:
 
 def ensure_idle(s: Session) -> None:
     if s.scalar(select(Job.id).where(Job.status.in_(("queued", "running"))).limit(1)):
-        raise DomainError("OPERATIONS_BUSY", "진행 중인 작업이 있어요. 완료 또는 취소 후 다시 시도하세요", status_code=423)
+        raise DomainError(
+            "OPERATIONS_BUSY", "진행 중인 작업이 있어요. 완료 또는 취소 후 다시 시도하세요", status_code=423
+        )
 
 
 def remove(s: Session, root: Path) -> None:

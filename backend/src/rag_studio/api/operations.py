@@ -163,7 +163,9 @@ def restore(bid: str, body: Confirm, request: Request) -> dict[str, Any]:
 @router.post("/projects/{pid}:export-project")
 def export_project(pid: str, s: DB, request: Request) -> Response:
     raw = archive.capture(s, local(request), pid)
-    return Response(raw, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{pid}.rsproj"'})
+    return Response(
+        raw, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{pid}.rsproj"'}
+    )
 
 
 @router.post("/projects:import", status_code=201)
