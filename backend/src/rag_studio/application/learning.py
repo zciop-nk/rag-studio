@@ -46,7 +46,11 @@ def glossary() -> dict[str, Any]:
 def concept(term: str) -> dict[str, Any]:
     for key, entry in glossary().items():
         if term == key or term in entry.get("aliases", []):
-            return {"key": key, **entry}
+            return {
+                "key": key,
+                **entry,
+                "related_terms": [{"key": k, "label": glossary()[k]["term"]} for k in entry.get("related", [])],
+            }
     raise NotFoundError("개념")
 
 
@@ -131,7 +135,7 @@ def candidates_for(stats: dict[str, Any], profile: str) -> dict[str, Any]:
 
     def spec(variant: str) -> dict[str, Any]:
         quick = variant == "fast"
-        nodes = [
+        nodes: list[dict[str, Any]] = [
             {"id": "src", "type": "source.snapshot", "params": {"snapshot_id": sid}},
             {"id": "bm25_idx", "type": "index.bm25", "params": {"tokenizer": "char_bigram" if quick else tokenizer}},
             {"id": "q", "type": "query.input", "params": {}},
@@ -146,7 +150,13 @@ def candidates_for(stats: dict[str, Any], profile: str) -> dict[str, Any]:
                 {"id": "sparse", "type": "retrieve.sparse", "params": {"k": wide}},
                 {"id": "fuse", "type": "fuse.rrf", "params": {"k": 60, "top": 10 if variant == "balanced" else wide}},
             ]
-            edges += [["src", "sparse_idx"], ["sparse_idx", "sparse"], ["q", "sparse"], ["bm25", "fuse"], ["sparse", "fuse"]]
+            edges += [
+                ["src", "sparse_idx"],
+                ["sparse_idx", "sparse"],
+                ["q", "sparse"],
+                ["bm25", "fuse"],
+                ["sparse", "fuse"],
+            ]
             offline.append("sparse_idx")
             online += ["sparse", "fuse"]
         if variant == "quality":
@@ -210,8 +220,7 @@ def recommend(s: Session, pid: str, snapshot_id: str | None, profile: str) -> di
 
 def _local_only(raw: dict[str, Any]) -> bool:
     return not any(
-        n["type"] == "index.dense" and n["params"].get("embedder", "onnx.e5_small_q8") != "hash"
-        for n in raw["nodes"]
+        n["type"] == "index.dense" and n["params"].get("embedder", "onnx.e5_small_q8") != "hash" for n in raw["nodes"]
     )
 
 
@@ -253,7 +262,9 @@ def prepare_experiment(
         raise DomainError("NO_GOLD", "검색 비교에는 정답 근거를 지정한 문항이 필요해요", status_code=409)
     p = pipelines.get_pipeline(s, pid)
     e = experiments.create(
-        s, pid, {"name": name, "dataset_id": d.id, "split": split, "snapshot_id": snapshot_id, "mode": "retrieve", "k": 5}
+        s,
+        pid,
+        {"name": name, "dataset_id": d.id, "split": split, "snapshot_id": snapshot_id, "mode": "retrieve", "k": 5},
     )
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
     vids = []

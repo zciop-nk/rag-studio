@@ -30,6 +30,7 @@ export function SourcesPage() {
   const [drag, setDrag] = useState(false);
   const [maxChars, setMaxChars] = useState("800");
   const [suggest, setSuggest] = useState(true);
+  const [snapshotJob, setSnapshotJob] = useState<string | null>(null);
 
   const docs = useQuery({
     queryKey: ["sources", pid],
@@ -42,6 +43,8 @@ export function SourcesPage() {
     refetchInterval: () => ((docs.data ?? []).some((d) => d.status === "pending") ? 1500 : false),
   });
   const snapshots = useQuery({ queryKey: ["snapshots", pid], queryFn: () => api.get<SnapshotInfo[]>(`/projects/${pid}/snapshots`) });
+  const snapshotProgress = useQuery({ queryKey: ["snapshot-progress", pid, snapshotJob], enabled: !!snapshotJob, queryFn: () => api.get<{ status: string }>(`/jobs/${snapshotJob}`), refetchInterval: (q) => q.state.data && !["queued", "running"].includes(q.state.data.status) ? false : 800 });
+  useEffect(() => { if (snapshotProgress.data?.status === "succeeded") void qc.invalidateQueries({ queryKey: ["snapshots", pid] }); }, [snapshotProgress.data?.status, qc, pid]);
   // 처리 중 개수가 바뀌면(특히 0이 되는 순간) 품질 이슈·개요를 마지막으로 다시 불러온다
   const pendingCount = (docs.data ?? []).filter((d) => d.status === "pending").length;
   useEffect(() => {
@@ -95,7 +98,8 @@ export function SourcesPage() {
   });
   const snapshot = useMutation({
     mutationFn: () => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: { max_chars: Number(maxChars) } }),
-    onSuccess: () => {
+    onSuccess: (r) => {
+      setSnapshotJob(r.job_id);
       toast({ tone: "neutral", message: "스냅샷을 만드는 중이에요 — 끝나면 목록에 나타나요.", action: { label: "실행 이력 보기", onClick: () => nav(`/projects/${pid}/jobs`) } });
       window.setTimeout(() => qc.invalidateQueries({ queryKey: ["snapshots", pid] }), 1500);
     },

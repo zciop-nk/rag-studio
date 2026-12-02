@@ -249,7 +249,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                     );
                   })}
                 </div>
-                <div className="row wrap">{(catalog.data ?? []).map((m) => <span key={m.id}>{METRIC_LABEL[m.id] ?? m.id}<HelpButton term={`metric.${m.id}`} label={METRIC_LABEL[m.id] ?? m.id} /></span>)}</div>
+                <details><summary>평가 지표 설명</summary><div className="row wrap">{(catalog.data ?? []).map((m) => <span key={m.id}>{METRIC_LABEL[m.id] ?? m.id}<HelpButton term={`metric.${m.id}`} label={`지표 ${m.id}`} /></span>)}</div></details>
               </div>
               {metrics.includes("faithfulness_judge") && (
                 <div className="grid-cols-2">

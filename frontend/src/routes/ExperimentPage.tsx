@@ -33,11 +33,11 @@ export function ExperimentPage() {
   const toast = useToast();
   const [search] = useSearchParams();
   const preparationId = search.get("prepare");
-  const preparation = useQuery({ queryKey: ["job", preparationId], enabled: !!preparationId, queryFn: () => api.get<JobInfo>(`/jobs/${preparationId}`), refetchInterval: (q) => q.state.data && TERMINAL.has(q.state.data.status) ? false : 1000 });
+  const preparation = useQuery({ queryKey: ["learning-preparation", pid, xid, preparationId], enabled: !!preparationId, queryFn: async () => { const j = await api.get<JobInfo>(`/jobs/${preparationId}`); if (j.project_id !== pid || j.kind !== "learning.compare" || j.params.experiment_id !== xid) throw new Error("이 실험의 준비 작업이 아니에요."); return j; }, refetchInterval: (q) => q.state.error || q.state.data && TERMINAL.has(q.state.data.status) ? false : 1000 });
   const exp = useQuery({
     queryKey: ["experiment", pid, xid],
     queryFn: () => api.get<ExperimentSummary>(`/projects/${pid}/experiments/${xid}`),
-    refetchInterval: (q) => (preparationId && (!preparation.data || !TERMINAL.has(preparation.data.status) || (preparation.data.status === "succeeded" && (q.state.data?.candidates.length ?? 0) < 3)) || q.state.data?.candidates.some((c) => !TERMINAL.has(c.status)) ? 1500 : false),
+    refetchInterval: (q) => (preparationId && !preparation.isError && (!preparation.data || !TERMINAL.has(preparation.data.status) || (preparation.data.status === "succeeded" && (q.state.data?.candidates.length ?? 0) < 3)) || q.state.data?.candidates.some((c) => !TERMINAL.has(c.status)) ? 1500 : false),
   });
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<PipelineVersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const [newVersion, setNewVersion] = useState<string | null>(null);
@@ -110,6 +110,7 @@ export function ExperimentPage() {
 
   return (
     <div className="page page--wide">
+      {preparationId && preparation.isError && <Notice tone="err">{errorMessage(preparation.error)}</Notice>}
       {preparationId && preparation.data && preparation.data.status !== "succeeded" && <Notice tone={TERMINAL.has(preparation.data.status) ? "err" : "progress"}>{TERMINAL.has(preparation.data.status) ? `비교 준비 실패: ${preparation.data.error?.message ?? preparation.data.status}` : "색인을 준비하고 비교 평가를 접수하는 중이에요."} <Link to={`/projects/${pid}/jobs`}>실행 이력</Link></Notice>}
       <p className="muted">
         <Link to={`/projects/${pid}/experiments`}>실험</Link> / {e.name}

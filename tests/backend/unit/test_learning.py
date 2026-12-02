@@ -1,0 +1,165 @@
+"""STEP 11 추천·도움말·실제 비교 계약."""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import evaluations, jobs, learning, pipelines
+from rag_studio.runtime.nodes import REGISTRY, validate_spec
+from rag_studio.settings import Settings
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def drain(app) -> None:
+    jobs.run_pending(app.state.db, app.state.files)
+
+
+def ready(client: TestClient, app) -> str:
+    pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
+    drain(app)
+    assert client.post(f"/api/v1/projects/{pid}/snapshots", json={}).is_success
+    drain(app)
+    return pid
+
+
+def frozen_dataset(client: TestClient, base: str) -> str:
+    did = client.post(f"{base}/datasets", json={"name": "기준"}).json()["data"]["id"]
+    assert client.post(f"{base}/datasets/{did}:import-sample").is_success
+    for case in client.get(f"{base}/datasets/{did}/cases").json()["data"]:
+        assert client.patch(f"{base}/cases/{case['id']}", json={"review_status": "reviewed"}).is_success
+    return client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+
+
+def test_glossary_covers_all_registered_nodes_parameters_metrics():
+    entries = learning.glossary()
+    aliases = [alias for entry in entries.values() for alias in entry["aliases"]]
+    required = {
+        *(f"node.{n}" for n in REGISTRY),
+        *(f"param.{n}.{p}" for n, node in REGISTRY.items() for p in node.schema().get("properties", {})),
+        *(f"metric.{m['id']}" for m in evaluations.METRIC_CATALOG),
+    }
+    assert len(aliases) == len(set(aliases))
+    assert required <= set(aliases)
+    for term in required:
+        entry = learning.concept(term)
+        assert all(entry[k] for k in ("term", "short", "analogy", "when_to_change"))
+        assert set(entry["related"]) <= entries.keys()
+    assert learning.concept("param.fuse.rrf.k")["key"] == "rrf_k"
+    assert learning.concept("param.retrieve.bm25.k")["key"] == "top_k"
+
+
+@pytest.mark.parametrize("language", ["ko", "en", "mixed", "unknown"])
+@pytest.mark.parametrize("profile", ["unknown", "low", "normal"])
+@pytest.mark.parametrize("table", [True, False])
+def test_recommendation_is_deterministic_and_executable(language, profile, table):
+    stats = {
+        "snapshot_id": "snap_fixture",
+        "documents": 3,
+        "revisions": 3,
+        "revised_documents": 0,
+        "chunks": 20,
+        "sampled_chunks": 20,
+        "language": language,
+        "table_signal": table,
+    }
+    result = learning.candidates_for(stats, profile)
+    assert result == learning.candidates_for(stats, profile)
+    assert result["rule_version"] and len(result["candidates"]) == 3
+    assert result["recommended"] == ("fast" if profile == "low" else "balanced")
+    parsed = [pipelines.parse_spec(c["spec"]) for c in result["candidates"]]
+    assert len({spec.config_hash() for spec in parsed}) == 3
+    assert all(not validate_spec(spec) for spec in parsed)
+    assert all(c["cost_est"] == 0 and c["tradeoffs"] for c in result["candidates"])
+    balanced = result["candidates"][1]["spec"]
+    tokenizer = next(n["params"]["tokenizer"] for n in balanced["nodes"] if n["id"] == "bm25_idx")
+    assert tokenizer == ("kiwi" if language in ("ko", "mixed") else "char_bigram")
+    width = next(n["params"]["k"] for n in balanced["nodes"] if n["id"] == "bm25")
+    assert width == (15 if profile == "low" else 30 if table else 20)
+
+
+def test_learning_api_isolation_and_empty(client: TestClient, app):
+    pid = ready(client, app)
+    other = client.post("/api/v1/projects", json={"name": "다른 프로젝트"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    assert client.get("/api/v1/glossary/metric.recall").json()["data"]["key"] == "recall"
+    assert client.get("/api/v1/glossary/not-a-concept").status_code == 404
+    assert client.get(f"{base}/insights", params={"term": "metric.recall"}).json()["data"]["metric"] is None
+    rec = client.post(f"{base}/recommendations", json={}).json()["data"]
+    assert rec == client.post(f"{base}/recommendations", json={}).json()["data"]
+    assert rec["stats"]["chunks"] > 0 and rec["stats"]["documents"] > 0
+    other_base = f"/api/v1/projects/{other}"
+    assert client.post(f"{other_base}/recommendations", json={}).status_code == 422
+    assert client.post(f"{other_base}/recommendations", json={"snapshot_id": rec["stats"]["snapshot_id"]}).status_code == 404
+    assert client.get("/api/v1/projects/not-real/insights", params={"term": "metric.recall"}).status_code == 404
+
+
+def test_three_real_candidates_and_report_metric_identity(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
+    req = {"dataset_id": did, "split": "dev"}
+    assert client.post(f"{base}/recommendations:experiment", json=req | {"split": "test"}).status_code == 422
+    r = client.post(f"{base}/recommendations:experiment", json=req)
+    assert r.status_code == 202, r.text
+    out = r.json()["data"]
+    assert len(out["version_ids"]) == 3
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]
+    assert job["status"] == "succeeded", job
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert len(exp["candidates"]) == 3
+    assert all(c["status"] == "succeeded" and c["executed"] == c["total"] > 0 for c in exp["candidates"])
+    assert exp["fixed"]["split"] == "dev"
+    for candidate in exp["candidates"]:
+        eid = candidate["evaluation_id"]
+        report = client.get(f"{base}/evaluations/{eid}").json()["data"]
+        for m in report["metrics"]:
+            insight = client.get(f"{base}/insights", params={"term": f"metric.{m}", "evaluation_id": eid})
+            assert insight.is_success, insight.text
+            assert insight.json()["data"]["metric"] == report["metrics"][m]
+            assert insight.json()["data"]["evaluation_id"] == eid
+    other = client.post("/api/v1/projects", json={"name": "다른 프로젝트"}).json()["data"]["id"]
+    eid = exp["candidates"][0]["evaluation_id"]
+    assert client.get(
+        f"/api/v1/projects/{other}/insights", params={"term": "metric.recall", "evaluation_id": eid}
+    ).status_code == 404
+    assert client.get(f"{base}/pipelines/default/draft").json()["data"] == draft
+    assert len(client.get(f"{base}/pipelines/default/versions").json()["data"]) == 3
+
+
+def test_parameter_experiment_uses_saved_draft_and_preserves_it(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    rec = client.post(f"{base}/recommendations", json={}).json()["data"]
+    raw = rec["candidates"][0]["spec"]
+    draft = client.put(f"{base}/pipelines/default/draft", json=raw).json()["data"]
+    variants = learning.parameter_variants(raw, "bm25", "k")
+    values = [
+        next(n["params"]["k"] for n in c["spec"]["nodes"] if n["id"] == "bm25") for c in variants
+    ]
+    assert len(set(values)) == 3 and 10 in values
+    req = {"dataset_id": did, "split": "dev", "node_id": "bm25", "parameter": "k", "etag": draft["etag"]}
+    assert client.post(f"{base}/learning:experiment", json=req | {"etag": draft["etag"] + 1}).status_code == 409
+    r = client.post(f"{base}/learning:experiment", json=req)
+    assert r.is_success, r.text
+    drain(app)
+    out = r.json()["data"]
+    assert client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]["status"] == "succeeded"
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert len(exp["candidates"]) == 3 and all(c["status"] == "succeeded" for c in exp["candidates"])
+    assert client.get(f"{base}/pipelines/default/draft").json()["data"] == draft

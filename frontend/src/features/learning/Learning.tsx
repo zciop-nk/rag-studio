@@ -14,6 +14,7 @@ interface Concept {
   analogy: string;
   when_to_change: string;
   related: string[];
+  related_terms: { key: string; label: string }[];
 }
 interface Insights {
   evaluation_id: string | null;
@@ -74,14 +75,14 @@ export function HelpButton({ term, label, evaluationId, parameter }: { term: str
     mutationFn: (choice: Choice) => api.post<Comparison>(`/projects/${pid}/learning:experiment`, { ...choice, ...parameter }),
     onSuccess: (r) => { setActive(null); nav(`/projects/${pid}/experiments/${r.experiment_id}?prepare=${r.job_id}`); },
   });
-  return <Dialog.Root open={active !== null} onOpenChange={(open) => { setActive(open ? term : null); setCompare(false); create.reset(); }}>
+  return <Dialog.Root open={active !== null} onOpenChange={(open) => { if (create.isPending) return; setActive(open ? term : null); setCompare(false); create.reset(); }}>
     <Dialog.Trigger asChild><Button variant="ghost" size="sm" className="learning-help" aria-label={`${label} 도움말`} title={`${label} 도움말`}>?</Button></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Overlay className="modal__overlay" />
       <Dialog.Content className="learning-drawer">
         <div className="row learning-drawer-head">
           <Dialog.Title className="modal__title">{concept.data?.term ?? "개념 도움말"}</Dialog.Title>
-          <Dialog.Close asChild><Button size="sm" aria-label="개념 도움말 닫기">닫기</Button></Dialog.Close>
+          <Dialog.Close asChild><Button size="sm" disabled={create.isPending} aria-label="개념 도움말 닫기">닫기</Button></Dialog.Close>
         </div>
         <Dialog.Description className="muted">개념을 이해하고 실제 프로젝트 결과와 연결해요.</Dialog.Description>
         {concept.isLoading ? <Spinner /> : concept.isError ? <Notice tone="err">{errorMessage(concept.error)}</Notice> : concept.data && <div className="learning-stack">
@@ -101,7 +102,7 @@ export function HelpButton({ term, label, evaluationId, parameter }: { term: str
             {compare && <ExperimentChoice pid={pid} submit={(choice) => create.mutate(choice)} pending={create.isPending} error={create.error} />}
           </section>}
           {pid && (!parameter || active !== term) && <Link to={`/projects/${pid}/experiments`}>실험에서 비교하기</Link>}
-          {!!concept.data.related.length && <section><h3 className="section-title">관련 개념</h3><div className="row wrap">{concept.data.related.map((r) => <Button key={r} size="sm" onClick={() => { setActive(r); setCompare(false); }}>{r}</Button>)}</div></section>}
+          {!!concept.data.related_terms.length && <section><h3 className="section-title">관련 개념</h3><div className="row wrap">{concept.data.related_terms.map((r) => <Button key={r.key} size="sm" onClick={() => { setActive(r.key); setCompare(false); }}>{r.label}</Button>)}</div></section>}
         </div>}
       </Dialog.Content>
     </Dialog.Portal>
@@ -109,6 +110,7 @@ export function HelpButton({ term, label, evaluationId, parameter }: { term: str
 }
 
 type Profile = "unknown" | "low" | "normal";
+const LANGUAGES: Record<string, string> = { ko: "한국어", en: "영어", mixed: "혼합", unknown: "미확인" };
 interface Recommendation {
   rule_version: string;
   profile: Profile;
@@ -137,14 +139,14 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   });
   return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="추천 구성" description="규칙 기반 출발점 · 실제 성능은 평가로 확인하세요." footer={<>
     <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
-    <Button variant="primary" disabled={!selected || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
+    <Button variant="primary" disabled={!selected || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
   </>}>
     <div className="learning-stack">
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
       {rec.isFetching ? <Spinner label="스냅샷 통계 분석 중" /> : rec.isError ? <Notice tone="err">{errorMessage(rec.error)} <Link to={`/projects/${pid}/sources`}>자료 확인</Link></Notice> : r && <>
         <Card title={`자료 분석 · 규칙 v${r.rule_version}`}>
           <p>자료 {r.stats.documents}개 · 청크 {r.stats.chunks}개 · 표 신호 {r.stats.table_signal ? "있음" : "미발견"} · 개정 리비전 문서 {r.stats.revised_documents}개</p>
-          <p className="muted">언어 추정: {{ko:"한국어",en:"영어",mixed:"혼합",unknown:"미확인"}[r.stats.language] ?? r.stats.language} · 청크 {r.stats.sampled_chunks}개 분석. 자원은 자동 측정하지 않아요.</p>
+          <p className="muted">언어 추정: {LANGUAGES[r.stats.language] ?? r.stats.language} · 청크 {r.stats.sampled_chunks}개 분석. 자원은 자동 측정하지 않아요.</p>
         </Card>
         {r.warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
         <div role="radiogroup" aria-label="추천 구성 선택" className="learning-stack">

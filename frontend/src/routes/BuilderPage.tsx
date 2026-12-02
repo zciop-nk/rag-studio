@@ -18,7 +18,7 @@ export function BuilderPage() {
   const types = useQuery({ queryKey: ["node-types"], queryFn: () => api.get<NodeTypeInfo[]>("/node-types"), staleTime: Infinity });
   if (draft.isLoading || types.isLoading) return <Spinner />;
   if (draft.isError || types.isError || !draft.data || !types.data) return <Notice tone="err">{errorMessage(draft.error ?? types.error)}</Notice>;
-  return <BuilderEditor key={draft.data.etag} pid={pid} draft={draft.data} types={types.data} onSaved={() => qc.invalidateQueries({ queryKey: ["draft", pid] })} />;
+  return <BuilderEditor key={`${pid}:${draft.data.etag}`} pid={pid} draft={draft.data} types={types.data} onSaved={() => qc.invalidateQueries({ queryKey: ["draft", pid] })} />;
 }
 
 function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Draft; types: NodeTypeInfo[]; onSaved: () => void }) {
