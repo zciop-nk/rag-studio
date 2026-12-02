@@ -21,9 +21,13 @@ from rag_studio.settings import Settings
 
 @pytest.fixture
 def app(tmp_path: Path, migrated_url: str):
-    return create_app(
+    instance = create_app(
         Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
     )
+    try:
+        yield instance
+    finally:
+        instance.state.db.engine.dispose()
 
 
 @pytest.fixture
