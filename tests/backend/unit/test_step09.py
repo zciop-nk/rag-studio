@@ -122,7 +122,6 @@ def test_dns_rejects_private_and_metadata(monkeypatch: pytest.MonkeyPatch):
     assert err.value.code == "SSRF_BLOCKED"
 
 
-
 def test_failed_search_candidates_never_recommended(app, monkeypatch: pytest.MonkeyPatch):
     client = TestClient(app)
     base, vid, did = setup(client, app)
