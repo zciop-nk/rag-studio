@@ -46,6 +46,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["backend/src/rag_studio"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"docs/glossary.yaml" = "rag_studio/glossary.yaml"
+
 [tool.pytest.ini_options]
 testpaths = ["tests/backend"]
 addopts = "-q --basetemp=.pytest-tmp"

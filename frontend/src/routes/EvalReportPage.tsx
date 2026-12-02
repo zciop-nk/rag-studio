@@ -6,14 +6,13 @@ import { api, errorMessage, type CaseResultInfo, type EvaluationSummary, type Jo
 import { Badge, Card, EmptyState, Notice, Segmented, Spinner } from "../components/ui";
 import { QTYPE_LABEL } from "./DatasetsPage";
 import { METRIC_LABEL } from "./EvaluationsPage";
+import { formatMetric, HelpButton } from "../features/learning/Learning";
 
 const TERMINAL = new Set(["succeeded", "failed", "partial", "cancelled", "interrupted"]);
 
 /** 지표 값 표기: 미측정 —, 미지원 N/A, 실패는 0점으로 이미 값에 포함(절대 규칙 2). */
 export function metricValue(m: MetricResultInfo | undefined): string {
-  if (!m) return "—";
-  if (m.value === null) return m.unsupported > 0 && m.eligible === 0 ? "N/A" : "—";
-  return m.value.toFixed(2);
+  return formatMetric(m);
 }
 
 export function denominators(m: MetricResultInfo): string {
@@ -130,6 +129,7 @@ export function EvalReportPage() {
                     {METRIC_LABEL[m] ?? m}
                     {r.k ? `@${r.k}` : ""}
                     {r.is_estimate && <Badge tone="warn">추정</Badge>}
+                    <HelpButton term={`metric.${m}`} label={METRIC_LABEL[m] ?? m} evaluationId={eid} />
                   </span>
                   <strong className="metric-tile__value">{metricValue(r)}</strong>
                   <span className="metric-tile__den">{denominators(r)}</span>
@@ -201,6 +201,7 @@ export function EvalReportPage() {
                     <td>
                       {METRIC_LABEL[m] ?? m}
                       {r.k ? `@${r.k}` : ""} {r.is_estimate && <Badge tone="warn">추정</Badge>}
+                      <HelpButton term={`metric.${m}`} label={`${METRIC_LABEL[m] ?? m} 상세`} evaluationId={eid} />
                     </td>
                     <td>{metricValue(r)}</td>
                     <td>{r.eligible}</td>

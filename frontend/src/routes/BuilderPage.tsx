@@ -1,6 +1,6 @@
 // P04 Builder · 파이프라인 캔버스(가이드 모드) + P05 인스펙터 + 시험 실행 콘솔
 import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Background, Controls, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -8,6 +8,7 @@ import { api, ApiError, errorMessage, type JobInfo } from "../api/client";
 import { Badge, Button, Card, EmptyState, Notice, SelectField, Spinner } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { Inspector } from "../features/builder/Inspector";
+import { RecommendationWizard } from "../features/learning/Learning";
 import { layout, toggleReasoning, type ReasoningKind, type Draft, type DryRun, type NodeTypeInfo, type Spec, type VersionInfo } from "../features/builder/types";
 
 export function BuilderPage() {
@@ -24,6 +25,9 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
   const toast = useToast();
   const qc = useQueryClient();
   const [spec, setSpec] = useState<Spec>(draft.spec);
+  const [search, setSearch] = useSearchParams();
+  const [wizard, setWizard] = useState(() => search.get("recommend") === "1");
+  const closeWizard = () => { setWizard(false); if (search.has("recommend")) { const next = new URLSearchParams(search); next.delete("recommend"); setSearch(next, { replace: true }); } };
   const [selected, setSelected] = useState<string | null>(spec.nodes.find((n) => n.type.startsWith("fuse"))?.id ?? spec.nodes[0]?.id ?? null);
   const [question, setQuestion] = useState("");
   const [result, setResult] = useState<DryRun | null>(null);
@@ -125,6 +129,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           </p>
         </div>
         <div className="row">
+          <Button onClick={() => setWizard(true)}>추천 구성</Button>
           <Link to={`/projects/${pid}/builder/versions`}>버전 비교</Link>
           <Button onClick={() => setSpec(draft.spec)} disabled={!dirty}>
             되돌리기
@@ -138,6 +143,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
         </div>
       </header>
 
+      {wizard && <RecommendationWizard pid={pid} open={wizard} dirty={dirty} onClose={closeWizard} onApply={(next) => { setSpec(next); setSelected(next.nodes.find((n) => n.type === "fuse.rrf")?.id ?? next.nodes[0]?.id ?? null); setResult(null); closeWizard(); }} />}
       {offlineChanged && <Notice tone="warn">구축 레인 설정을 바꿨어요 — 이 설정으로 실행하려면 색인을 새로 만들어야 해요. 질문 레인 설정은 재색인 없이 바로 반영돼요.</Notice>}
 
       <div className="builder">
@@ -159,7 +165,7 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
             hint="캔버스에서 눌러도 되고, 키보드로는 여기서 고르세요."
           />
           {sel ? (
-            <Inspector key={sel.id + sel.type} node={sel} types={types} issues={issues} onChange={(params) => updateNode(sel.id, { params })} onSwap={(t) => swap(sel.id, t)} />
+            <Inspector key={sel.id + sel.type} node={sel} types={types} issues={issues} comparisonEtag={dirty || issues.length ? undefined : draft.etag} onChange={(params) => updateNode(sel.id, { params })} onSwap={(t) => swap(sel.id, t)} />
           ) : (
             <Card>
               <EmptyState title="노드를 고르세요" body="캔버스에서 노드를 누르면 설정이 여기 나와요." />

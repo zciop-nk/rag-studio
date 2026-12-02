@@ -15,6 +15,8 @@ import {
 } from "../api/client";
 import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 
+import { HelpButton } from "../features/learning/Learning";
+
 export const METRIC_LABEL: Record<string, string> = {
   recall: "Recall",
   hit: "Hit",
@@ -247,6 +249,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                     );
                   })}
                 </div>
+                <div className="row wrap">{(catalog.data ?? []).map((m) => <span key={m.id}>{METRIC_LABEL[m.id] ?? m.id}<HelpButton term={`metric.${m.id}`} label={METRIC_LABEL[m.id] ?? m.id} /></span>)}</div>
               </div>
               {metrics.includes("faithfulness_judge") && (
                 <div className="grid-cols-2">

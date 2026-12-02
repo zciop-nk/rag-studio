@@ -29,6 +29,7 @@ export function SourcesPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
   const [maxChars, setMaxChars] = useState("800");
+  const [suggest, setSuggest] = useState(true);
 
   const docs = useQuery({
     queryKey: ["sources", pid],
@@ -123,6 +124,7 @@ export function SourcesPage() {
 
   return (
     <div className="page page--wide">
+      {suggest && snapshots.data?.length === 1 && <Notice tone="neutral">첫 스냅샷이 준비됐어요. <Link to={`/projects/${pid}/builder?recommend=1`}>추천 구성 보기</Link> <Button size="sm" variant="ghost" onClick={() => setSuggest(false)}>제안 닫기</Button></Notice>}
       <header className="page__head">
         <div>
           <h1 className="page__title">자료</h1>
