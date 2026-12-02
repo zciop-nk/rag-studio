@@ -99,10 +99,14 @@ export function enumOf(p: JsonSchemaProp): string[] | null {
 export function layout(spec: Spec): Record<string, { x: number; y: number }> {
   const depth: Record<string, number> = {};
   const incoming = (id: string) => spec.edges.filter(([, b]) => b === id).map(([a]) => a);
+  const visiting = new Set<string>();
   const visit = (id: string): number => {
     if (depth[id] !== undefined) return depth[id];
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
     const ins = incoming(id);
     depth[id] = ins.length ? Math.max(...ins.map(visit)) + 1 : 0;
+    visiting.delete(id);
     return depth[id];
   };
   spec.nodes.forEach((n) => visit(n.id));

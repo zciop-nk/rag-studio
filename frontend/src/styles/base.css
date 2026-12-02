@@ -1020,3 +1020,7 @@ legend {
   font-size: var(--fs-small);
   overflow-wrap: anywhere;
 }
+
+/* STEP13 자유 구성: 기존 토큰·캔버스 기반 */
+.port-card { display: grid; gap: var(--space-1); min-width: 120px; }
+.port-card span { font-size: var(--fs-caption); }
