@@ -71,9 +71,11 @@ def test_two_projects_cannot_reserve_same_app_budget(db: Database):
 
 
 def test_reservation_survives_caller_rollback_and_uses_frozen_price(db: Database):
+    rid: str | None = None
     with pytest.raises(RuntimeError), db.session() as s:
         rid, _ = budget.reserve(s, "a", P, "m", "q", 600, True)
         raise RuntimeError("호출자 Run 저장 실패")
+    assert rid is not None
     with db.session() as s:
         p = s.get(AppSetting, "pricing")
         assert p is not None
