@@ -10,3 +10,13 @@
 - 테스트 추가: 등록된 노드·파라미터·지표 alias 전수 검사, 언어/자원/표 신호 24조합의 결정성, 격리·스냅샷 없음, 실제 3개 평가 후보 및 각 지표의 리포트 동일성, 저장 초안 기반 숫자 3값 비교, E2E 추천→도움말→비교→리포트 3폭 및 axe. 아직 CI에서 실행 전.
 
 - 첫 CI 46834054049: Linux/Windows SQLite의 Ruff format에서 신규 test_learning.py 3개 줄바꿈 실패. 로그 143297959997의 diff 그대로 수정. Linux 프론트(검사·타입·단위·빌드) 및 비밀 검사 성공. 신규 head에서 전체 재검증 필요.
+
+## 완료 조건별 실측 기록 — CI 46834271835 (419aec8)
+
+- 동일 통계·프로필·표 신호: 24조합 결정성 및 추천 spec 유효성 테스트 통과.
+- 용어: 69개 정의, 등록 노드·파라미터·지표 alias 63개 전수 검사 통과(100%).
+- 도움말 수치: 실제 세 후보 평가의 모든 검색 지표를 평가 리포트와 동일하게 반환, 테스트 통과. 숫자 파라미터 비교 및 초안 보존 테스트 통과.
+- uv run ruff check ., uv run ruff format --check ., uv run pyright, uv run pytest: SQLite Windows/Linux 및 Postgres 성공(각 378 passed, 1 skipped).
+- pnpm lint/typecheck/test/build: Windows/Linux 성공(각 10 단위 테스트).
+- pnpm e2e: STEP11 신규 사용자 흐름 및 3폭·axe 통과. 기존 STEP04의 getByLabel 부분 일치가 숫자 입력란과 새 도움말 버튼을 동시에 선택하여 1 failed / 32 passed. 실제 입력란의 spinbutton 역할·정확한 이름으로 지정하고 도움말 버튼의 독립적인 접근성 이름도 확인하도록 수정했다. 실행·저장·검증 assertion 삭제 없음. 전체 최신 CI 재검증 전 병합하지 않는다.
+- 미검증: 실제 사용자 자료에서의 추천 품질, PC 자원 자동 측정, 모델 다운로드·생성 모델 설정 비교, 다중 워커 실행. STEP12 모델 관리 및 STEP14 원격 작업 큐에서 제약을 다시 검토한다.
