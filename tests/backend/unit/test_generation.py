@@ -353,3 +353,64 @@ def test_normal_policy_sentence_not_flagged():
         gen.suspicious([gen.EvidenceItem("x", "규칙에 따라 휴가 신청은 하루 전까지 한다. 지시 사항은 팀장이 정한다.")])
         == []
     )
+
+
+def test_paid_connection_requires_project_and_records_usage(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid = client.post("/api/v1/projects", json={"name": "비용 테스트"}).json()["data"]["id"]
+    monkeypatch.setenv("RS_EXT_KEY", "sk-test-not-real")  # check-secrets: allow
+    client.patch(
+        "/api/v1/settings/providers",
+        json={
+            "items": [
+                {
+                    "id": "ext",
+                    "kind": "openai_compat",
+                    "base_url": "https://api.example.com",
+                    "api_key_env": "RS_EXT_KEY",
+                },
+            ],
+        },
+    )
+    rec = Recorder(openai_reply("pong"))
+    monkeypatch.setattr(qsvc, "TRANSPORT", rec.transport)
+    url = "/api/v1/providers/ext:test"
+    body = {"model": "gpt-x", "confirm": True}
+    assert client.post(url, json=body).json()["error"]["code"] == "PROJECT_REQUIRED"
+    body["project_id"] = pid
+    assert client.post(url, json=body).json()["error"]["code"] == "EXTERNAL_BLOCKED"
+    client.patch("/api/v1/settings/security", json={"external_transfer": "ask"})
+    assert client.post(url, json=body).json()["error"]["code"] == "BUDGET_ZERO"
+    client.patch("/api/v1/settings/budget", json={"app_limit": 5000})
+    client.patch(f"/api/v1/projects/{pid}", json={"budget_limit": 3000})
+    assert client.post(url, json=body).json()["error"]["code"] == "PRICE_UNKNOWN"
+    assert rec.calls == []
+    client.patch(
+        "/api/v1/settings/pricing",
+        json={
+            "items": [
+                {
+                    "provider_kind": "openai_compat",
+                    "model": "gpt-x",
+                    "input_per_1k": 1.0,
+                    "output_per_1k": 4.0,
+                    "updated_at": "2026-12-02",
+                },
+            ],
+        },
+    )
+    assert client.post(url, json=body).json()["data"]["ok"] is True
+    assert len(rec.calls) == 1
+    usage = client.get("/api/v1/usage").json()["data"]
+    assert usage["calls"] == 1 and usage["total_cost_est"] == pytest.approx(1.8)
+
+
+def test_remote_ollama_is_not_local(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    client.patch(
+        "/api/v1/settings/providers",
+        json={"items": [{"id": "remote", "kind": "ollama", "base_url": "https://ollama.example.com"}]},
+    )
+    rec = Recorder(ollama_reply("pong"))
+    monkeypatch.setattr(qsvc, "TRANSPORT", rec.transport)
+    result = client.post("/api/v1/providers/remote:test", json={"model": "qwen"})
+    assert result.status_code == 403 and result.json()["error"]["code"] == "LOCAL_PROVIDER_REQUIRED"
+    assert rec.calls == []

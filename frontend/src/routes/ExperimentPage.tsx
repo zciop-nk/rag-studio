@@ -82,7 +82,7 @@ export function ExperimentPage() {
 
   const e = exp.data;
   const cands = e?.candidates ?? [];
-  const done = cands.filter((c) => TERMINAL.has(c.status));
+  const done = cands.filter((c) => (c.status === "succeeded" || c.status === "partial") && c.total > 0 && c.executed === c.total);
   const a = aId ?? done[0]?.id ?? "";
   const b = bId ?? done[1]?.id ?? "";
   const m = metric ?? e?.primary_metric ?? "ndcg";
@@ -176,6 +176,7 @@ export function ExperimentPage() {
                     const st = STATUS[c.status] ?? STATUS.unknown;
                     const prim = c.metrics[e.primary_metric];
                     const ready = TERMINAL.has(c.status);
+                    const complete = (c.status === "succeeded" || c.status === "partial") && c.total > 0 && c.executed === c.total;
                     return (
                       <tr key={c.id}>
                         <td>
@@ -187,7 +188,7 @@ export function ExperimentPage() {
                         </td>
                         <td>
                           <Badge tone={st.tone}>{st.label}</Badge>
-                          {!ready && <span className="muted"> {c.executed}/{c.total}</span>}
+                          {!complete && <span className="muted"> {c.executed}/{c.total}</span>}
                           {c.error && <div className="muted">{c.error.message}</div>}
                         </td>
                         <td>
@@ -202,7 +203,7 @@ export function ExperimentPage() {
                           <Button size="sm" variant="ghost" disabled={!ready || rerun.isPending} onClick={() => rerun.mutate(c.id)}>
                             다시 실행
                           </Button>
-                          <Button size="sm" disabled={!ready || c.version_id === e.active_version_id} onClick={() => setApplyTarget(c)}>
+                          <Button size="sm" disabled={!complete || c.version_id === e.active_version_id} onClick={() => setApplyTarget(c)}>
                             적용…
                           </Button>
                         </td>

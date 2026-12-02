@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -50,11 +51,27 @@ def month_spend(s: Session, project_id: str | None = None) -> float:
     return float(s.scalar(q) or 0.0)
 
 
+def remaining_budget(s: Session, project_id: str) -> float:
+    """예약 전 현재 기록을 기준으로 계산한 잔액. 동시 호출 예약은 별도 보강 대상이다."""
+    proj = s.get(Project, project_id)
+    proj_limit = proj.budget_limit if proj else 0.0
+    return min(proj_limit - month_spend(s, project_id), app_budget(s).app_limit - month_spend(s))
+
+
 def gate(
     s: Session, project_id: str, p: Provider, model: str, prompt_text: str, max_tokens: int, confirmed: bool
 ) -> dict[str, Any]:
     """유료 호출 허용 여부. 허용되면 예상 정보를, 아니면 DomainError(호출 없음)."""
     if not p.paid:
+        # 무료라는 사실이 외부 전송을 허용한다는 의미는 아니다.
+        url = urlsplit(p.base_url)
+        if url.hostname not in ("127.0.0.1", "::1") or url.username or url.password:
+            raise DomainError(
+                "LOCAL_PROVIDER_REQUIRED",
+                "Ollama는 로컬 루프백 주소(127.0.0.1 또는 ::1)만 사용할 수 있어요",
+                status_code=403,
+                stage="generate",
+            )
         return {"paid": False, "estimate": 0.0}
     sec = get_section(s, "security")
     if sec.get("external_transfer", "block") == "block":
@@ -87,7 +104,7 @@ def gate(
         )
     tin, tout = estimate_tokens(prompt_text), max_tokens
     est = tin / 1000 * price.input_per_1k + tout / 1000 * price.output_per_1k
-    remaining = min(proj_limit - month_spend(s, project_id), app_limit - month_spend(s))
+    remaining = remaining_budget(s, project_id)
     info = {
         "paid": True,
         "estimate": round(est, 2),
@@ -104,7 +121,7 @@ def gate(
             stage="generate",
             details=info,
         )
-    if not confirmed:
+    if confirmed is not True:
         raise DomainError(
             "COST_CONFIRM_REQUIRED",
             f"이 호출은 약 {est:,.0f}원(추정)이 들어요. 남은 한도 {remaining:,.0f}원 — 확인 후 다시 실행하세요",

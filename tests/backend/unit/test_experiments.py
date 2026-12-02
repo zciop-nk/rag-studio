@@ -141,3 +141,32 @@ def test_condition_mismatch_and_isolation(client: TestClient, app):
     assert test_split.json()["error"]["code"] == "FINAL_CONFIRM_REQUIRED"
     b = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
     assert client.get(f"/api/v1/projects/{b}/experiments/{exp['id']}").status_code == 404
+
+
+def test_incomplete_candidates_cannot_be_compared_or_applied(client: TestClient, app):
+    x = setup(client, app)
+    pid, did = x["pid"], x["did"]
+    frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "부분 실행", "dataset_id": frozen})
+    base = f"/api/v1/projects/{pid}/experiments/{exp.json()['data']['id']}"
+    a = client.post(f"{base}/candidates", json={"version_id": x["v1"]}).json()["data"]
+    b = client.post(f"{base}/candidates", json={"version_id": x["v2"]}).json()["data"]
+    assert client.post(f"/api/v1/jobs/{b['job_id']}:cancel").is_success
+    drain(app)
+    cmp = client.get(f"{base}/compare", params={"a": a["candidate_id"], "b": b["candidate_id"]})
+    assert cmp.status_code == 409 and cmp.json()["error"]["code"] == "CANDIDATE_INCOMPLETE"
+    assert client.post(f"{base}/candidates/{b['candidate_id']}:activate", json={"confirm": True}).status_code == 409
+    assert "B" not in client.get(base).json()["data"]["pareto"]
+
+
+def test_final_split_is_reserved_for_evaluation(client: TestClient, app):
+    x = setup(client, app)
+    pid, did = x["pid"], x["did"]
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:split")
+    frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    url = f"/api/v1/projects/{pid}/experiments"
+    body = {"name": "최종 데이터 보호", "dataset_id": frozen}
+    for extra in ({"split": "test", "confirm_final": True}, {}):
+        r = client.post(url, json=body | extra)
+        assert r.status_code == 409 and r.json()["error"]["code"] == "TEST_SPLIT_RESERVED"
+    assert client.post(url, json=body | {"split": "dev"}).is_success
