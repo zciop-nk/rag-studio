@@ -513,6 +513,7 @@ export interface EvaluationSummary {
   total: number;
   partial: boolean;
   final: boolean;
+  external: boolean;
   cost: { settled_est: number; reserved_est: number; tracked_calls: number; max_cost: number | null; tracked: boolean };
   metrics: Record<string, MetricResultInfo>;
   failures: Record<string, { count: number; confirmed: number; label: string }>;

@@ -21,6 +21,8 @@ import { JobsPage } from "./routes/JobsPage";
 import { ReviewPage } from "./routes/ReviewPage";
 import { SourcesPage } from "./routes/SourcesPage";
 import { VersionComparePage } from "./routes/VersionComparePage";
+import { OptimizationPage } from "./routes/OptimizationPage";
+import { ConnectionsPage } from "./routes/ConnectionsPage";
 
 // 실험 상세(P15)는 차트 라이브러리(Recharts)를 쓰므로 열 때만 불러온다(번들 분리)
 const ExperimentPage = lazy(() => import("./routes/ExperimentPage").then((m) => ({ default: m.ExperimentPage })));
@@ -56,6 +58,8 @@ export function routes() {
         { path: "/projects/:pid/evaluations/:eid", element: <EvalReportPage /> },
         { path: "/projects/:pid/evaluations/:eid/cases/:crid", element: <FailureCasePage /> },
         { path: "/projects/:pid/experiments", element: <ExperimentsPage /> },
+        { path: "/projects/:pid/optimize", element: <OptimizationPage /> },
+        { path: "/projects/:pid/connections", element: <ConnectionsPage /> },
         { path: "/projects/:pid/experiments/:xid", element: (
             <Suspense fallback={<Spinner />}>
               <ExperimentPage />

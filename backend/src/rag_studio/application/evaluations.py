@@ -515,9 +515,8 @@ def _run(ctx: jobs.JobContext) -> None:
     with ctx.db.session() as s:
         ev = s.get(EvaluationRow, eid)
         assert ev is not None
-        if ev.split == "test" and ev.job_id != ctx.job_id:
-            raise DomainError("FINAL_TEST_USED", "최종 평가는 다시 실행할 수 없어요", status_code=409)
-        ev.job_id = ctx.job_id
+        if ev.project_id != ctx.project_id or ev.job_id != ctx.job_id:
+            raise DomainError("JOB_RETRY_SUPERSEDED", "현재 평가에 연결된 작업만 실행할 수 있어요", status_code=409)
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]
@@ -603,6 +602,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
         "final": ev.split == "test",
+        "external": bool(ev.preflight.get("conditions", {}).get("external")),
         "cost": {
             **budget.evaluation_cost(s, ev.id),
             "max_cost": ev.limits.get("max_cost"),
@@ -629,6 +629,8 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.k == ev.k
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
+            and bool(e.preflight.get("conditions", {}).get("external"))
+            == bool(ev.preflight.get("conditions", {}).get("external"))
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,
@@ -663,7 +665,10 @@ def interpret(
     if executed < total:
         lines.append(f"{total}문항 중 {executed}문항만 실행됐어요.")
     rec = metrics.get("recall")
-    if rec is None or rec.get("value") is None:
+    if rec is not None and rec.get("value") is None and rec.get("unsupported", 0) > 0:
+        lines.append("후보 원문 위치가 제공되지 않아 검색 지표는 N/A예요.")
+        actions.append("외부 응답에 후보 위치가 있다면 매핑을 확인하세요")
+    elif rec is None or rec.get("value") is None:
         lines.append("평가 가능한 문항(답변 가능 + 정답 근거 있음)이 없어 검색 지표를 계산하지 못했어요.")
         actions.append("평가셋에서 정답 근거를 지정하고 검수를 마치세요")
     else:

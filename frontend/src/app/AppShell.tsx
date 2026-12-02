@@ -26,8 +26,8 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
       { path: "datasets", label: "평가셋" },
       { path: "evaluations", label: "평가" },
       { path: "experiments", label: "실험" },
-      { path: "optimize", label: "자동 최적화", step: "STEP 09" },
-      { path: "connections", label: "외부 RAG", step: "STEP 09" },
+      { path: "optimize", label: "자동 최적화" },
+      { path: "connections", label: "외부 RAG" },
     ],
   },
   {

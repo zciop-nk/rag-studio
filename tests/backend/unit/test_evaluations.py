@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from itertools import count
 from pathlib import Path
+from threading import Barrier
 
 import httpx
 import pytest
@@ -436,3 +438,50 @@ def test_final_reservation_consumed_even_if_queued_cancelled(client: TestClient,
     assert client.post(f"/api/v1/jobs/{jid}:cancel").is_success
     assert client.post(f"/api/v1/jobs/{jid}:retry").status_code == 409
     assert "FINAL_TEST_USED" in codes(pf(client, pid, **body))
+
+
+def test_concurrent_final_admission_only_one_job(client: TestClient, app):
+    pid, did = setup(client, app)
+    base = f"/api/v1/projects/{pid}"
+    fid = client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    body = {"dataset_id": fid, "split": "test", "confirm_final": True}
+    barrier = Barrier(2)
+
+    def submit():
+        with TestClient(app) as worker:
+            barrier.wait(timeout=15)
+            return worker.post(f"{base}/evaluations", json=body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(submit), pool.submit(submit)
+        responses = [a.result(timeout=30), b.result(timeout=30)]
+    assert sorted(r.status_code for r in responses) == [202, 409]
+    winner = next(r.json()["data"] for r in responses if r.status_code == 202)
+    assert client.get(f"{base}/datasets/{fid}").json()["data"]["final_test"]["evaluation_id"] == winner["evaluation_id"]
+
+
+def test_concurrent_eval_retry_only_one_successor(client: TestClient, app):
+    pid, did = setup(client, app)
+    base = f"/api/v1/projects/{pid}"
+    response = client.post(f"{base}/evaluations", json={"dataset_id": did, "split": "dev"})
+    assert response.status_code == 202, response.text
+    original = response.json()["data"]
+    jid, eid = original["job_id"], original["evaluation_id"]
+    assert client.post(f"/api/v1/jobs/{jid}:cancel").is_success
+    barrier = Barrier(2)
+
+    def retry():
+        with TestClient(app) as worker:
+            barrier.wait(timeout=15)
+            return worker.post(f"/api/v1/jobs/{jid}:retry")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(retry), pool.submit(retry)
+        responses = [a.result(timeout=30), b.result(timeout=30)]
+    assert sum(r.is_success for r in responses) == 1
+    assert sum(r.status_code == 409 for r in responses) == 1
+    drain(app)
+    sm = client.get(f"{base}/evaluations/{eid}").json()["data"]
+    assert sm["job_id"] != jid
+    assert sm["executed"] == sm["total"] > 0
+    assert client.post(f"/api/v1/jobs/{jid}:retry").status_code == 409

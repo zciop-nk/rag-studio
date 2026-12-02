@@ -1,0 +1,84 @@
+// P17 연결 및 매핑: 실 HTTP 테스트 또는 JSONL을 공통 평가 결과로 가져오기.
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorMessage, type DatasetInfo } from "../api/client";
+import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
+import { OfficialScorerPanel } from "./OfficialScorerPanel";
+
+type Connection = { id: string; config: { name: string; url: string }; capability: Record<string, boolean> | null; tested_at: string | null };
+type TestResult = { capability: Record<string, boolean>; mapped: { answer: string | null; answer_status: string | null; candidates: unknown[] | null }; latency_ms: number };
+const labels: Record<string, string> = { answer: "답변", candidate_locators: "후보 원문 위치", answer_status: "답변 상태", generation_evidence: "생성 입력 근거", stage_trace: "단계 trace" };
+
+export function ConnectionsPage() {
+  const { pid = "" } = useParams();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const base = `/projects/${pid}`;
+  const list = useQuery({ queryKey: ["connections", pid], queryFn: () => api.get<Connection[]>(`${base}/connections`) });
+  const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`${base}/datasets`) });
+  const frozen = (datasets.data ?? []).filter((d) => d.frozen && d.splits.dev > 0);
+  const [did, setDid] = useState("");
+  const dataset = did || frozen[0]?.id || "";
+  const [name, setName] = useState("외부 RAG");
+  const [url, setUrl] = useState("");
+  const [keyEnv, setKeyEnv] = useState("");
+  const [questionField, setQuestionField] = useState("question");
+  const [answerPath, setAnswerPath] = useState("answer");
+  const [candidatesPath, setCandidatesPath] = useState("");
+  const [statusPath, setStatusPath] = useState("");
+  const [cid, setCid] = useState("");
+  const [question, setQuestion] = useState("");
+  const [transfer, setTransfer] = useState(false);
+  const [free, setFree] = useState(false);
+  const [jsonl, setJsonl] = useState("");
+  const connection = list.data?.find((c) => c.id === cid) ?? list.data?.[0];
+  const mapping = { answer_path: answerPath.trim() || null, candidates_path: candidatesPath.trim() || null, status_path: statusPath.trim() || null };
+  const reset = () => { setTransfer(false); setFree(false); };
+  const create = useMutation({ mutationFn: () => api.post<Connection>(`${base}/connections`, { name, url, question_field: questionField, api_key_env: keyEnv || null, mapping }), onSuccess: (r) => { setCid(r.id); reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
+  const test = useMutation({ mutationFn: () => api.post<TestResult>(`${base}/connections/${connection?.id}:test`, { question, confirm_external: transfer, confirm_no_cost: free }), onSuccess: () => { reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
+  const evaluate = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/connections/${connection?.id}:evaluate`, { dataset_id: dataset, split: "dev", confirm_external: transfer, confirm_no_cost: free }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
+  const imp = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/imports`, { dataset_id: dataset, split: "dev", mapping, text: jsonl }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
+  return (
+    <div className="page page--wide">
+      <header className="page__head"><div><h1 className="page__title">외부 RAG</h1><p className="page__sub">외부 시스템을 변경하지 않고 응답을 검증해요. 없는 값은 N/A로 평가합니다.</p></div></header>
+      <Notice tone="neutral">외부 전송은 기본 차단이에요. <Link to="/settings/security">보안 설정</Link>에서 허용 호스트와 전송 설정을 먼저 확인하세요. HTTP는 무료 엔드포인트로 확인한 경우에만 실행할 수 있어요.</Notice>
+      <Card title="연결 및 응답 매핑">
+        <div className="grid-cols-2">
+          <TextField id="ext-name" label="연결 이름" value={name} onChange={(e) => setName(e.target.value)} />
+          <TextField id="ext-url" label="HTTPS 엔드포인트" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/query" />
+          <TextField id="ext-key" label="키 환경 변수 이름 (선택)" value={keyEnv} onChange={(e) => setKeyEnv(e.target.value)} hint="RS_EXT_RAG_로 시작하는 이름만 입력하세요. 키 값은 넣지 마세요." />
+          <TextField id="ext-question" label="요청 질문 필드" value={questionField} onChange={(e) => setQuestionField(e.target.value)} />
+          <TextField id="ext-answer" label="응답 답변 경로" value={answerPath} onChange={(e) => setAnswerPath(e.target.value)} />
+          <TextField id="ext-candidates" label="후보 locator 배열 경로 (선택)" value={candidatesPath} onChange={(e) => setCandidatesPath(e.target.value)} hint="없으면 검색 지표 N/A" />
+          <TextField id="ext-status" label="명시적 답변 상태 경로 (선택)" value={statusPath} onChange={(e) => setStatusPath(e.target.value)} />
+        </div>
+        <Button disabled={!name.trim() || !url.trim() || create.isPending} onClick={() => create.mutate()}>연결 저장</Button>
+        {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
+      </Card>
+      <Card title="연결 테스트 및 HTTP 평가">
+        {list.isError && <Notice tone="err">{errorMessage(list.error)}</Notice>}
+        <SelectField id="ext-connection" label="저장된 연결" value={connection?.id ?? ""} onChange={(e) => { setCid(e.target.value); reset(); test.reset(); }} options={(list.data ?? []).map((c) => ({ value: c.id, label: c.config.name }))} />
+        <TextField id="ext-sample" label="테스트 질문" value={question} onChange={(e) => { setQuestion(e.target.value); reset(); }} />
+        <Checkbox id="ext-transfer" label="선택한 외부 서버로 질문을 전송하는 데 동의해요" checked={transfer} onChange={(e) => setTransfer(e.target.checked)} />
+        <Checkbox id="ext-free" label="이 엔드포인트 호출에 비용이 발생하지 않음을 확인했어요" checked={free} onChange={(e) => setFree(e.target.checked)} />
+        <Button disabled={!connection || !question.trim() || !transfer || !free || test.isPending} onClick={() => test.mutate()}>다시 테스트</Button>
+        {test.isError && <Notice tone="err">{errorMessage(test.error)}</Notice>}
+        {test.data && <p>연결·매핑 성공 · {test.data.latency_ms.toFixed(0)}ms · {test.data.mapped.answer ?? "답변 미지원"}</p>}
+        {connection?.capability && <table className="table"><thead><tr><th>Capability</th><th>지원 여부</th></tr></thead><tbody>{Object.entries(connection.capability).map(([key, value]) => <tr key={key}><td>{labels[key] ?? key}</td><td>{value ? "지원" : "N/A"}</td></tr>)}</tbody></table>}
+        <SelectField id="ext-dataset" label="평가셋(잠긴 dev)" value={dataset} onChange={(e) => { setDid(e.target.value); reset(); }} options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · dev ${d.splits.dev}` }))} />
+        <Button variant="primary" disabled={!connection?.capability || !dataset || !transfer || !free || evaluate.isPending} onClick={() => evaluate.mutate()}>HTTP 평가 실행</Button>
+        {evaluate.isError && <Notice tone="err">{errorMessage(evaluate.error)}</Notice>}
+      </Card>
+      <Card title="JSONL로 대신 평가">
+        <p>선택한 dev 문항 ID와 응답을 한 줄에 한 객체로 입력하세요. 위 응답 매핑을 사용하며 네트워크 호출은 없어요.</p>
+        <p className="muted mono">{"{\"case_id\":\"case_...\",\"response\":{\"answer\":\"답변\"}}"}</p>
+        <label htmlFor="ext-jsonl">JSONL 결과</label>
+        <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} onChange={(e) => setJsonl(e.target.value)} />
+        <Button variant="primary" disabled={!dataset || !jsonl.trim() || imp.isPending} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
+        {imp.isError && <Notice tone="err">{errorMessage(imp.error)}</Notice>}
+      </Card>
+      <OfficialScorerPanel pid={pid} />
+    </div>
+  );
+}
