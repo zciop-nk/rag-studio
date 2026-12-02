@@ -85,6 +85,7 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
                 t.name: [dict(r) for r in c.execute(select(t).order_by(*t.primary_key.columns)).mappings()]
                 for t in Base.metadata.sorted_tables if t.name not in OMIT
             }
+    rows["app_settings"] = [r for r in rows.get("app_settings", []) if not str(r.get("section", "")).startswith("up_")]
     data = gzip.compress(encode({"format": 1, "date": stamp, "tables": rows}), mtime=0)
     if len(data) > MAX_BACKUP:
         raise ValueError("백업 크기 상한 초과")

@@ -83,7 +83,7 @@ def upload_slot(body: UploadRequest, request: Request, s: DB) -> dict[str, Any]:
     expires = int(time.time()) + 300
     pathname = f"projects/system/imports/{ticket}.rsproj"
     data = {"ticket": ticket, "pathname": pathname, "size": body.size, "sha256": body.sha256, "expires": expires}
-    s.add(AppSetting(key=ticket, value={**data, "owner": request.state.owner_sid}))
+    s.add(AppSetting(section=ticket, value={**data, "owner": request.state.owner_sid}))
     payload = base64.urlsafe_b64encode(json.dumps(data, separators=(",", ":")).encode()).decode().rstrip("=")
     signature = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
     return {"data": {"ticket": ticket, "grant": f"{payload}.{signature}"}}
@@ -94,7 +94,7 @@ def finish_upload(ticket: str, request: Request, s: DB) -> dict[str, Any]:
     fs = remote_store(request)
     if not ticket.startswith("up_") or len(ticket) != 35:
         raise DomainError("UPLOAD_INVALID", "업로드 요청을 확인해 주세요", status_code=404)
-    record = s.scalar(select(AppSetting).where(AppSetting.key == ticket).with_for_update())
+    record = s.scalar(select(AppSetting).where(AppSetting.section == ticket).with_for_update())
     if record is None or record.value.get("owner") != request.state.owner_sid:
         raise DomainError("UPLOAD_INVALID", "업로드 요청을 확인해 주세요", status_code=404)
     data = record.value
@@ -103,9 +103,12 @@ def finish_upload(ticket: str, request: Request, s: DB) -> dict[str, Any]:
     if data["expires"] + 300 < time.time():
         raise DomainError("UPLOAD_EXPIRED", "업로드 시간이 만료됐어요", status_code=409)
     rel = f"imports/{ticket}.rsproj"
-    raw = fs.get("system", rel)
+    try:
+        raw = fs.get("system", rel)
+    except FileNotFoundError as exc:
+        raise DomainError("UPLOAD_MISSING", "업로드 파일이 없어요", status_code=409) from exc
     if len(raw) != data["size"] or hashlib.sha256(raw).hexdigest() != data["sha256"]:
         raise DomainError("UPLOAD_INTEGRITY", "파일 크기 또는 해시가 다릅니다", status_code=422)
-    result = project_archive.import_project(request.app.state.db, fs, raw)
+    result = project_archive.import_project(request.app.state.db, fs, raw, session=s)
     record.value = {**data, "result": result}
     return {"data": result}

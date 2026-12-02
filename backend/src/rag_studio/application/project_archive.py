@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import hashlib
 import io
 import json
@@ -274,7 +276,7 @@ def _rewrite(rows: dict[str, list[dict[str, Any]]], mapping: dict[str, str]) -> 
     return rewritten
 
 
-def import_project(db: Database, store: FileStore, raw: bytes) -> dict[str, Any]:
+def import_project(db: Database, store: FileStore, raw: bytes, session: Session | None = None) -> dict[str, Any]:
     m, rows, files = read(raw)
     old_pid = m["project_id"]
     pid = projects.new_project_id()
@@ -350,7 +352,7 @@ def import_project(db: Database, store: FileStore, raw: bytes) -> dict[str, Any]
                 target = stage / new_rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-            with db.session() as s:
+            with (db.session() if session is None else nullcontext(session)) as s:
                 # 선언되지 않은 참조가 기존 타 프로젝트의 레코드를 가리키면 가져오지 않는다.
                 foreign_ids = set()
                 for t in tables():
@@ -398,7 +400,8 @@ def import_project(db: Database, store: FileStore, raw: bytes) -> dict[str, Any]
                         from ..storage import pg_vectors
 
                         for idx in rewritten["indexes"]:
-                            pg_vectors.populate(s, store, pid, idx["id"], idx["models"])
+                            if idx["status"] in ("ready", "model_missing"):
+                                pg_vectors.populate(s, store, pid, idx["id"], idx["models"])
         return {"project_id": pid, "source_project_id": old_pid, "archive_sha256": sha(raw)}
     except Exception as e:
         if installed and dest is not None:

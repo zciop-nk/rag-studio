@@ -507,3 +507,30 @@ def test_conversation_group_evaluation_has_turn_denominators(client: TestClient,
     sm = run_eval(client, app, pid, dataset_id=did, version_id=version)
     assert [(t["turn"], t["n"]) for t in sm["by_turn"]] == [(1, 2), (2, 2)]
     assert sm["executed"] == sm["total"] == len(cases)
+
+
+def test_remote_checkpoint_resumes_actual_retrieval(client: TestClient, app):
+    from sqlalchemy import select
+
+    from rag_studio.application import remote_jobs
+    from rag_studio.storage.models_data import CaseResultRow, JobCheckpointRow
+
+    pid, did = setup(client, app, answer=False, split_cases=False)
+    response = client.post(f"/api/v1/projects/{pid}/evaluations", json={"dataset_id": did, "mode": "retrieve"})
+    assert response.status_code == 202, response.text
+    eid = response.json()["data"]["evaluation_id"]
+    jid = response.json()["data"]["job_id"]
+    first = remote_jobs.advance(app.state.db, app.state.files, jid)
+    assert first["done"] == 1
+    with app.state.db.session() as s:
+        assert len(list(s.scalars(select(JobCheckpointRow).where(JobCheckpointRow.job_id == jid)))) == 1
+    for i in range(2, 21):
+        next_step = remote_jobs.advance(app.state.db, app.state.files, jid)
+        assert next_step["done"] == i
+    assert next_step["status"] == "succeeded"
+    assert remote_jobs.advance(app.state.db, app.state.files, jid)["status"] == "succeeded"
+    with app.state.db.session() as s:
+        rows = list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == eid)))
+        assert len(rows) == len({r.case_id for r in rows}) == 20
+    report = client.get(f"/api/v1/projects/{pid}/evaluations/{eid}").json()["data"]
+    assert report["executed"] == 20 and report["partial"] is False

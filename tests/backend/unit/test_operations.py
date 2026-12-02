@@ -235,3 +235,26 @@ def test_regression_from_real_evaluations(client: TestClient, app):
         ).status_code
         == 404
     )
+
+
+def test_postgres_remote_vector_matches_local(client: TestClient, app):
+    from rag_studio.storage import pg_vectors
+
+    if app.state.db.dialect != "postgresql":
+        pytest.skip("실제 pgvector 확장이 필요한 테스트")
+    pid = sample(client, app)
+    built = prepare(client, app, pid)
+    with app.state.db.session() as s:
+        row = s.get(IndexRow, built["index_id"])
+        assert row is not None
+        art = pipelines.load_artifacts(app.state.files, row)
+        pg_vectors.populate(s, app.state.files, pid, row.id, row.models)
+    for nid, local in art.dense.items():
+        remote = pg_vectors.RemoteIndex.from_index(local, app.state.db, pid, row.id, nid)
+        from rag_studio.runtime.dense import HashEmbedder
+
+        embedder = HashEmbedder()
+        left = local.search("연차 휴가", embedder, k=5)
+        right = remote.search("연차 휴가", embedder, k=5)
+        assert [v[0] for v in left] == [v[0] for v in right]
+        assert [v[1] for v in left] == pytest.approx([v[1] for v in right], abs=1e-5)
