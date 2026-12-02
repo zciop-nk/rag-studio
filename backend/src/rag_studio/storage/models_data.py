@@ -334,3 +334,23 @@ class ExperimentCandidateRow(Base):
     evaluation_id: Mapped[str] = mapped_column(String(40), ForeignKey("evaluations.id"))
     rerun_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExportRow(Base):
+    """내보내기(P19): 구성 버전 + 스냅샷 색인으로 만든 독립 실행 패키지와 검증 결과."""
+
+    __tablename__ = "exports"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    version_id: Mapped[str] = mapped_column(String(40))
+    snapshot_id: Mapped[str] = mapped_column(String(40))
+    index_id: Mapped[str] = mapped_column(String(40))
+    options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued|built|failed|verified|verify_failed
+    manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    checks: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    verification: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
