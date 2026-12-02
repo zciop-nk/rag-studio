@@ -22,7 +22,7 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import qgen
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
-from . import jobs, similarity
+from . import final_test, jobs, similarity
 from .projects import get_project
 from .sources import read_text
 
@@ -86,6 +86,7 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "case_count": len(cs),
         "review": count,
         "splits": splits,
+        "final_test": final_test.status(s, d, cs),
         "generated": sum(1 for c in cs if c.origin == "generated"),
         "no_gold": sum(1 for c in cs if c.answerable and not c.gold_locators and c.review_status != "excluded"),
     }

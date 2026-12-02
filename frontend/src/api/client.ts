@@ -393,6 +393,7 @@ export interface DatasetInfo {
   case_count: number;
   review: Record<ReviewStatus, number>;
   splits: Record<SplitName, number>;
+  final_test: { state: "none" | "unfrozen" | "ready" | "used" | "exposed"; evaluation_id: string | null; reserved_at: string | null };
   generated: number;
   no_gold: number;
 }
@@ -511,6 +512,7 @@ export interface EvaluationSummary {
   executed: number;
   total: number;
   partial: boolean;
+  final: boolean;
   cost: { settled_est: number; reserved_est: number; tracked_calls: number; max_cost: number | null; tracked: boolean };
   metrics: Record<string, MetricResultInfo>;
   failures: Record<string, { count: number; confirmed: number; label: string }>;

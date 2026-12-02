@@ -175,7 +175,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                 id="ev-target"
                 label="평가 대상"
                 value={vid}
-                onChange={(e) => setVersionId(e.target.value)}
+                onChange={(e) => { setVersionId(e.target.value); setConfirmFinal(false); setConfirmCost(false); }}
                 hint="저장된 구성 버전만 평가할 수 있어요(초안은 Builder에서 버전으로 저장)."
                 options={(versions.data ?? []).map((v) => ({ value: v.id, label: `버전 v${v.seq}${v.active ? " (활성)" : ""}${v.note ? ` · ${v.note}` : ""}` }))}
               />
@@ -184,7 +184,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                   id="ev-dataset"
                   label="평가셋"
                   value={did}
-                  onChange={(e) => setDatasetId(e.target.value)}
+                  onChange={(e) => { setDatasetId(e.target.value); setConfirmFinal(false); setConfirmCost(false); }}
                   options={usable.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · 검수 ${d.review.reviewed}문항${d.frozen ? " (잠김)" : ""}` }))}
                 />
                 <SelectField
@@ -196,14 +196,19 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
                     setConfirmFinal(false);
                   }}
                   options={[
-                    { value: ALL_SPLITS, label: "전체(검수 완료)" },
+                    { value: ALL_SPLITS, label: "전체(검수 완료 · test 제외)" },
                     { value: "train", label: "train" },
                     { value: "dev", label: "dev" },
                     { value: "test", label: "test · 최종 평가" },
                   ]}
                 />
               </div>
-              {split === "test" && <Checkbox id="ev-final" label="test split은 최종 후보에서 한 번만 써요 — 최종 평가로 실행합니다" checked={confirmFinal} onChange={(e) => setConfirmFinal(e.target.checked)} />}
+              {split === "test" && (
+                <>
+                  <Notice tone="warn">잠긴 평가셋에서만 최종 평가를 실행해요. 접수 즉시 사용 이력이 남으며 취소·실패 후에도 같은 test로 다시 실행할 수 없어요.</Notice>
+                  <Checkbox id="ev-final" label="최종 후보와 평가 조건을 확인했어요 — test를 한 번만 사용합니다" checked={confirmFinal} onChange={(e) => setConfirmFinal(e.target.checked)} />
+                </>
+              )}
 
               <div className="field">
                 <span className="field__label">평가 범위</span>

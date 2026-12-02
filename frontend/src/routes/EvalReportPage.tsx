@@ -77,6 +77,8 @@ export function EvalReportPage() {
         </div>
       </header>
 
+      {s.final && <Notice tone="neutral">최종 평가 · test 사용 이력이 접수 시점에 고정되며 재실행할 수 없어요.</Notice>}
+
       {running && (
         <Notice tone="progress">
           평가 중이에요 — {job.data!.progress_done} / {job.data!.progress_total || s.total}문항. 끝나면 결과가 채워져요.
@@ -86,7 +88,7 @@ export function EvalReportPage() {
         <Notice tone="warn">
           {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}.
           {job.data?.error?.message && ` ${job.data.error.message}`}
-          {job.data?.error?.retryable === false ? " 이 조건으로는 재실행할 수 없어요." : " 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요."}
+          {s.final || job.data?.error?.retryable === false ? " 이 조건으로는 재실행할 수 없어요." : " 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요."}
         </Notice>
       )}
 
