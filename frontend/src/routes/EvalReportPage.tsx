@@ -1,0 +1,308 @@
+// P13 평가 결과 리포트: 해석 문장(규칙 기반) → 요약 지표(분모 포함) → 유형별 성능 → 실패 원인 분류 → 비교 가능 여부 → 보고서
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { api, errorMessage, type CaseResultInfo, type EvaluationSummary, type JobInfo, type MetricResultInfo } from "../api/client";
+import { Badge, Card, EmptyState, Notice, Segmented, Spinner } from "../components/ui";
+import { QTYPE_LABEL } from "./DatasetsPage";
+import { METRIC_LABEL } from "./EvaluationsPage";
+
+const TERMINAL = new Set(["succeeded", "failed", "partial", "cancelled", "interrupted"]);
+
+/** 지표 값 표기: 미측정 —, 미지원 N/A, 실패는 0점으로 이미 값에 포함(절대 규칙 2). */
+export function metricValue(m: MetricResultInfo | undefined): string {
+  if (!m) return "—";
+  if (m.value === null) return m.unsupported > 0 && m.eligible === 0 ? "N/A" : "—";
+  return m.value.toFixed(2);
+}
+
+export function denominators(m: MetricResultInfo): string {
+  const parts = [`평가 ${m.eligible} / ${m.n}`];
+  if (m.failed) parts.push(`실패 ${m.failed}건 0점`);
+  if (m.excluded) parts.push(`제외 ${m.excluded}`);
+  if (m.unsupported) parts.push(`N/A ${m.unsupported}`);
+  return parts.join(" · ");
+}
+
+type CaseFilter = "failed" | "all";
+
+export function EvalReportPage() {
+  const { pid = "", eid = "" } = useParams();
+  const [filter, setFilter] = useState<CaseFilter>("failed");
+  const [cause, setCause] = useState<string | null>(null);
+
+  const summary = useQuery({ queryKey: ["evaluation", pid, eid], queryFn: () => api.get<EvaluationSummary>(`/projects/${pid}/evaluations/${eid}`) });
+  const jobId = summary.data?.job_id;
+  const job = useQuery({
+    queryKey: ["job", jobId],
+    enabled: !!jobId,
+    queryFn: () => api.get<JobInfo>(`/jobs/${jobId}`),
+    refetchInterval: (q) => (q.state.data && TERMINAL.has(q.state.data.status) ? false : 1000),
+  });
+  const running = !!job.data && !TERMINAL.has(job.data.status);
+  const live = useQuery({
+    queryKey: ["evaluation", pid, eid, "live", job.data?.progress_done, job.data?.status],
+    enabled: !!job.data,
+    queryFn: () => api.get<EvaluationSummary>(`/projects/${pid}/evaluations/${eid}`),
+  });
+  const s = live.data ?? summary.data;
+  const cases = useQuery({
+    queryKey: ["eval-cases", pid, eid, s?.executed],
+    enabled: !!s,
+    queryFn: () => api.get<CaseResultInfo[]>(`/projects/${pid}/evaluations/${eid}/cases`),
+  });
+
+  if (summary.isLoading) return <div className="page"><Spinner /></div>;
+  if (summary.isError || !s) return <div className="page"><Notice tone="err">{errorMessage(summary.error)}</Notice></div>;
+  const c = s.conditions;
+  const k = c?.k ?? 5;
+  const failures = Object.entries(s.failures);
+  const failedCases = (cases.data ?? []).filter((x) => x.confirmed_cause ?? x.cause);
+  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
+  const firstFail = failedCases[0];
+  const tiles = ["ndcg", "recall", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
+  const base = `/projects/${pid}/evaluations/${eid}`;
+
+  return (
+    <div className="page page--wide">
+      <p className="muted">
+        <Link to={`/projects/${pid}/evaluations`}>평가</Link> / {eid}
+      </p>
+      <header className="page__head">
+        <div>
+          <p className="muted mono">
+            {eid} · 버전 {c?.target} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id} · 지표 정의 v{c?.metric_def_version}
+          </p>
+          <h1 className="page__title">평가 결과</h1>
+        </div>
+      </header>
+
+      {running && (
+        <Notice tone="progress">
+          평가 중이에요 — {job.data!.progress_done} / {job.data!.progress_total || s.total}문항. 끝나면 결과가 채워져요.
+        </Notice>
+      )}
+      {!running && s.partial && (
+        <Notice tone="warn">
+          {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}. 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요.
+        </Notice>
+      )}
+
+      <div className="report">
+        <div className="report__main">
+          <Card emphasis>
+            {s.interpretation.sentences.map((t, i) => (
+              <p key={i} className={i === 0 ? "report__lead" : "report__line"}>
+                {t}
+              </p>
+            ))}
+            {s.interpretation.next_actions.length > 0 && <p className="muted">다음 행동: {s.interpretation.next_actions.join(" · ")}</p>}
+            <div className="row">
+              {firstFail && (
+                <Link className="btn btn--primary btn--sm" to={`${base}/cases/${firstFail.id}`}>
+                  실패 {failedCases.length}건 보기
+                </Link>
+              )}
+              <span className="btn btn--secondary btn--sm is-disabled" aria-disabled="true" title="STEP 07에서 제공해요">
+                실험 만들기 · STEP 07
+              </span>
+            </div>
+          </Card>
+
+          <div className="metric-tiles" aria-label="요약 지표">
+            {tiles.map((m) => {
+              const r = s.metrics[m];
+              return (
+                <div key={m} className="metric-tile">
+                  <span className="metric-tile__label">
+                    {METRIC_LABEL[m] ?? m}
+                    {r.k ? `@${r.k}` : ""}
+                    {r.is_estimate && <Badge tone="warn">추정</Badge>}
+                  </span>
+                  <strong className="metric-tile__value">{metricValue(r)}</strong>
+                  <span className="metric-tile__den">{denominators(r)}</span>
+                </div>
+              );
+            })}
+            <div className="metric-tile">
+              <span className="metric-tile__label">실행 성공</span>
+              <strong className="metric-tile__value">
+                {s.executed - (s.failures.system_error?.count ?? 0)} / {s.total}
+              </strong>
+              <span className="metric-tile__den">시스템 오류 {s.failures.system_error?.count ?? 0} · p50 {s.latency_ms.p50 === null ? "—" : `${Math.round(s.latency_ms.p50)}ms`}</span>
+            </div>
+          </div>
+
+          <Card title={`질문 유형별 Recall@${k}`}>
+            {s.by_type.length === 0 ? (
+              <EmptyState title="아직 결과가 없어요" />
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>유형</th>
+                    <th>문항</th>
+                    <th>Recall@{k}</th>
+                    <th>값</th>
+                    <th>평가 / 실패</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {s.by_type.map((t) => {
+                    const r = t.metrics.recall;
+                    return (
+                      <tr key={t.type}>
+                        <td>{QTYPE_LABEL[t.type] ?? t.type}</td>
+                        <td>{t.n}</td>
+                        <td>{r?.value !== null && r ? <meter className="bar" min={0} max={1} low={0.5} high={0.8} optimum={1} value={r.value} aria-label={`${t.type} Recall`} /> : "—"}</td>
+                        <td>{metricValue(r)}</td>
+                        <td className="muted">
+                          {r ? `${r.eligible} / ${r.failed}` : "—"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+            <p className="field__hint">실패한 실행은 0점으로 포함해요. 정답 근거가 없거나 답 없음 문항은 검색 지표에서 빼고 수를 따로 표시해요.</p>
+          </Card>
+
+          <Card title="모든 지표">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>지표</th>
+                  <th>값</th>
+                  <th>평가</th>
+                  <th>정상</th>
+                  <th>실패(0점)</th>
+                  <th>N/A</th>
+                  <th>제외</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(s.metrics).map(([m, r]) => (
+                  <tr key={m}>
+                    <td>
+                      {METRIC_LABEL[m] ?? m}
+                      {r.k ? `@${r.k}` : ""} {r.is_estimate && <Badge tone="warn">추정</Badge>}
+                    </td>
+                    <td>{metricValue(r)}</td>
+                    <td>{r.eligible}</td>
+                    <td>{r.scored}</td>
+                    <td>{r.failed}</td>
+                    <td>{r.unsupported}</td>
+                    <td>{r.excluded}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+
+          <Card
+            title="문항"
+            actions={
+              <Segmented<CaseFilter>
+                label="문항 필터"
+                value={filter}
+                onChange={(v) => {
+                  setFilter(v);
+                  setCause(null);
+                }}
+                options={[
+                  { value: "failed", label: `실패 ${failedCases.length}` },
+                  { value: "all", label: `전체 ${cases.data?.length ?? 0}` },
+                ]}
+              />
+            }
+          >
+            {cause && (
+              <p className="muted">
+                원인 필터: {s.failures[cause]?.label ?? cause}{" "}
+                <button type="button" className="link" onClick={() => setCause(null)}>
+                  해제
+                </button>
+              </p>
+            )}
+            {shown.length === 0 ? (
+              <EmptyState title="해당 문항이 없어요" />
+            ) : (
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>원인</th>
+                    <th>Recall@{k}</th>
+                    <th>답</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((x) => (
+                    <tr key={x.id}>
+                      <td>
+                        <Link to={`${base}/cases/${x.id}`} className="mono">
+                          Q-{String(x.seq).padStart(3, "0")}
+                        </Link>
+                      </td>
+                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : <Badge tone="ok">통과</Badge>}</td>
+                      <td>{x.values.recall ? (x.values.recall.status === "excluded" ? "제외" : x.values.recall.value?.toFixed(2) ?? "—") : "—"}</td>
+                      <td className="muted">{x.answer_status ?? "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </Card>
+        </div>
+
+        <aside className="report__side">
+          <Card title="실패 원인 분류">
+            {failures.length === 0 ? (
+              <p className="muted">분류된 실패가 없어요.</p>
+            ) : (
+              <ul className="cause-list">
+                {failures.map(([key, v]) => (
+                  <li key={key}>
+                    <button type="button" className="link" onClick={() => { setFilter("failed"); setCause(key); }}>
+                      {v.label}
+                    </button>
+                    <span>
+                      {v.count}
+                      {v.confirmed > 0 && <span className="muted"> (확정 {v.confirmed})</span>}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="field__hint">자동 분류는 실행 추적에서 계산한 가설이에요. 문항 화면에서 원인을 확정할 수 있어요.</p>
+          </Card>
+          <Card title="이전 평가와 비교">
+            {s.comparable_with.length ? (
+              <p>
+                같은 평가셋·split·k·지표 정의라 바로 비교할 수 있어요:{" "}
+                {s.comparable_with.map((id) => (
+                  <Link key={id} to={`/projects/${pid}/evaluations/${id}`} className="mono">
+                    {id}{" "}
+                  </Link>
+                ))}
+              </p>
+            ) : (
+              <p className="muted">조건이 같은 이전 평가가 없어요.</p>
+            )}
+          </Card>
+          <Card title="보고서">
+            <div className="row">
+              <a className="btn btn--secondary btn--sm" href={`/api/v1${base}/cases.csv`} download={`${eid}-cases.csv`}>
+                문항별 CSV
+              </a>
+              <a className="btn btn--secondary btn--sm" href={`/api/v1${base}/report.md`} download={`${eid}-report.md`}>
+                Markdown 보고서
+              </a>
+            </div>
+          </Card>
+        </aside>
+      </div>
+    </div>
+  );
+}

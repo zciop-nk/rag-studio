@@ -414,3 +414,145 @@ export interface GoldMapping {
   status: "ok" | "remap_needed";
   chunks: { id: string; seq: number }[];
 }
+
+// ---------------------------------------------------------------- 평가 실행 (STEP 06)
+
+export interface MetricResultInfo {
+  metric_id: string;
+  metric_def_version: string;
+  k: number | null;
+  value: number | null;
+  n: number;
+  eligible: number;
+  scored: number;
+  failed: number;
+  unsupported: number;
+  excluded: number;
+  is_estimate?: boolean;
+}
+
+export interface MetricCatalogItem {
+  id: string;
+  family: "retrieval" | "answer" | "judge";
+  available: boolean;
+  reason?: string;
+  is_estimate?: boolean;
+}
+
+export interface PreflightInfo {
+  conditions: Record<string, unknown>;
+  eligible_counts: {
+    total: number;
+    retrieval_eligible: number;
+    retrieval_excluded: number;
+    unanswerable: number;
+    no_gold: number;
+    answer_eligible: number;
+    gold_remap_needed: number;
+  };
+  est_time_s: number;
+  est_cost: number | null;
+  blockers: { code: string; message: string }[];
+}
+
+export interface EvaluationListItem {
+  id: string;
+  dataset_id: string;
+  split: string | null;
+  target: string;
+  mode: "retrieve" | "answer";
+  k: number;
+  job_id: string | null;
+  executed: number;
+  total: number;
+  created_at: string;
+  ended_at: string | null;
+}
+
+export interface TypeBreakdown {
+  type: string;
+  n: number;
+  metrics: Record<string, MetricResultInfo>;
+}
+
+export interface EvaluationSummary {
+  id: string;
+  conditions: {
+    dataset_id: string;
+    dataset_version: number;
+    split: string | null;
+    target: string;
+    config_hash: string;
+    snapshot_id: string;
+    mode: "retrieve" | "answer";
+    k: number;
+    metrics: string[];
+    metric_def_version: string;
+  } | null;
+  preflight_counts: PreflightInfo["eligible_counts"] | null;
+  job_id: string | null;
+  executed: number;
+  total: number;
+  partial: boolean;
+  metrics: Record<string, MetricResultInfo>;
+  failures: Record<string, { count: number; confirmed: number; label: string }>;
+  latency_ms: { p50: number | null; p95: number | null };
+  by_type: TypeBreakdown[];
+  interpretation: { sentences: string[]; next_actions: string[] };
+  comparable_with: string[];
+  created_at: string;
+  ended_at: string | null;
+}
+
+export interface Hypothesis {
+  cause: string;
+  label: string;
+  strength: "strong" | "medium" | "weak";
+  evidence: string;
+}
+
+export interface GoldVerdict {
+  gold_index: number;
+  ranks: Record<string, number | null>;
+  lost_at: string | null;
+  verdict: string;
+  final_rank: number | null;
+}
+
+export interface CaseResultInfo {
+  id: string;
+  case_id: string;
+  seq: number;
+  run_id: string | null;
+  failed: boolean;
+  failure_reason: string | null;
+  answer_status: string | null;
+  candidates: { chunk_id: string; rank: number; locator: Locator }[];
+  values: Record<string, { status: string; value: number | null; reason?: string | null }>;
+  cause: string | null;
+  cause_label: string | null;
+  confirmed_cause: string | null;
+  diagnosis: { verdicts: GoldVerdict[]; hypotheses: Hypothesis[] };
+  note: string | null;
+  latency_ms: number | null;
+}
+
+export interface CaseResultDetail extends CaseResultInfo {
+  question: string | null;
+  answerable: boolean | null;
+  gold_locators: Locator[];
+  reference_answer: string | null;
+  answer: string | null;
+  trace: { name: string; latency_ms: number; candidates: { chunk_id: string; rank: number }[] }[];
+  prev_failure: string | null;
+  next_failure: string | null;
+}
+
+export interface PipelineVersionInfo {
+  id: string;
+  seq: number;
+  config_hash: string;
+  note: string | null;
+  created_at: string;
+  active: boolean;
+}

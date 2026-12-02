@@ -134,6 +134,9 @@ export function DatasetsPage() {
             <Button onClick={() => freeze.mutate()} disabled={ds.frozen || freeze.isPending}>
               새 버전으로 잠그기
             </Button>
+            <Link className="btn btn--secondary btn--md" to={`/projects/${pid}/evaluations?new=1&ds=${did}`}>
+              이 평가셋으로 평가
+            </Link>
             <Button variant="primary" onClick={() => addCase.mutate()} disabled={ds.frozen || addCase.isPending}>
               ＋ 질문 추가
             </Button>
