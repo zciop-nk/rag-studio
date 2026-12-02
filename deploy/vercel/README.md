@@ -18,3 +18,7 @@
 - Python 추가 의존성은 requirements-extra.txt 직접 핀. 스테이징 전체 전이 의존성 및 Node lock 생성/빌드 검증 필요.
 
 공식 참고: https://vercel.com/docs/vercel-blob/vercel-signed-urls , https://vercel.com/docs/deployment-protection , https://vercel.com/docs/cron-jobs
+
+### 3차 리뷰 보강
+- DB 백업은 UTC 타임스탬프별 파일로 저장해 같은 날 재시도해도 기존 파일을 덮어쓰지 않는다. pg advisory lock으로 크론 동시 실행 직렬화, 해시 확인 뒤 latest 변경 및 최신 3세대 보존. 메타데이터 백업에는 pgvector 파생 색인이 직접 포함되지 않으므로 복원 시 Blob의 색인 파일에서 재구성 필요(복원 리허설 미완료). 비밀 패턴 검출 시 백업 실패 처리.
+- 지원되지 않는 원격 자료 수집/샘플은 파일 저장 전 거부한다. 원격 SSE 대신 폴링을 강제하고 취소 시 완료 문항의 부분 리포트 및 종료 시각을 보존한다. 실제 Vercel Queue 및 배포 검증은 여전히 미완료.

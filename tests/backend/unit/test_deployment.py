@@ -116,3 +116,44 @@ def test_expired_upload_cleanup_preserves_live_and_completed(migrated_url: str, 
         assert s.get(AppSetting, expired) is None
         assert s.get(AppSetting, live) is not None
         assert s.get(AppSetting, completed) is not None
+
+
+def test_backup_failed_verification_preserves_previous(migrated_url: str, tmp_path: Path, monkeypatch):
+    import json
+
+    from rag_studio.storage.files import LocalFileStore
+
+    db = Database(migrated_url)
+    if db.dialect != "postgresql":
+        pytest.skip("PostgreSQL 백업 재시도")
+    store = LocalFileStore(tmp_path)
+    previous = deployment.dump(db, store)
+    original_get = store.get
+
+    def corrupt_new(pid, rel):
+        if rel.endswith(".json.gz") and rel != previous["path"]:
+            return b"corrupt"
+        return original_get(pid, rel)
+
+    monkeypatch.setattr(store, "get", corrupt_new)
+    with pytest.raises(ValueError, match="해시 불일치"):
+        deployment.dump(db, store)
+    assert json.loads(original_get("system", "backups/latest.json")) == previous
+    assert deployment.sha(original_get("system", previous["path"])) == previous["sha256"]
+
+
+def test_remote_unsupported_ingest_does_not_write(migrated_url: str, tmp_path: Path):
+    from rag_studio.application import projects, sources
+    from rag_studio.errors import DomainError
+    from rag_studio.storage.files import LocalFileStore
+
+    db = Database(migrated_url, remote=True)
+    store = LocalFileStore(tmp_path)
+    with db.session() as s:
+        with pytest.raises(DomainError) as err:
+            sources.upload_many(s, store, "prj_fixture", [("test.txt", b"fixture")])
+        assert err.value.code == "REMOTE_LOCAL_REQUIRED"
+        with pytest.raises(DomainError) as err:
+            projects.create_sample(s, store)
+        assert err.value.code == "REMOTE_LOCAL_REQUIRED"
+    assert not (tmp_path / "projects").exists()

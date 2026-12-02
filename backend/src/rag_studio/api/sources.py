@@ -172,6 +172,8 @@ async def events(job_id: str, request: Request, after: int = 0, stream: bool = F
         first = _events(s, job_id, after)
     if not stream:
         return {"data": first}
+    if db.remote:
+        raise DomainError("REMOTE_POLL_ONLY", "원격에서는 실행 이력을 폴링으로 확인하세요", status_code=409)
 
     async def gen():  # type: ignore[no-untyped-def]
         last = after

@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy import select, text
 
+from ..secret_patterns import PATTERNS
 from ..storage.db import AppSetting, Base, Database
 from ..storage.files import BlobFileStore, FileStore
 from .project_archive import encode, sha
@@ -84,34 +85,43 @@ def status(db: Database, store: FileStore | None) -> dict[str, Any]:
 def dump(db: Database, store: FileStore) -> dict[str, Any]:
     # DB logical export of metadata (original source/index files already reside in private Blob).
     # Do not back up reusable owner sessions or login counters.
-    stamp = datetime.now(UTC).strftime("%Y-%m-%d")
-    rel = f"backups/{stamp}.json.gz"
+    # Advisory lock serializes cron invocations across serverless instances.
     with db.engine.connect().execution_options(isolation_level="REPEATABLE READ") as c, c.begin():
+        c.execute(text("SELECT pg_advisory_xact_lock(73109416)"))
+        current = datetime.now(UTC)
+        stamp = current.strftime("%Y-%m-%d")
+        rel = f"backups/{current.strftime('%Y-%m-%dT%H%M%S%fZ')}.json.gz"
         rows = {
             t.name: [dict(r) for r in c.execute(select(t).order_by(*t.primary_key.columns)).mappings()]
             for t in Base.metadata.sorted_tables
             if t.name not in OMIT
         }
-    rows["app_settings"] = [r for r in rows.get("app_settings", []) if not str(r.get("section", "")).startswith("up_")]
-    data = gzip.compress(encode({"format": 1, "date": stamp, "tables": rows}), mtime=0)
-    if len(data) > MAX_BACKUP:
-        raise ValueError("백업 크기 상한 초과")
-    store.put(OPS, rel, data)
-    if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
-        raise ValueError("백업 해시 불일치")
-    meta = {
-        "date": stamp,
-        "path": rel,
-        "sha256": sha(data),
-        "size": len(data),
-        "kind": "logical_metadata",
-        "restore_verified": False,
-    }
-    store.put(OPS, "backups/latest.json", encode(meta))
-    files = sorted(x for x in store.list(OPS, "backups/") if x.endswith(".json.gz"))
-    for old in files[:-3]:
-        store.delete(OPS, old)
-    return meta
+        rows["app_settings"] = [
+            r for r in rows.get("app_settings", []) if not str(r.get("section", "")).startswith("up_")
+        ]
+        raw = encode({"format": 1, "date": stamp, "tables": rows})
+        if any(pattern.search(raw.decode()) for pattern in PATTERNS.values()):
+            raise ValueError("백업에 비밀값 패턴이 포함되어 있어요")
+        data = gzip.compress(raw, mtime=0)
+        if len(data) > MAX_BACKUP:
+            raise ValueError("백업 크기 상한 초과")
+        store.put(OPS, rel, data)
+        if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
+            raise ValueError("백업 해시 불일치")
+        meta = {
+            "date": stamp,
+            "path": rel,
+            "sha256": sha(data),
+            "size": len(data),
+            "kind": "logical_metadata",
+            "restore_verified": False,
+        }
+        # 새 파일의 해시 확인이 끝날 때까지 기존 latest와 백업 파일은 그대로 유지.
+        store.put(OPS, "backups/latest.json", encode(meta))
+        files = sorted(x for x in store.list(OPS, "backups/") if x.endswith(".json.gz") and x != rel)
+        for old in files[:-2]:
+            store.delete(OPS, old)
+        return meta
 
 
 def clean_uploads(db: Database, store: FileStore, *, current: float | None = None) -> int:

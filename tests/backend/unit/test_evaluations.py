@@ -534,3 +534,19 @@ def test_remote_checkpoint_resumes_actual_retrieval(client: TestClient, app):
         assert len(rows) == len({r.case_id for r in rows}) == 20
     report = client.get(f"/api/v1/projects/{pid}/evaluations/{eid}").json()["data"]
     assert report["executed"] == 20 and report["partial"] is False
+
+
+def test_remote_cancel_preserves_partial_result(client: TestClient, app):
+    from rag_studio.application import remote_jobs
+
+    pid, did = setup(client, app, answer=False, split_cases=False)
+    response = client.post(f"/api/v1/projects/{pid}/evaluations", json={"dataset_id": did, "mode": "retrieve"})
+    assert response.status_code == 202, response.text
+    eid = response.json()["data"]["evaluation_id"]
+    jid = response.json()["data"]["job_id"]
+    assert remote_jobs.advance(app.state.db, app.state.files, jid)["done"] == 1
+    assert client.post(f"/api/v1/jobs/{jid}:cancel").is_success
+    assert remote_jobs.advance(app.state.db, app.state.files, jid)["status"] == "cancelled"
+    result = client.get(f"/api/v1/projects/{pid}/evaluations/{eid}").json()["data"]
+    assert result["executed"] == 1 and result["partial"] is True
+    assert result["ended_at"] is not None

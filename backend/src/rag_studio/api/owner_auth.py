@@ -63,7 +63,11 @@ def origin_ok(request: Request) -> bool:
     origin = request.headers.get("origin", "")
     try:
         url = urlsplit(origin)
-        return url.scheme == "https" and url.netloc == request.headers.get("host") and not url.path
+        return (
+            url.scheme == "https"
+            and url.netloc == request.headers.get("host")
+            and not (url.path or url.query or url.fragment or url.username or url.password)
+        )
     except ValueError:
         return False
 
@@ -235,5 +239,5 @@ def install(app: FastAPI) -> None:
             s.add(AuthEvent(kind="logout"))
         response = JSONResponse({"data": {"authenticated": False}})
         for name in (COOKIE, CSRF):
-            response.delete_cookie(name, secure=True, samesite="strict", path="/")
+            response.delete_cookie(name, secure=True, httponly=name == COOKIE, samesite="strict", path="/")
         return response

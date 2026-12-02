@@ -63,10 +63,13 @@ def advance(db: Database, files: FileStore, jid: str) -> dict[str, Any]:
         job.progress_total, job.progress_done = len(ev.case_ids), len(done)
         job.failed_items = sum(int(r.failed) for r in existing)
         if job.cancel_requested:
+            report = evaluations.summary(s, ev)
+            ev.results, ev.ended_at = report["metrics"], jobs.now()
             job.status, job.ended_at = "cancelled", jobs.now()
             s.add(JobEvent(job_id=job.id, project_id=job.project_id, type="status", message="cancelled"))
             return {"job_id": jid, "status": job.status}
         job.status = "running"
+        ev.ended_at = None
         job.started_at = job.started_at or jobs.now()
         job.heartbeat_at = jobs.now()
         remaining = [cid for cid in ev.case_ids if cid not in done]
