@@ -411,6 +411,11 @@ def test_final_test_lock_and_copy_protection(client: TestClient, app):
         == 409
     )
     copied = client.post(f"{base}/datasets/{nxt}:freeze").json()["data"]["frozen"]["id"]
+    original_questions = client.get(f"{base}/datasets/{fid}/cases").json()["data"]
+    copied_questions = client.get(f"{base}/datasets/{copied}/cases").json()["data"]
+    assert {c["question"]: c["split"] for c in original_questions} == {
+        c["question"]: c["split"] for c in copied_questions
+    }
     assert "FINAL_TEST_USED" in codes(pf(client, pid, dataset_id=copied, split="test", confirm_final=True))
     assert client.get(f"{base}/datasets/{copied}").json()["data"]["final_test"]["state"] == "exposed"
 
