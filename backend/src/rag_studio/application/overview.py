@@ -15,6 +15,7 @@ from ..storage.models_data import (
     Dataset,
     EvalCaseRow,
     EvaluationRow,
+    ExportRow,
     Job,
     PipelineVersion,
     Snapshot,
@@ -200,6 +201,9 @@ def overview(s: Session, pid: str) -> Overview:
         )
 
     last_sum = evaluations.summary(s, last) if last else None
+    export_status = list(s.scalars(select(ExportRow.status).where(ExportRow.project_id == pid)))
+    verified_export = "verified" in export_status
+    any_export = bool(export_status)
     stages = [
         StageStatus(
             key="sources",
@@ -225,7 +229,12 @@ def overview(s: Session, pid: str) -> Overview:
             status="done" if last else "todo",
             detail=f"최근 {last_sum['executed']}/{last_sum['total']}문항" if last_sum else "아직 없음",
         ),
-        StageStatus(key="export", label="내보내기", status="unavailable", detail="STEP 08에서 제공"),
+        StageStatus(
+            key="export",
+            label="내보내기",
+            status="done" if verified_export else "todo",
+            detail="검증된 패키지 있음" if verified_export else ("검증 전" if any_export else "아직 없음"),
+        ),
     ]
     jobs = s.scalars(select(Job).where(Job.project_id == pid).order_by(Job.created_at.desc()).limit(5))
     ch = change_summary(s, pid)

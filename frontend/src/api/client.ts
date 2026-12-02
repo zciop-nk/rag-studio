@@ -664,3 +664,46 @@ export interface VersionDiff {
   }[];
   experiments: { id: string; name: string }[];
 }
+
+// ---------------------------------------------------------------- 내보내기 (STEP 08)
+
+export interface ExportCheck {
+  key: string;
+  status: "ok" | "warn" | "fail" | "block";
+  message: string;
+}
+
+export interface ExportPreview {
+  conditions: { version_id: string; version_seq: number; config_hash: string; snapshot_id: string | null; index_id: string | null; data_policy: "index_only" | "include_text" };
+  name: string;
+  checks: ExportCheck[];
+  blockers: { code: string; message: string }[];
+  models: { node: string; embedder: string; license: string; download: boolean }[];
+  dependencies: { name: string; version: string; license: string }[];
+  files: string[];
+}
+
+export interface ExportStep {
+  key: string;
+  label: string;
+  status: "ok" | "warn" | "fail" | "pending" | "not_run" | "skipped";
+  message?: string;
+  detail?: string;
+  seconds?: number;
+  diffs?: { question: string; first_diff_rank: number; studio: string[]; export: string[] }[];
+}
+
+export interface ExportInfo {
+  id: string;
+  name: string;
+  version_id: string;
+  snapshot_id: string;
+  index_id: string;
+  options: { data_policy: "index_only" | "include_text"; consented: boolean };
+  status: "queued" | "built" | "failed" | "verified" | "verify_failed";
+  checks: ExportCheck[];
+  manifest: { files: Record<string, string>; dependencies: { name: string; version: string; license: string }[]; fixture_questions: number } | null;
+  verification: { status: "not_run" | "running" | "passed" | "failed"; steps: ExportStep[]; failed_step?: string; verified_dir?: string };
+  job_id: string | null;
+  created_at: string;
+}
