@@ -131,7 +131,9 @@ def test_condition_mismatch_and_isolation(client: TestClient, app):
     x = setup(client, app)
     pid, did = x["pid"], x["did"]
     frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
-    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "e", "dataset_id": frozen, "split": "dev"}).json()["data"]
+    exp = client.post(
+        f"/api/v1/projects/{pid}/experiments", json={"name": "e", "dataset_id": frozen, "split": "dev"}
+    ).json()["data"]
     # 다른 스냅샷을 고정한 버전 → 조건 불일치로 거부
     client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": 150}})
     drain(app)
