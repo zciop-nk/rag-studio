@@ -13,7 +13,7 @@ from rag_studio.app import create_app
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
 from rag_studio.errors import DomainError
-from rag_studio.runtime import external
+from rag_studio.runtime import engine, external
 from rag_studio.settings import Settings
 
 
@@ -120,3 +120,27 @@ def test_dns_rejects_private_and_metadata(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(DomainError) as err:
         external.resolve_public("example.com")
     assert err.value.code == "SSRF_BLOCKED"
+
+
+
+def test_failed_search_candidates_never_recommended(app, monkeypatch: pytest.MonkeyPatch):
+    client = TestClient(app)
+    base, vid, did = setup(client, app)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("fixture 검색 실패")
+
+    monkeypatch.setattr(engine, "run_online", broken)
+    body = {
+        "dataset_id": did,
+        "version_id": vid,
+        "space": [{"node_id": "fuse", "parameter": "top", "values": [2, 5]}],
+    }
+    r = client.post(f"{base}/optimizations", json=body)
+    assert r.status_code == 202, r.text
+    oid = r.json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    result = client.get(f"{base}/optimizations/{oid}").json()["data"]
+    assert result["executed_case_runs"] > 0
+    assert result["recommended"] is None and result["pareto"] == []
+    assert any(c["metric"]["failed"] > 0 for c in result["candidates"])

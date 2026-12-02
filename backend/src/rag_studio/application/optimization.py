@@ -170,11 +170,13 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
             complete
             and value is not None
             and latency is not None
+            and data["metric"]["scored"] > 0
+            and data["metric"]["failed"] == 0
             and value >= body["min_quality"]
             and latency <= body["max_p95_ms"]
         )
-        if feasible:
-            points[c["id"]] = {"quality": value, "latency": latency}
+        if feasible and value is not None and latency is not None:
+            points[c["id"]] = {"quality": float(value), "latency": float(latency)}
         candidates.append({"id": c["id"], "changes": c["changes"], "state": c["state"], **data, "feasible": feasible})
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
     recommended = None
