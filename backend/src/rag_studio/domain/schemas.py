@@ -90,7 +90,11 @@ class PipelineSpec(_Model):
                 raise ValueError(f"없는 노드를 잇는 간선: {a}→{b}")
             if a == b:
                 raise ValueError(f"자기 자신으로 가는 간선: {a}")
+        if len(self.edges) != len(set(self.edges)):
+            raise ValueError("같은 연결이 중복되었습니다")
         lane_ids = self.lanes.offline + self.lanes.online
+        if len(lane_ids) != len(set(lane_ids)) or set(lane_ids) != known:
+            raise ValueError("모든 노드는 정확히 하나의 레인에 있어야 합니다")
         if set(lane_ids) - known:
             raise ValueError(f"레인에 없는 노드: {sorted(set(lane_ids) - known)}")
         if set(self.lanes.offline) & set(self.lanes.online):

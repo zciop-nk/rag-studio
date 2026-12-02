@@ -27,7 +27,7 @@ let devCount = 0;
 test("준비: 자료·스냅샷·색인·버전 2개(v1 기본, v2 좁은 검색)·잠긴 평가셋", async ({ page }) => {
   test.setTimeout(180_000);
   const api = page.request;
-  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 07 실험 E2E" } })).json()).data.id;
+  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 07 실험 E2E", template_id: "builtin-hybrid" } })).json()).data.id;
   // 잠긴 평가셋은 자동으로 split된다. 충분한 독립 문항으로 dev 비교를 검증한다.
   const facts = [
     [

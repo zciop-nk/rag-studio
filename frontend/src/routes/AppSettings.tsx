@@ -7,6 +7,7 @@ import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField 
 import { useToast } from "../components/Toast";
 import { ModelsSettings } from "./ModelsSettings";
 import { OperationsSettings } from "./OperationsSettings";
+import { DefaultTemplatePanel } from "./TemplatesPage";
 
 const SECTIONS: { key: string; label: string; step?: string }[] = [
   { key: "general", label: "일반" },
@@ -15,7 +16,7 @@ const SECTIONS: { key: string; label: string; step?: string }[] = [
   { key: "database", label: "데이터베이스" },
   { key: "compute", label: "컴퓨팅 자원" },
   { key: "budget", label: "비용·사용량" },
-  { key: "pipeline", label: "기본 파이프라인", step: "STEP 13" },
+  { key: "pipeline", label: "기본 파이프라인" },
   { key: "storage", label: "저장소·백업" },
   { key: "security", label: "보안·개인정보" },
   { key: "system", label: "시스템 정보" },
@@ -53,8 +54,9 @@ export function AppSettings() {
           {section === "budget" && <Budget />}
           {section === "security" && <Security />}
           {section === "models" && <ModelsSettings />}
+          {section === "pipeline" && <DefaultTemplatePanel />}
           {["library", "database", "compute", "storage", "system"].includes(section) && <OperationsSettings key={section} section={section} />}
-          {!["general", "budget", "security", "models", "library", "database", "compute", "storage", "system"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
+          {!["general", "budget", "security", "models", "library", "database", "compute", "storage", "system", "pipeline"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
         </div>
       </div>
     </div>

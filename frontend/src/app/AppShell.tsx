@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { NavLink, Outlet, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Project } from "../api/client";
+import { CommandPalette } from "./CommandPalette";
 
 interface NavItem {
   to: string;
@@ -72,8 +73,9 @@ export function AppShell({ children }: { children?: ReactNode }) {
         </NavLink>
         <nav className="nav" aria-label="전역 메뉴">
           <Item to="/" label="모든 프로젝트" end />
-          <Item to="/templates" label="템플릿" step="STEP 13" />
+          <Item to={pid ? `/templates?project=${encodeURIComponent(pid)}` : "/templates"} label="템플릿" />
           <Item to="/settings" label="앱 설정" />
+          <CommandPalette pid={pid} />
         </nav>
         {pid && (
           <nav className="nav nav--project" aria-label="프로젝트 메뉴">

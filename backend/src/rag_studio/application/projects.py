@@ -90,17 +90,22 @@ def check_name(s: Session, name: str, exclude_pid: str | None = None) -> NameChe
 
 def create_project(s: Session, files: FileStore | None, data: ProjectCreate, *, is_sample: bool = False) -> Project:
     _check_budget(s, data.budget_limit)
+    from . import templates
+
+    template = None if is_sample else templates.get(s, data.template_id or templates.default_id(s))
     p = Project(
         id=new_project_id(),
         name=data.name,
         modes=list(data.modes),
         language=data.language,
         budget_limit=data.budget_limit,
-        settings={"template_id": data.template_id} if data.template_id else {},
+        settings={"template_id": template["id"]} if template else {},
         is_sample=is_sample,
     )
     s.add(p)
     s.flush()
+    if template is not None:
+        templates.seed_pipeline(s, p.id, template["spec"])
     if files is not None:
         files.put(p.id, "project.json", f'{{"id":"{p.id}","schema_version":1}}'.encode())
     return p
@@ -182,6 +187,9 @@ def list_trash(s: Session) -> list[Project]:
 def duplicate_project(s: Session, files: FileStore | None, pid: str) -> Project:
     """설정만 복제. 원문·비밀값·평가 결과는 복사하지 않는다."""
     src = get_project(s, pid)
+    from . import pipelines, templates
+
+    clean, _ = templates.portable(pipelines.get_pipeline(s, pid).draft_spec)
     copy = create_project(
         s,
         files,
@@ -194,7 +202,9 @@ def duplicate_project(s: Session, files: FileStore | None, pid: str) -> Project:
             }
         ),
     )
-    copy.settings = {k: v for k, v in (src.settings or {}).items() if not k.endswith("_secret")}
+    copy.settings = {k: v for k, v in (src.settings or {}).items() if not k.endswith("_secret") and k != "template_id"}
+    p = pipelines.get_pipeline(s, copy.id)
+    p.draft_spec = clean
     return copy
 
 

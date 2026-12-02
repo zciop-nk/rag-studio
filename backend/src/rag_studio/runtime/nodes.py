@@ -363,6 +363,8 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
     incoming: dict[str, list[str]] = {n.id: [] for n in spec.nodes}
     for a, b in spec.edges:
         incoming[b].append(a)
+        if lane_of[a] == "online" and lane_of[b] == "offline":
+            issues.append({"node": b, "code": "LANE_DIRECTION", "message": "질문에서 구축 레인으로 연결할 수 없어요"})
         ta, tb = REGISTRY.get(nodes[a].type), REGISTRY.get(nodes[b].type)
         if ta and tb and not any(p.rstrip("*") == ta.output for p in tb.inputs):
             issues.append(
@@ -378,6 +380,10 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
             continue
         got = [REGISTRY[nodes[s].type].output for s in incoming[n.id] if nodes[s].type in REGISTRY]
         for p in nt.inputs:
+            if not p.endswith("*") and got.count(p) > 1:
+                issues.append(
+                    {"node": n.id, "code": "PORT_MULTIPLE", "message": f"{n.id}: {p} 입력은 하나만 연결하세요"}
+                )
             if p.rstrip("*") not in got:
                 issues.append(
                     {
@@ -391,7 +397,20 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
         REGISTRY.get(n.type) and REGISTRY[n.type].output in ("candidates", "answer") for n in outs
     ):
         issues.append({"node": None, "code": "NO_OUTPUT", "message": "질문 레인의 마지막 노드가 후보나 답을 내야 해요"})
+    for root in ("source.snapshot", "query.input"):
+        roots = [n for n in spec.nodes if n.type == root]
+        if len(roots) != 1:
+            issues.append({"node": None, "code": "ROOT_COUNT", "message": f"{root} 노드는 하나씩 필요해요"})
     answers = [n for n in spec.nodes if REGISTRY.get(n.type) and REGISTRY[n.type].output == "answer"]
+    terminal_count = sum(REGISTRY.get(n.type) is not None and REGISTRY[n.type].output == "candidates" for n in outs)
+    if not answers and terminal_count > 1:
+        issues.append(
+            {
+                "node": None,
+                "code": "OUTPUT_MULTIPLE",
+                "message": "최종 후보가 여러 갈래예요 — 결합하거나 하나로 연결하세요",
+            }
+        )
     if len(answers) > 1:
         issues.append({"node": answers[1].id, "code": "ANSWER_MULTIPLE", "message": "답변 노드는 하나만 둘 수 있어요"})
     return issues

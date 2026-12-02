@@ -23,6 +23,7 @@ import { SourcesPage } from "./routes/SourcesPage";
 import { VersionComparePage } from "./routes/VersionComparePage";
 import { OptimizationPage } from "./routes/OptimizationPage";
 import { ConnectionsPage } from "./routes/ConnectionsPage";
+import { TemplatesPage } from "./routes/TemplatesPage";
 
 // 실험 상세(P15)는 차트 라이브러리(Recharts)를 쓰므로 열 때만 불러온다(번들 분리)
 const ExperimentPage = lazy(() => import("./routes/ExperimentPage").then((m) => ({ default: m.ExperimentPage })));
@@ -41,6 +42,7 @@ export function routes() {
       element: <AppShell />,
       children: [
         { path: "/", element: <ProjectsPage /> },
+        { path: "/templates", element: <TemplatesPage /> },
         { path: "/settings", element: <AppSettings /> },
         { path: "/settings/:section", element: <AppSettings /> },
         { path: "/projects/:pid", element: <ProjectHome /> },
