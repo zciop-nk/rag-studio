@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
+import json
 import math
 import random
 import time
@@ -103,6 +105,7 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     return {
         "input": body.model_dump(mode="json"),
         "dataset_version": ds.version,
+        "metric_def_version": M.METRIC_DEF_VERSION,
         "snapshot_id": snap.id,
         "index_id": index.id,
         "case_ids": case_ids,
@@ -198,8 +201,24 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
     recommended = None
     if job and job.status == "succeeded" and pareto:
         recommended = min(pareto, key=lambda key: (-points[key]["quality"], points[key]["latency"], key))
+    # 비교에는 입력 외에도 실제 실행에 고정한 자료·색인·문항·지표 버전이 필요하다.
+    comparison = {
+        "input": {k: v for k, v in body.items() if k != "strategy"},
+        "dataset_version": row.config["dataset_version"],
+        "snapshot_id": row.config["snapshot_id"],
+        "index_id": row.config["index_id"],
+        "case_ids": row.config["case_ids"],
+        "metric_def_version": row.config.get("metric_def_version"),
+        "case_cap": row.config.get("comparison_case_cap", body["max_case_runs"]),
+    }
+    comparison_key = (
+        hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
+        if comparison["metric_def_version"]
+        else None
+    )
     return {
         "id": row.id,
+        "comparison_key": comparison_key,
         "job_id": row.job_id,
         "status": job.status if job else "unknown",
         "error": job.error if job else None,

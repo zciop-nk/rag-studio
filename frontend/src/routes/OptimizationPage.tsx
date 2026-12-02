@@ -7,7 +7,7 @@ import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../compo
 
 type Preview = { strategy: "grid" | "bayesian"; comparison_case_cap: number; trial_limit: number; candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
 type Candidate = { id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
-type Result = { conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
+type Result = { comparison_key: string | null; conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
 type Version = PipelineVersionInfo & { spec: { nodes: { id: string; type: string; params: Record<string, unknown> }[] } };
 const allowed: Record<string, string[]> = { "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
 
@@ -50,8 +50,7 @@ export function OptimizationPage() {
   const currentPreview = previewKey === key ? preview.data : undefined;
   const comparable = result ? (list.data ?? []).find((r) => {
     if (r.id === result.id || r.status !== "succeeded" || result.status !== "succeeded" || r.conditions.strategy === result.conditions.strategy || r.comparison_case_cap !== result.comparison_case_cap) return false;
-    const conditionKey = (x: Result) => JSON.stringify(Object.entries(x.conditions).filter(([name]) => name !== "strategy").sort(([a], [b]) => a.localeCompare(b)));
-    return conditionKey(r) === conditionKey(result);
+    return !!result.comparison_key && r.comparison_key === result.comparison_key;
   }) : undefined;
   return (
     <div className="page page--wide">

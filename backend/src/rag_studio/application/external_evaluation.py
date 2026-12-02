@@ -27,7 +27,16 @@ from ..storage.models_data import (
 from . import datasets, evaluations, final_test, jobs, settings_service
 from .projects import get_project
 
-POLICY = {"EXTERNAL_BLOCKED", "EXTERNAL_CONFIRM", "EXTERNAL_URL", "SSRF_BLOCKED", "EXTERNAL_DNS", "EXTERNAL_KEY"}
+POLICY = {
+    "EXTERNAL_BLOCKED",
+    "EXTERNAL_CONFIRM",
+    "EXTERNAL_URL",
+    "SSRF_BLOCKED",
+    "SSRF_REDIRECT",
+    "EXTERNAL_DNS",
+    "EXTERNAL_KEY",
+    "EXTERNAL_AUTH",
+}
 METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity"]
 
 

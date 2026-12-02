@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import socket
 from pathlib import Path
@@ -182,9 +183,67 @@ def test_bayesian_uses_real_tpe_and_same_grid_budget(app):
                 ]
             results[strategy] = result
     assert previews["grid"]["comparison_case_cap"] == previews["bayesian"]["comparison_case_cap"]
+    assert results["grid"]["comparison_key"]
+    assert results["grid"]["comparison_key"] == results["bayesian"]["comparison_key"]
     tpe = results["bayesian"]
     complete = [c for c in tpe["candidates"] if c["state"] == "complete"]
     assert len(complete) == previews["bayesian"]["trial_limit"]
     assert len({c["trial"] for c in complete}) == len(complete)
     assert all(c["executed"] == tpe["dev_cases"] for c in complete)
     assert all(c["state"] in ("complete", "not_sampled") for c in tpe["candidates"])
+
+
+@pytest.mark.parametrize(
+    ("status", "data", "code"),
+    [
+        (302, b"", "SSRF_REDIRECT"),
+        (401, b"", "EXTERNAL_AUTH"),
+        (403, b"", "EXTERNAL_AUTH"),
+        (500, b"", "EXTERNAL_HTTP"),
+        (200, b"x" * (external.MAX_BYTES + 1), "EXTERNAL_SIZE"),
+        (200, b"not json", "EXTERNAL_JSON"),
+    ],
+)
+def test_external_transport_response_guards(monkeypatch: pytest.MonkeyPatch, status, data, code):
+    calls = []
+
+    class Response(io.BytesIO):
+        status: int
+
+        def getheader(self, name, default=None):
+            return default
+
+    class Connection:
+        sock = None
+
+        def __init__(self, host, ip, timeout):
+            calls.append(("connect", host, ip))
+            self.response = Response(data)
+            self.response.status = status
+
+        def request(self, method, path, **kwargs):
+            calls.append(("request", method, path))
+
+        def getresponse(self):
+            return self.response
+
+        def close(self):
+            self.response.close()
+            calls.append(("close",))
+
+    monkeypatch.setattr(external, "resolve_public", lambda host: "8.8.8.8")
+    monkeypatch.setattr(external, "PinnedHTTPS", Connection)
+    with pytest.raises(DomainError) as err:
+        external.request_json("https://example.com/query", ["example.com"], "question", "fixture", None, 5)
+    assert err.value.code == code
+    assert calls == [("connect", "example.com", "8.8.8.8"), ("request", "POST", "/query"), ("close",)]
+
+
+@pytest.mark.parametrize("bad_ip", ["127.0.0.1", "::1", "10.0.0.1", "169.254.169.254", "fc00::1", "fe80::1"])
+def test_external_mixed_dns_addresses_are_blocked(monkeypatch: pytest.MonkeyPatch, bad_ip):
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("8.8.8.8", 443)), (2, 1, 6, "", (bad_ip, 443))]
+    )
+    with pytest.raises(DomainError) as err:
+        external.resolve_public("example.com")
+    assert err.value.code == "SSRF_BLOCKED"
