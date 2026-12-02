@@ -1,0 +1,318 @@
+"""STEP 11: 버전 관리된 로컬 추천·개념 도움말·실험 연결."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..errors import DomainError, NotFoundError
+from ..runtime.nodes import REGISTRY, validate_spec
+from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
+from . import datasets, evaluations, experiments, jobs, pipelines
+from .projects import get_project
+
+RULE_VERSION = "1.0"
+METRIC_FOR = {
+    "top_k": "recall",
+    "final_top": "recall",
+    "rrf": "ndcg",
+    "rrf_k": "ndcg",
+    "bm25": "recall",
+    "bm25_k1": "recall",
+    "bm25_b": "recall",
+    "adaptive_retrieval": "hit",
+    "min_hits": "hit",
+    "rerank": "ndcg",
+    "conversation_context": "recall",
+    "question_decomposition": "recall",
+}
+
+
+@lru_cache(maxsize=1)
+def glossary() -> dict[str, Any]:
+    # JSON은 YAML 1.2의 부분집합. 별도 런타임 의존성 없이 단일 원천을 읽는다.
+    source = Path(__file__).resolve().parents[4] / "docs" / "glossary.yaml"
+    packaged = Path(__file__).resolve().parents[1] / "glossary.yaml"
+    return json.loads((source if source.is_file() else packaged).read_text(encoding="utf-8"))
+
+
+def concept(term: str) -> dict[str, Any]:
+    for key, entry in glossary().items():
+        if term == key or term in entry.get("aliases", []):
+            return {
+                "key": key,
+                **entry,
+                "related_terms": [{"key": k, "label": glossary()[k]["term"]} for k in entry.get("related", [])],
+            }
+    raise NotFoundError("개념")
+
+
+def insights(s: Session, pid: str, term: str, evaluation_id: str | None = None) -> dict[str, Any]:
+    get_project(s, pid)
+    entry = concept(term)
+    key = entry["key"]
+    metric_ids = {m["id"] for m in evaluations.METRIC_CATALOG}
+    metric = key if key in metric_ids else METRIC_FOR.get(key)
+    if evaluation_id:
+        ev = evaluations.get_evaluation(s, pid, evaluation_id)
+    else:
+        ev = next(
+            (
+                row
+                for row in s.scalars(
+                    select(EvaluationRow)
+                    .where(EvaluationRow.project_id == pid, EvaluationRow.ended_at.is_not(None))
+                    .order_by(EvaluationRow.created_at.desc(), EvaluationRow.id.desc())
+                )
+                if metric in row.metrics
+            ),
+            None,
+        )
+    result = evaluations.summary(s, ev)["metrics"].get(metric) if ev is not None and metric else None
+    return {
+        "evaluation_id": ev.id if ev is not None and metric else None,
+        "metric_id": metric,
+        "metric": result,
+        "snapshot_id": ev.snapshot_id if ev is not None and metric else None,
+    }
+
+
+def stats_of(s: Session, pid: str, snapshot_id: str | None) -> dict[str, Any]:
+    get_project(s, pid)
+    snap = pipelines.resolve_snapshot(s, pid, pipelines.parse_spec(pipelines.guided_template()), snapshot_id)
+    if snap.chunk_count == 0:
+        raise DomainError("SNAPSHOT_EMPTY", "청크가 있는 스냅샷을 먼저 만드세요", status_code=422)
+    revisions = list(
+        s.scalars(
+            select(DocumentRevision).where(
+                DocumentRevision.project_id == pid, DocumentRevision.id.in_(snap.revision_ids)
+            )
+        )
+    )
+    sample = list(
+        s.scalars(
+            select(Chunk.text)
+            .where(
+                Chunk.project_id == pid,
+                Chunk.revision_id.in_(snap.revision_ids),
+                Chunk.config_hash == snap.chunk_config_hash,
+            )
+            .order_by(Chunk.revision_id, Chunk.seq)
+            .limit(1000)
+        )
+    )
+    ko = sum(len(re.findall(r"[가-힣]", text)) for text in sample)
+    en = sum(len(re.findall(r"[A-Za-z]", text)) for text in sample)
+    ratio = ko / (ko + en) if ko + en else None
+    language = "unknown" if ratio is None else "ko" if ratio >= 0.8 else "en" if ratio <= 0.2 else "mixed"
+    return {
+        "snapshot_id": snap.id,
+        "documents": len({r.document_id for r in revisions}),
+        "revisions": len(revisions),
+        "revised_documents": len({r.document_id for r in revisions if r.seq > 1}),
+        "chunks": snap.chunk_count,
+        "sampled_chunks": len(sample),
+        "language": language,
+        "table_signal": any(r.kind == "csv" for r in revisions)
+        or any(line.count("|") >= 3 for text in sample for line in text.splitlines()),
+    }
+
+
+def candidates_for(stats: dict[str, Any], profile: str) -> dict[str, Any]:
+    """동일 통계·자원 선택·규칙 버전 → 동일 추천. 성능 측정이 아닌 출발점."""
+    sid = stats["snapshot_id"]
+    tokenizer = "kiwi" if stats["language"] in ("ko", "mixed") else "char_bigram"
+    wide = 30 if stats["table_signal"] else 20
+    if profile == "low" or stats["chunks"] > 5000:
+        wide = 15
+
+    def spec(variant: str) -> dict[str, Any]:
+        quick = variant == "fast"
+        nodes: list[dict[str, Any]] = [
+            {"id": "src", "type": "source.snapshot", "params": {"snapshot_id": sid}},
+            {"id": "bm25_idx", "type": "index.bm25", "params": {"tokenizer": "char_bigram" if quick else tokenizer}},
+            {"id": "q", "type": "query.input", "params": {}},
+            {"id": "bm25", "type": "retrieve.bm25", "params": {"k": 10 if quick else wide}},
+        ]
+        edges = [["src", "bm25_idx"], ["bm25_idx", "bm25"], ["q", "bm25"]]
+        offline = ["src", "bm25_idx"]
+        online = ["q", "bm25"]
+        if not quick:
+            nodes += [
+                {"id": "sparse_idx", "type": "index.sparse", "params": {"tokenizer": tokenizer}},
+                {"id": "sparse", "type": "retrieve.sparse", "params": {"k": wide}},
+                {"id": "fuse", "type": "fuse.rrf", "params": {"k": 60, "top": 10 if variant == "balanced" else wide}},
+            ]
+            edges += [
+                ["src", "sparse_idx"],
+                ["sparse_idx", "sparse"],
+                ["q", "sparse"],
+                ["bm25", "fuse"],
+                ["sparse", "fuse"],
+            ]
+            offline.append("sparse_idx")
+            online += ["sparse", "fuse"]
+        if variant == "quality":
+            nodes.append({"id": "rerank", "type": "rerank.lexical", "params": {"top": 10, "tokenizer": tokenizer}})
+            edges += [["q", "rerank"], ["fuse", "rerank"]]
+            online.append("rerank")
+        raw = {"schema_version": 1, "nodes": nodes, "edges": edges, "lanes": {"offline": offline, "online": online}}
+        parsed = pipelines.parse_spec(raw)
+        if validate_spec(parsed):
+            raise DomainError("SPEC_INVALID", "추천 구성 검증에 실패했어요", status_code=500)
+        return raw
+
+    recommended = "fast" if profile == "low" or stats["chunks"] > 5000 else "balanced"
+    variants = [
+        ("fast", "빠른 시작", ["BM25 문자 bigram 하나로 검색"], ["표현이 다른 문서에는 검색 누락 가능"]),
+        (
+            "balanced",
+            "균형",
+            [f"{tokenizer} 토크나이저, BM25와 TF-IDF 결과를 RRF로 결합"],
+            ["색인 두 개와 검색 두 번이 필요하며 의미 검색은 아님"],
+        ),
+        (
+            "quality",
+            "품질 비교",
+            [f"상위 {wide}개까지 확보 후 핵심어 재순위"],
+            ["추가 처리·지연 가능. 성능 향상은 평가 전 미확인"],
+        ),
+    ]
+    warnings = []
+    if stats["documents"] <= 1 or stats["chunks"] < 5:
+        warnings.append("자료가 적어 평가 결과를 일반화하기 어려워요.")
+    if stats["revised_documents"]:
+        warnings.append("개정 리비전이 있어요. 유효기간은 원문 확인 후 시간 필터에 직접 설정하세요.")
+    if stats["table_signal"]:
+        warnings.append("표 형태 신호가 있어요. 표의 읽기 순서와 정답 근거를 먼저 검수하세요.")
+    if profile == "low":
+        warnings.append("저사양 선택: 빠른 시작을 권장해요. 두 색인과 재순위는 부담이 늘 수 있어요.")
+    return {
+        "rule_version": RULE_VERSION,
+        "stats": stats,
+        "profile": profile,
+        "recommended": recommended,
+        "warnings": warnings,
+        "candidates": [
+            {
+                "id": key,
+                "label": label,
+                "spec": spec(key),
+                "reasons": reasons,
+                "tradeoffs": tradeoffs,
+                "cost_est": 0,
+            }
+            for key, label, reasons, tradeoffs in variants
+        ],
+    }
+
+
+def recommend(s: Session, pid: str, snapshot_id: str | None, profile: str) -> dict[str, Any]:
+    return candidates_for(stats_of(s, pid, snapshot_id), profile)
+
+
+def _local_only(raw: dict[str, Any]) -> bool:
+    return not any(
+        n["type"] == "index.dense" and n["params"].get("embedder", "onnx.e5_small_q8") != "hash" for n in raw["nodes"]
+    )
+
+
+def parameter_variants(raw: dict[str, Any], node_id: str, parameter: str) -> list[dict[str, Any]]:
+    target = next((n for n in raw["nodes"] if n["id"] == node_id), None)
+    if target is None or target["type"].startswith("answer.") or target["type"] not in REGISTRY:
+        raise DomainError("PARAM_UNSUPPORTED", "검색·색인의 숫자 설정만 비교할 수 있어요", status_code=422)
+    schema = REGISTRY[target["type"]].schema().get("properties", {}).get(parameter, {})
+    if schema.get("type") not in ("integer", "number") or "minimum" not in schema or "maximum" not in schema:
+        raise DomainError("PARAM_UNSUPPORTED", "범위가 정해진 숫자 설정만 비교할 수 있어요", status_code=422)
+    lo, hi = schema["minimum"], schema["maximum"]
+    current = target["params"].get(parameter, schema.get("default"))
+    if not isinstance(current, (int, float)) or not lo <= current <= hi:
+        raise DomainError("PARAM_INVALID", "현재 숫자 설정을 먼저 검증하세요", status_code=422)
+    step = max(1, round(current * 0.25)) if schema["type"] == "integer" else (hi - lo) / 10
+    values = sorted({round(max(lo, current - step), 6), current, round(min(hi, current + step), 6)})
+    for edge in (lo, hi):
+        if len(values) < 3 and edge not in values:
+            values.append(edge)
+    if len(values) < 3:
+        raise DomainError("PARAM_UNSUPPORTED", "서로 다른 값 3개를 만들 수 없어요", status_code=422)
+    out = []
+    for value in sorted(values):
+        candidate = copy.deepcopy(raw)
+        node = next(n for n in candidate["nodes"] if n["id"] == node_id)
+        node["params"][parameter] = int(value) if schema["type"] == "integer" else value
+        out.append({"label": f"{node_id}.{parameter}={value}", "spec": candidate})
+    return out
+
+
+def prepare_experiment(
+    s: Session, pid: str, dataset_id: str, split: str, snapshot_id: str, candidates: list[dict[str, Any]], name: str
+) -> dict[str, Any]:
+    d = datasets.get_dataset(s, pid, dataset_id)
+    cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
+    if not d.frozen or split not in ("dev", "train") or not cases:
+        raise DomainError("DATASET_NOT_READY", "잠긴 평가셋의 검수된 dev 또는 train 문항이 필요해요", status_code=409)
+    if not any(c.answerable and c.gold_locators for c in cases):
+        raise DomainError("NO_GOLD", "검색 비교에는 정답 근거를 지정한 문항이 필요해요", status_code=409)
+    p = pipelines.get_pipeline(s, pid)
+    e = experiments.create(
+        s,
+        pid,
+        {"name": name, "dataset_id": d.id, "split": split, "snapshot_id": snapshot_id, "mode": "retrieve", "k": 5},
+    )
+    seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
+    vids = []
+    index_job_ids = []
+    hashes = set()
+    for i, candidate in enumerate(candidates, 1):
+        raw = copy.deepcopy(candidate["spec"])
+        for n in raw["nodes"]:
+            if n["type"] == "source.snapshot":
+                n["params"]["snapshot_id"] = snapshot_id
+        spec = pipelines.parse_spec(raw)
+        if not _local_only(raw) or validate_spec(spec):
+            raise DomainError("SPEC_INVALID", "다운로드 없는 로컬 검색 구성만 비교할 수 있어요", status_code=422)
+        v = PipelineVersion(
+            id=jobs.new_id("plv"),
+            project_id=pid,
+            pipeline_id=p.id,
+            seq=seq + i,
+            spec=raw,
+            config_hash=spec.config_hash(),
+            offline_hash=spec.config_hash("offline"),
+            note=f"STEP 11 {candidate['label']} (규칙 v{RULE_VERSION})",
+        )
+        s.add(v)
+        s.flush()
+        vids.append(v.id)
+        if v.offline_hash not in hashes:
+            requested = pipelines.request_index(s, pid, raw, snapshot_id)
+            if requested["job_id"] is not None:
+                index_job_ids.append(requested["job_id"])
+            hashes.add(v.offline_hash)
+    job = jobs.submit(
+        s, pid, "learning.compare", {"experiment_id": e.id, "version_ids": vids, "index_job_ids": index_job_ids}
+    )
+    return {"experiment_id": e.id, "job_id": job.id, "version_ids": vids}
+
+
+@jobs.handler("learning.compare")
+def compare_job(ctx: jobs.JobContext) -> None:
+    # 선행 색인 완료는 명시적 의존성으로 보장한다. 실패 시 평가 접수 전에 중단한다.
+    with ctx.db.session() as s:
+        for jid in ctx.params.get("index_job_ids", []):
+            dependency = s.get(Job, jid)
+            if dependency is None or dependency.project_id != ctx.project_id or dependency.status != "succeeded":
+                raise DomainError("INDEX_PREPARATION_FAILED", "선행 색인 작업에 실패했어요 — 새 비교 실험을 시작하세요")
+    eid = ctx.params["experiment_id"]
+    for vid in ctx.items(ctx.params["version_ids"]):
+        with ctx.db.session() as s:
+            experiments.get(s, ctx.project_id, eid)
+            if not any(c.version_id == vid for c in experiments.candidates_of(s, eid)):
+                experiments.add_candidate(s, ctx.project_id, eid, vid)

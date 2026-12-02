@@ -60,17 +60,18 @@ test("P04·P05: 색인 → 시험 실행 → 인스펙터 변경이 결과에 �
   // 인스펙터: RRF 결합 노드를 골라 '결합 후 남길 수'를 1로 → 저장하지 않아도 시험 실행에 반영
   await page.getByLabel("노드 선택").selectOption("fuse");
   await expect(page.getByRole("heading", { name: "RRF 결합" })).toBeVisible();
-  await page.getByLabel("결합 후 남길 수").fill("1");
+  await expect(page.getByRole("button", { name: "결합 후 남길 수 도움말", exact: true })).toBeVisible();
+  await page.getByRole("spinbutton", { name: "결합 후 남길 수", exact: true }).fill("1");
   await expect(page.getByText("저장하지 않은 변경 있음")).toBeVisible();
   await page.getByRole("button", { name: "시험 실행" }).click();
   await expect(finals).toHaveCount(1);
   await shots(page, "P05");
 
   // 범위 밖 값은 검증 오류로 표시하고 실행을 막는다
-  await page.getByLabel("결합 후 남길 수").fill("0");
+  await page.getByRole("spinbutton", { name: "결합 후 남길 수", exact: true }).fill("0");
   await expect(page.getByText(/오류 \d+건/)).toBeVisible();
   await expect(page.getByRole("button", { name: "시험 실행" })).toBeDisabled();
-  await page.getByLabel("결합 후 남길 수").fill("3");
+  await page.getByRole("spinbutton", { name: "결합 후 남길 수", exact: true }).fill("3");
 
   await page.getByRole("button", { name: "초안 저장" }).click();
   await expect(page.getByText(/초안을 저장했어요/)).toBeVisible();

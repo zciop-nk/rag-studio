@@ -1,0 +1,164 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, errorMessage, type DatasetInfo, type MetricResultInfo } from "../../api/client";
+import { Button, Card, Notice, SelectField, Spinner } from "../../components/ui";
+import { Modal } from "../../components/Modal";
+import type { Spec } from "../builder/types";
+
+interface Concept {
+  key: string;
+  term: string;
+  short: string;
+  analogy: string;
+  when_to_change: string;
+  related: string[];
+  related_terms: { key: string; label: string }[];
+}
+interface Insights {
+  evaluation_id: string | null;
+  metric_id: string | null;
+  metric: MetricResultInfo | null;
+}
+interface Comparison {
+  experiment_id: string;
+  job_id: string;
+}
+interface ParamComparison {
+  node_id: string;
+  parameter: string;
+  etag: number;
+}
+interface Choice {
+  dataset_id: string;
+  split: "dev" | "train";
+}
+
+export function formatMetric(m: MetricResultInfo | undefined | null): string {
+  if (!m) return "—";
+  if (m.value === null) return m.unsupported > 0 && m.eligible === 0 ? "N/A" : "—";
+  return m.value.toFixed(2);
+}
+
+function ExperimentChoice({ pid, submit, pending, error }: { pid: string; submit: (choice: Choice) => void; pending: boolean; error: unknown }) {
+  const ds = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`) });
+  const [did, setDid] = useState("");
+  const [split, setSplit] = useState<"dev" | "train">("dev");
+  const eligible = (ds.data ?? []).filter((d) => d.frozen && (d.splits.dev > 0 || d.splits.train > 0));
+  const chosen = eligible.find((d) => d.id === did) ?? eligible[0];
+  const selected = chosen?.splits[split] ? split : chosen?.splits.dev ? "dev" : "train";
+  if (ds.isLoading) return <Spinner />;
+  if (ds.isError) return <Notice tone="err">{errorMessage(ds.error)}</Notice>;
+  if (!chosen) return <Notice tone="warn">비교하려면 <Link to={`/projects/${pid}/datasets`}>검수한 평가셋을 잠그세요.</Link> dev 또는 train 문항이 필요해요.</Notice>;
+  return <div className="learning-stack">
+    <SelectField id="learning-dataset" label="잠긴 평가셋" value={chosen.id} onChange={(e) => setDid(e.target.value)} options={eligible.map((d) => ({ value: d.id, label: `${d.name} v${d.version}` }))} />
+    <SelectField id="learning-split" label="비교 split" value={selected} onChange={(e) => setSplit(e.target.value as "dev" | "train")} options={["dev", "train"].filter((s) => chosen.splits[s as "dev" | "train"] > 0).map((s) => ({ value: s, label: `${s} · ${chosen.splits[s as "dev" | "train"]}문항` }))} />
+    <p className="field__hint">검색만 · k=5 · 같은 스냅샷·문항. 최종 test와 활성 버전은 변경하지 않아요.</p>
+    {error ? <Notice tone="err">{errorMessage(error)}</Notice> : null}
+    <Button variant="primary" disabled={pending} onClick={() => submit({ dataset_id: chosen.id, split: selected })}>{pending ? "접수 중…" : "세 구성 비교 실험 만들기"}</Button>
+  </div>;
+}
+
+export function HelpButton({ term, label, evaluationId, parameter }: { term: string; label: string; evaluationId?: string; parameter?: ParamComparison }) {
+  const { pid = "" } = useParams();
+  const nav = useNavigate();
+  const [active, setActive] = useState<string | null>(null);
+  const [compare, setCompare] = useState(false);
+  const concept = useQuery({ queryKey: ["glossary", active], enabled: active !== null, queryFn: () => api.get<Concept>(`/glossary/${encodeURIComponent(active!)}`), staleTime: Infinity });
+  const actual = useQuery({
+    queryKey: ["insights", pid, active, evaluationId],
+    enabled: !!pid && !!active,
+    queryFn: () => api.get<Insights>(`/projects/${pid}/insights?term=${encodeURIComponent(active!)}${evaluationId ? `&evaluation_id=${encodeURIComponent(evaluationId)}` : ""}`),
+  });
+  const create = useMutation({
+    mutationFn: (choice: Choice) => api.post<Comparison>(`/projects/${pid}/learning:experiment`, { ...choice, ...parameter }),
+    onSuccess: (r) => { setActive(null); nav(`/projects/${pid}/experiments/${r.experiment_id}?prepare=${r.job_id}`); },
+  });
+  return <Dialog.Root open={active !== null} onOpenChange={(open) => { if (create.isPending) return; setActive(open ? term : null); setCompare(false); create.reset(); }}>
+    <Dialog.Trigger asChild><Button variant="ghost" size="sm" className="learning-help" aria-label={`${label} 도움말`} title={`${label} 도움말`}>?</Button></Dialog.Trigger>
+    <Dialog.Portal>
+      <Dialog.Overlay className="modal__overlay" />
+      <Dialog.Content className="learning-drawer">
+        <div className="row learning-drawer-head">
+          <Dialog.Title className="modal__title">{concept.data?.term ?? "개념 도움말"}</Dialog.Title>
+          <Dialog.Close asChild><Button size="sm" disabled={create.isPending} aria-label="개념 도움말 닫기">닫기</Button></Dialog.Close>
+        </div>
+        <Dialog.Description className="muted">개념을 이해하고 실제 프로젝트 결과와 연결해요.</Dialog.Description>
+        {concept.isLoading ? <Spinner /> : concept.isError ? <Notice tone="err">{errorMessage(concept.error)}</Notice> : concept.data && <div className="learning-stack">
+          <section><h3 className="section-title">한 줄 정의</h3><p>{concept.data.short}</p></section>
+          <section><h3 className="section-title">비유</h3><p>{concept.data.analogy}</p></section>
+          <Card title="이 프로젝트의 실제 수치">
+            {actual.isLoading ? <Spinner /> : actual.isError ? <Notice tone="err">{errorMessage(actual.error)}</Notice> : actual.data?.metric ? <>
+              <strong className="metric-tile__value" data-testid="help-metric">{formatMetric(actual.data.metric)}</strong>
+              <p>{actual.data.metric_id}{actual.data.metric.k ? `@${actual.data.metric.k}` : ""}{actual.data.metric.is_estimate ? " · 추정" : ""}</p>
+              <p className="muted">평가 {actual.data.metric.eligible} / {actual.data.metric.n} · 실패 {actual.data.metric.failed} · N/A {actual.data.metric.unsupported} · 제외 {actual.data.metric.excluded}</p>
+              {actual.data.evaluation_id && <Link to={`/projects/${pid}/evaluations/${actual.data.evaluation_id}`}>수치의 평가 리포트</Link>}
+            </> : <p className="muted">{actual.data?.metric_id ? "아직 해당 지표의 평가 결과가 없어요." : "이 개념에 대응하는 직접 측정 지표가 없어요."}</p>}
+          </Card>
+          <section><h3 className="section-title">언제 바꾸나요?</h3><p>{concept.data.when_to_change}</p></section>
+          {pid && active === term && parameter && <section>
+            <Button onClick={() => setCompare(!compare)}>설정값 3개로 비교하기</Button>
+            {compare && <ExperimentChoice pid={pid} submit={(choice) => create.mutate(choice)} pending={create.isPending} error={create.error} />}
+          </section>}
+          {pid && (!parameter || active !== term) && <Link to={`/projects/${pid}/experiments`}>실험에서 비교하기</Link>}
+          {!!concept.data.related_terms.length && <section><h3 className="section-title">관련 개념</h3><div className="row wrap">{concept.data.related_terms.map((r) => <Button key={r.key} size="sm" onClick={() => { setActive(r.key); setCompare(false); }}>{r.label}</Button>)}</div></section>}
+        </div>}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
+type Profile = "unknown" | "low" | "normal";
+const LANGUAGES: Record<string, string> = { ko: "한국어", en: "영어", mixed: "혼합", unknown: "미확인" };
+interface Recommendation {
+  rule_version: string;
+  profile: Profile;
+  recommended: string;
+  warnings: string[];
+  stats: { snapshot_id: string; documents: number; chunks: number; revisions: number; revised_documents: number; sampled_chunks: number; language: string; table_signal: boolean };
+  candidates: { id: string; label: string; spec: Spec; reasons: string[]; tradeoffs: string[]; cost_est: number }[];
+}
+
+export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { pid: string; open: boolean; onClose: () => void; onApply: (spec: Spec) => void; dirty: boolean }) {
+  const nav = useNavigate();
+  const [profile, setProfile] = useState<Profile>("unknown");
+  const [choice, setChoice] = useState<string | null>(null);
+  const [replace, setReplace] = useState(false);
+  const [compare, setCompare] = useState(false);
+  const rec = useQuery({
+    queryKey: ["recommendations", pid, profile],
+    enabled: open,
+    queryFn: () => api.post<Recommendation>(`/projects/${pid}/recommendations`, { profile }),
+  });
+  const r = rec.data;
+  const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
+  const create = useMutation({
+    mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile }),
+    onSuccess: (out) => { onClose(); nav(`/projects/${pid}/experiments/${out.experiment_id}?prepare=${out.job_id}`); },
+  });
+  return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="추천 구성" description="규칙 기반 출발점 · 실제 성능은 평가로 확인하세요." footer={<>
+    <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
+    <Button variant="primary" disabled={!selected || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
+  </>}>
+    <div className="learning-stack">
+      <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
+      {rec.isFetching ? <Spinner label="스냅샷 통계 분석 중" /> : rec.isError ? <Notice tone="err">{errorMessage(rec.error)} <Link to={`/projects/${pid}/sources`}>자료 확인</Link></Notice> : r && <>
+        <Card title={`자료 분석 · 규칙 v${r.rule_version}`}>
+          <p>자료 {r.stats.documents}개 · 청크 {r.stats.chunks}개 · 표 신호 {r.stats.table_signal ? "있음" : "미발견"} · 개정 리비전 문서 {r.stats.revised_documents}개</p>
+          <p className="muted">언어 추정: {LANGUAGES[r.stats.language] ?? r.stats.language} · 청크 {r.stats.sampled_chunks}개 분석. 자원은 자동 측정하지 않아요.</p>
+        </Card>
+        {r.warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
+        <div role="radiogroup" aria-label="추천 구성 선택" className="learning-stack">
+          {r.candidates.map((c) => <Card key={c.id}>
+            <label className="row"><input type="radio" name="recommended-config" checked={selected?.id === c.id} onChange={() => setChoice(c.id)} /><strong>{c.label}{r.recommended === c.id ? " · 추천" : ""}</strong></label>
+            <p>{c.reasons.join(" · ")}</p><p className="muted">{c.tradeoffs.join(" · ")} · 외부 API 비용 {c.cost_est}원</p>
+          </Card>)}
+        </div>
+        {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
+        <Button onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
+        {compare && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} />}
+      </>}
+    </div>
+  </Modal>;
+}

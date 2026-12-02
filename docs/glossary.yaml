@@ -1,247 +1,763 @@
-# 개념 도움말 초기 용어 (노드·지표를 추가하면 여기에 함께 추가)
-
-top_k:
-  term: "후보 수 (Top-K)"
-  short: "검색이 다음 단계로 넘기는 후보 문단 수"
-  analogy: "책상에 올려 둘 책의 권수"
-  when_to_change: "Recall이 낮으면 늘리고, 재순위를 켜면 20–50"
-
-rrf:
-  term: "RRF (순위 결합)"
-  short: "여러 검색 결과를 점수 대신 순위로 합치는 방법. 점수 = Σ 1/(k+순위)"
-  analogy: "여러 심사위원의 순위표를 합산"
-  when_to_change: "Hybrid 검색에서 기본. k는 보통 60"
-
-bm25:
-  term: "BM25 (키워드 검색)"
-  short: "질문 단어가 문서에 얼마나 특이하게 자주 나오는지로 점수를 매김"
-  analogy: "색인에서 단어 찾기"
-  when_to_change: "용어가 정확한 문서에 강함"
-
-dense:
-  term: "Dense 검색 (의미 검색)"
-  short: "문장을 벡터로 바꿔 의미가 가까운 문단을 찾음"
-  analogy: "말뜻이 비슷한 문장 찾기"
-  when_to_change: "표현이 달라도 찾아야 할 때"
-
-embedding:
-  term: "임베딩"
-  short: "문장을 숫자 벡터로 바꾸는 것. 모델이 바뀌면 색인을 다시 만들어야 함"
-  analogy: "문장의 좌표"
-  when_to_change: "언어·문서 길이에 맞는 모델 선택"
-
-rerank:
-  term: "재순위 (Rerank)"
-  short: "후보를 질문과 한 쌍씩 다시 읽어 순서를 정밀하게 다시 매김"
-  analogy: "2차 면접"
-  when_to_change: "정확도가 중요하고 지연을 감수할 때"
-
-chunk:
-  term: "청크"
-  short: "검색 단위로 자른 문단 조각"
-  analogy: "책의 쪽 대신 단락 카드"
-  when_to_change: "너무 크면 잡음, 작으면 맥락 손실"
-
-ndcg:
-  term: "nDCG@k"
-  short: "정답이 위쪽 순위에 있을수록 높은 점수(0–1)"
-  analogy: "시험 답이 앞장에 있을수록 가산"
-  when_to_change: "순위 품질 비교의 기본 지표"
-
-recall:
-  term: "Recall@k"
-  short: "상위 k개 안에 정답 근거가 몇 % 들어왔는지"
-  analogy: "그물에 걸린 비율"
-  when_to_change: "후보 수·검색 방식 조정 판단"
-
-mrr:
-  term: "MRR"
-  short: "첫 정답이 나온 순위의 역수 평균"
-  analogy: "첫 정답까지 몇 번째인가"
-  when_to_change: "답이 하나인 질문에 유용"
-
-abstention:
-  term: "답변 보류"
-  short: "근거가 없을 때 답하지 않는 것"
-  analogy: "모르면 모른다고 하기"
-  when_to_change: "답 없는 질문 평가"
-
-na_vs_zero:
-  term: "N/A와 0점"
-  short: "N/A는 측정할 수 없는 것, 0점은 측정했는데 실패한 것"
-  analogy: "결석과 0점"
-  when_to_change: "절대 섞지 않음"
-
-bootstrap_ci:
-  term: "95% 구간 (부트스트랩)"
-  short: "문항을 다시 뽑아 차이를 여러 번 계산해 얻은 범위. 0을 포함하면 차이를 확인하지 못함"
-  analogy: "여러 번 다시 시험 본 결과의 폭"
-  when_to_change: "두 구성 비교 시 항상 확인"
-
-split:
-  term: "train / dev / test"
-  short: "탐색용(dev)과 최종 확인용(test) 질문을 나눈 것"
-  analogy: "연습 문제와 실전 시험"
-  when_to_change: "test는 최종 후보에서 한 번만"
-
-metadata_filter:
-  term: "메타데이터 필터"
-  short: "문서 이름·연도 같은 속성 조건에 맞지 않는 후보를 빼는 단계. 뺀 후보와 이유는 실행 추적에 남음"
-  analogy: "검색 결과에서 '2025년 자료만' 체크"
-  when_to_change: "개정본이 섞여 옛 규정이 답에 끼어들 때"
-
-snapshot:
-  term: "스냅샷"
-  short: "자료 버전과 청킹 설정을 고정한 불변 묶음. 색인·평가는 스냅샷 기준으로 실행"
-  analogy: "실험용 교재 판본을 고정해 두기"
-  when_to_change: "자료나 청킹 설정을 바꾼 뒤 새로 만든다"
-
-dry_run:
-  term: "dry-run (시험 실행)"
-  short: "저장하지 않은 초안 구성으로 질문 하나를 실제 엔진에 돌려 보는 것"
-  analogy: "리허설"
-  when_to_change: "노드 설정을 바꿀 때마다 결과 차이를 바로 확인"
-
-multi_query:
-  term: "질의 확장 (Multi-query)"
-  short: "질문을 여러 형태(원문·핵심어 등)로 바꿔 각각 검색한 뒤 순위를 합치는 방법"
-  analogy: "같은 질문을 말을 바꿔 여러 번 물어보기"
-  when_to_change: "질문 표현과 문서 표현이 달라 놓치는 문단이 많을 때"
-
-parent_child:
-  term: "부모 문맥 확장 (Parent-child)"
-  short: "작은 청크로 찾고, 답할 때는 앞뒤 청크까지 함께 읽게 하는 방법. 겹치는 후보는 하나로 묶음"
-  analogy: "검색은 문장 단위, 읽기는 문단 단위"
-  when_to_change: "찾은 청크가 너무 짧아 답에 필요한 맥락이 잘릴 때"
-
-sparse:
-  term: "Sparse 검색 (희소 벡터)"
-  short: "단어별 가중치 벡터로 질문과 문서를 비교. 기본은 TF-IDF, 학습형(BGE-M3 sparse)은 선택 설치"
-  analogy: "단어 중요도 표끼리 맞대기"
-  when_to_change: "키워드 검색(BM25)과 다른 신호를 하나 더 섞고 싶을 때"
-
-extractive_answer:
-  term: "추출형 답변"
-  short: "생성 모델 없이 근거 문서의 문장을 그대로 골라 답하는 방식. 비용 0원, 지어낸 말이 없음"
-  analogy: "책에서 해당 문장에 형광펜 긋기"
-  when_to_change: "정확한 원문 인용이 중요하거나 유료 API를 쓰지 않을 때"
-
-llm_answer:
-  term: "LLM 답변"
-  short: "근거 문서만 보고 언어 모델이 답을 쓰고, 문장마다 [번호]로 근거를 붙이는 방식. 번호가 틀리면 답을 막음"
-  analogy: "출처 각주를 다는 요약"
-  when_to_change: "여러 문서를 종합하거나 자연스러운 문장이 필요할 때(로컬 Ollama는 0원, 외부 API는 비용 확인)"
-
-citation:
-  term: "인용"
-  short: "답의 근거가 된 청크와 원문 위치. 검색 후보에 없는 근거를 대면 '위조 인용'으로 막음"
-  analogy: "각주"
-  when_to_change: "—"
-
-gold_locator:
-  term: "정답 근거 (gold)"
-  short: "질문의 정답이 들어 있는 원문 위치(문서·리비전·쪽·글자 범위). 청크가 아니라 원문에 저장해 청킹을 바꿔도 그대로 남음"
-  analogy: "교과서 몇 쪽 몇째 줄에 밑줄"
-  when_to_change: "원문이 바뀌어 '재매핑 필요'가 뜰 때 다시 지정"
-
-split_leakage:
-  term: "split 누수"
-  short: "같은 대화 그룹이나 거의 같은 질문이 dev와 test에 나뉘어 들어간 것. 0이어야 test 점수를 믿을 수 있음"
-  analogy: "연습 문제가 실전 시험에 그대로 나옴"
-  when_to_change: "항상 0 유지. 0이 아니면 다시 나누기"
-
-dataset_freeze:
-  term: "평가셋 잠금"
-  short: "평가에 쓴 버전을 고정해 수정 불가로 만드는 것. 고치려면 다음 버전에서"
-  analogy: "시험지 인쇄 후에는 고치지 않음"
-  when_to_change: "기준 비교를 시작하기 전"
-
-failure_cause:
-  term: "실패 원인 분류"
-  short: "검색 누락·순위 낮음·필터 탈락·재순위 탈락·근거 부족 판단·생성/인용 오류·시스템 오류 7종. 실행 추적만으로 정하고 LLM을 쓰지 않음"
-  analogy: "틀린 문제의 오답 노트"
-  when_to_change: "자동 판정이 틀리면 문항 화면에서 원인을 확정"
-
-eval_preflight:
-  term: "실행 전 점검"
-  short: "평가 전에 분모(평가할 문항 수)·색인·예상 시간·비용·차단 사유를 미리 보여 주는 단계. 여기서 본 분모가 결과 분모와 같음"
-  analogy: "시험 전 응시 인원·시험지 확인"
-  when_to_change: "차단 사유가 있으면 그것부터 해결"
-
-llm_judge:
-  term: "LLM 판정 (추정)"
-  short: "LLM이 답이 근거에 충실한지 0/1로 채점한 값. 결정적 지표가 아니라 항상 '추정'으로 표시하고, 형식을 지키지 않은 판정은 0점"
-  analogy: "다른 사람에게 채점을 맡긴 점수"
-  when_to_change: "결정 지표(Recall 등)로 설명되지 않는 답 품질을 볼 때. 유료 판정자는 비용 확인 후"
-
-auto_question:
-  term: "자동 생성 질문 (초안)"
-  short: "자료에서 숫자·기간·금액이 든 문장을 골라 빈칸형 질문을 만든 것. 사람이 검수해야 평가에 들어감"
-  analogy: "문제집 초안"
-  when_to_change: "평가셋 문항이 부족할 때. 검수에서 어색한 문항은 제외"
-
-experiment:
-  term: "실험 (조건 고정 비교)"
-  short: "잠긴 평가셋·같은 스냅샷·같은 k와 지표로 여러 구성 버전을 평가해 비교하는 것. 조건이 다른 후보는 넣을 수 없음"
-  analogy: "같은 시험지·같은 채점 기준으로 여러 학생 비교"
-  when_to_change: "구성을 바꿔 정말 나아졌는지 확인할 때"
-
-pareto:
-  term: "Pareto (품질-지연 균형)"
-  short: "다른 후보보다 품질과 속도 모두에서 뒤지지 않는 후보들. 둘 다 나쁜 후보는 고를 이유가 없어 뺌"
-  analogy: "가격과 성능 모두 밀리는 제품은 후보에서 제외"
-  when_to_change: "적용할 버전을 고를 때 이 집합 안에서 고른다"
-
-export_package:
-  term: "내보내기 패키지"
-  short: "평가한 구성(같은 spec·실행 엔진·색인)을 RAG Studio 없이 실행되는 폴더로 만든 것. 같은 질문에 Studio와 같은 검색 순위를 내야 함"
-  analogy: "앱 없이도 돌아가는 완성품 상자"
-  when_to_change: "구성을 다른 서비스에 붙이거나 다른 PC에서 실행할 때"
-
-data_policy:
-  term: "데이터 포함 정책"
-  short: "내보낼 때 청크 글(원문 일부)을 넣을지. 기본은 '색인만'(단어 빈도·벡터만), 원본 문서 파일은 어떤 경우에도 넣지 않음"
-  analogy: "책 내용 대신 색인 카드만 넘기기"
-  when_to_change: "재순위·부모 확장처럼 글이 필요한 노드를 쓸 때만 '원문 포함'(동의 필요)"
-
-bayesian_tpe:
-  term: "Bayesian TPE 탐색"
-  short: "이전 dev 평가 점수를 이용해 다음 설정 조합을 선택하는 Optuna 탐색 전략"
-  analogy: "시험 결과를 보고 다음 공부 방법을 선택"
-  when_to_change: "같은 실행 상한에서 격자 탐색과 비교할 때"
-
-official_reteco_metric:
-  term: "RETECO nDCG@10 (로컬 계산)"
-  short: "원본 topic/document ID와 qrels, TREC run으로 계산한 대회 지표. 주최 측 점수와 일반 Studio 지표는 별개"
-  analogy: "대회 채점 방식으로 풀어 본 모의 시험"
-  when_to_change: "공식 데이터 릴리스의 train/dev run을 검증할 때"
-
-conversation_context:
-  term: "대화 맥락 (실험적)"
-  short: "이전 질문으로 후속 질문 재작성"
-  analogy: "질문에 맞춰 자료를 다시 찾기"
-  when_to_change: "기준 검색과 비교할 때"
-
-question_decomposition:
-  term: "질문 분해 (실험적)"
-  short: "독립 질문을 나눠 검색"
-  analogy: "질문에 맞춰 자료를 다시 찾기"
-  when_to_change: "기준 검색과 비교할 때"
-
-adaptive_retrieval:
-  term: "적응형 검색 (실험적)"
-  short: "후보 부족 시 추가 검색"
-  analogy: "질문에 맞춰 자료를 다시 찾기"
-  when_to_change: "기준 검색과 비교할 때"
-
-multi_hop:
-  term: "다단계 검색 (실험적)"
-  short: "명시적 원문 참조를 따라 검색"
-  analogy: "질문에 맞춰 자료를 다시 찾기"
-  when_to_change: "기준 검색과 비교할 때"
-
-temporal_reasoning:
-  term: "시간 추론 (실험적)"
-  short: "유효기간으로 후보 필터 및 겹침 경고. 직접 입력한 동일 항목·단위 수치 차이도 표시하며 내용 모순으로 단정하지 않음"
-  analogy: "질문에 맞춰 자료를 다시 찾기"
-  when_to_change: "기준 검색과 비교할 때"
+{
+  "top_k": {
+    "related": [
+      "recall",
+      "precision",
+      "final_top"
+    ],
+    "aliases": [
+      "param.retrieve.adaptive.k",
+      "param.retrieve.multihop.k",
+      "param.retrieve.bm25.k",
+      "param.retrieve.dense.k",
+      "param.retrieve.sparse.k"
+    ],
+    "term": "후보 수 (Top-K)",
+    "short": "검색이 다음 단계로 넘기는 후보 문단 수",
+    "analogy": "책상에 올려 둘 책의 권수",
+    "when_to_change": "Recall이 낮으면 늘리고, 재순위를 켜면 20–50"
+  },
+  "rrf": {
+    "related": [
+      "rrf_k",
+      "ndcg"
+    ],
+    "aliases": [
+      "node.fuse.rrf"
+    ],
+    "term": "RRF (순위 결합)",
+    "short": "여러 검색 결과를 점수 대신 순위로 합치는 방법. 점수 = Σ 1/(k+순위)",
+    "analogy": "여러 심사위원의 순위표를 합산",
+    "when_to_change": "Hybrid 검색에서 기본. k는 보통 60"
+  },
+  "bm25": {
+    "related": [
+      "tokenizer",
+      "bm25_k1",
+      "bm25_b"
+    ],
+    "aliases": [
+      "node.index.bm25",
+      "node.retrieve.bm25"
+    ],
+    "term": "BM25 (키워드 검색)",
+    "short": "질문 단어가 문서에 얼마나 특이하게 자주 나오는지로 점수를 매김",
+    "analogy": "색인에서 단어 찾기",
+    "when_to_change": "용어가 정확한 문서에 강함"
+  },
+  "dense": {
+    "related": [],
+    "aliases": [
+      "node.retrieve.dense"
+    ],
+    "term": "Dense 검색 (의미 검색)",
+    "short": "문장을 벡터로 바꿔 의미가 가까운 문단을 찾음",
+    "analogy": "말뜻이 비슷한 문장 찾기",
+    "when_to_change": "표현이 달라도 찾아야 할 때"
+  },
+  "embedding": {
+    "related": [],
+    "aliases": [
+      "node.index.dense",
+      "param.index.dense.embedder"
+    ],
+    "term": "임베딩",
+    "short": "문장을 숫자 벡터로 바꾸는 것. 모델이 바뀌면 색인을 다시 만들어야 함",
+    "analogy": "문장의 좌표",
+    "when_to_change": "언어·문서 길이에 맞는 모델 선택"
+  },
+  "rerank": {
+    "related": [],
+    "aliases": [
+      "node.rerank.lexical"
+    ],
+    "term": "재순위 (Rerank)",
+    "short": "검색 후보를 다시 비교해 순서를 조정해요. 현재 기본 재순위는 핵심어 겹침 방식이에요.",
+    "analogy": "2차 면접",
+    "when_to_change": "정확도가 중요하고 지연을 감수할 때"
+  },
+  "chunk": {
+    "related": [],
+    "aliases": [],
+    "term": "청크",
+    "short": "검색 단위로 자른 문단 조각",
+    "analogy": "책의 쪽 대신 단락 카드",
+    "when_to_change": "너무 크면 잡음, 작으면 맥락 손실"
+  },
+  "ndcg": {
+    "related": [
+      "mrr",
+      "map",
+      "rrf"
+    ],
+    "aliases": [
+      "metric.ndcg"
+    ],
+    "term": "nDCG@k",
+    "short": "정답이 위쪽 순위에 있을수록 높은 점수(0–1)",
+    "analogy": "시험 답이 앞장에 있을수록 가산",
+    "when_to_change": "순위 품질 비교의 기본 지표"
+  },
+  "recall": {
+    "related": [
+      "hit",
+      "precision",
+      "top_k"
+    ],
+    "aliases": [
+      "metric.recall"
+    ],
+    "term": "Recall@k",
+    "short": "상위 k개 안에 정답 근거가 몇 % 들어왔는지",
+    "analogy": "그물에 걸린 비율",
+    "when_to_change": "후보 수·검색 방식 조정 판단"
+  },
+  "mrr": {
+    "related": [],
+    "aliases": [
+      "metric.mrr"
+    ],
+    "term": "MRR",
+    "short": "첫 정답이 나온 순위의 역수 평균",
+    "analogy": "첫 정답까지 몇 번째인가",
+    "when_to_change": "답이 하나인 질문에 유용"
+  },
+  "abstention": {
+    "related": [],
+    "aliases": [],
+    "term": "답변 보류",
+    "short": "근거가 없을 때 답하지 않는 것",
+    "analogy": "모르면 모른다고 하기",
+    "when_to_change": "답 없는 질문 평가"
+  },
+  "na_vs_zero": {
+    "related": [],
+    "aliases": [],
+    "term": "N/A와 0점",
+    "short": "N/A는 측정할 수 없는 것, 0점은 측정했는데 실패한 것",
+    "analogy": "측정할 수 없는 문항과 채점했지만 실패한 문항의 차이",
+    "when_to_change": "절대 섞지 않음"
+  },
+  "bootstrap_ci": {
+    "related": [],
+    "aliases": [],
+    "term": "95% 구간 (부트스트랩)",
+    "short": "문항을 다시 뽑아 차이를 여러 번 계산해 얻은 범위. 0을 포함하면 차이를 확인하지 못함",
+    "analogy": "여러 번 다시 시험 본 결과의 폭",
+    "when_to_change": "두 구성 비교 시 항상 확인"
+  },
+  "split": {
+    "related": [],
+    "aliases": [],
+    "term": "train / dev / test",
+    "short": "탐색용(dev)과 최종 확인용(test) 질문을 나눈 것",
+    "analogy": "연습 문제와 실전 시험",
+    "when_to_change": "test는 최종 후보에서 한 번만"
+  },
+  "metadata_filter": {
+    "related": [],
+    "aliases": [
+      "node.filter.meta",
+      "param.filter.meta.expr"
+    ],
+    "term": "메타데이터 필터",
+    "short": "문서 이름·연도 같은 속성 조건에 맞지 않는 후보를 빼는 단계. 뺀 후보와 이유는 실행 추적에 남음",
+    "analogy": "검색 결과에서 '2025년 자료만' 체크",
+    "when_to_change": "개정본이 섞여 옛 규정이 답에 끼어들 때"
+  },
+  "snapshot": {
+    "related": [],
+    "aliases": [
+      "node.source.snapshot",
+      "param.source.snapshot.snapshot_id"
+    ],
+    "term": "스냅샷",
+    "short": "자료 버전과 청킹 설정을 고정한 불변 묶음. 색인·평가는 스냅샷 기준으로 실행",
+    "analogy": "실험용 교재 판본을 고정해 두기",
+    "when_to_change": "자료나 청킹 설정을 바꾼 뒤 새로 만든다"
+  },
+  "dry_run": {
+    "related": [],
+    "aliases": [],
+    "term": "dry-run (시험 실행)",
+    "short": "저장하지 않은 초안 구성으로 질문 하나를 실제 엔진에 돌려 보는 것",
+    "analogy": "리허설",
+    "when_to_change": "노드 설정을 바꿀 때마다 결과 차이를 바로 확인"
+  },
+  "multi_query": {
+    "related": [],
+    "aliases": [
+      "node.query.expand"
+    ],
+    "term": "질의 확장 (Multi-query)",
+    "short": "질문을 여러 형태(원문·핵심어 등)로 바꿔 각각 검색한 뒤 순위를 합치는 방법",
+    "analogy": "같은 질문을 말을 바꿔 여러 번 물어보기",
+    "when_to_change": "질문 표현과 문서 표현이 달라 놓치는 문단이 많을 때"
+  },
+  "parent_child": {
+    "related": [],
+    "aliases": [
+      "node.expand.parent"
+    ],
+    "term": "부모 문맥 확장 (Parent-child)",
+    "short": "작은 청크로 찾고, 답할 때는 앞뒤 청크까지 함께 읽게 하는 방법. 겹치는 후보는 하나로 묶음",
+    "analogy": "검색은 문장 단위, 읽기는 문단 단위",
+    "when_to_change": "찾은 청크가 너무 짧아 답에 필요한 맥락이 잘릴 때"
+  },
+  "sparse": {
+    "related": [],
+    "aliases": [
+      "node.index.sparse",
+      "node.retrieve.sparse"
+    ],
+    "term": "Sparse 검색 (희소 벡터)",
+    "short": "단어별 TF-IDF 가중치 벡터로 질문과 문서를 비교해요. 학습형 sparse는 현재 기본 구현이 아니에요.",
+    "analogy": "단어 중요도 표끼리 맞대기",
+    "when_to_change": "키워드 검색(BM25)과 다른 신호를 하나 더 섞고 싶을 때"
+  },
+  "extractive_answer": {
+    "related": [],
+    "aliases": [
+      "node.answer.extractive"
+    ],
+    "term": "추출형 답변",
+    "short": "생성 모델 없이 근거 문서의 문장을 그대로 골라 답하는 방식. 비용 0원, 지어낸 말이 없음",
+    "analogy": "책에서 해당 문장에 형광펜 긋기",
+    "when_to_change": "정확한 원문 인용이 중요하거나 유료 API를 쓰지 않을 때"
+  },
+  "llm_answer": {
+    "related": [],
+    "aliases": [
+      "node.answer.llm"
+    ],
+    "term": "LLM 답변",
+    "short": "근거 문서만 보고 언어 모델이 답을 쓰고, 문장마다 [번호]로 근거를 붙이는 방식. 번호가 틀리면 답을 막음",
+    "analogy": "출처 각주를 다는 요약",
+    "when_to_change": "여러 문서를 종합하거나 자연스러운 문장이 필요할 때(로컬 Ollama는 0원, 외부 API는 비용 확인)"
+  },
+  "citation": {
+    "related": [],
+    "aliases": [],
+    "term": "인용",
+    "short": "답의 근거가 된 청크와 원문 위치. 검색 후보에 없는 근거를 대면 '위조 인용'으로 막음",
+    "analogy": "각주",
+    "when_to_change": "—"
+  },
+  "gold_locator": {
+    "related": [],
+    "aliases": [],
+    "term": "정답 근거 (gold)",
+    "short": "질문의 정답이 들어 있는 원문 위치(문서·리비전·쪽·글자 범위). 청크가 아니라 원문에 저장해 청킹을 바꿔도 그대로 남음",
+    "analogy": "교과서 몇 쪽 몇째 줄에 밑줄",
+    "when_to_change": "원문이 바뀌어 '재매핑 필요'가 뜰 때 다시 지정"
+  },
+  "split_leakage": {
+    "related": [],
+    "aliases": [],
+    "term": "split 누수",
+    "short": "같은 대화 그룹이나 거의 같은 질문이 dev와 test에 나뉘어 들어간 것. 0이어야 test 점수를 믿을 수 있음",
+    "analogy": "연습 문제가 실전 시험에 그대로 나옴",
+    "when_to_change": "항상 0 유지. 0이 아니면 다시 나누기"
+  },
+  "dataset_freeze": {
+    "related": [],
+    "aliases": [],
+    "term": "평가셋 잠금",
+    "short": "평가에 쓴 버전을 고정해 수정 불가로 만드는 것. 고치려면 다음 버전에서",
+    "analogy": "시험지 인쇄 후에는 고치지 않음",
+    "when_to_change": "기준 비교를 시작하기 전"
+  },
+  "failure_cause": {
+    "related": [],
+    "aliases": [],
+    "term": "실패 원인 분류",
+    "short": "검색 누락·순위 낮음·필터 탈락·재순위 탈락·근거 부족 판단·생성/인용 오류·시스템 오류 7종. 실행 추적만으로 정하고 LLM을 쓰지 않음",
+    "analogy": "틀린 문제의 오답 노트",
+    "when_to_change": "자동 판정이 틀리면 문항 화면에서 원인을 확정"
+  },
+  "eval_preflight": {
+    "related": [],
+    "aliases": [],
+    "term": "실행 전 점검",
+    "short": "평가 전에 분모(평가할 문항 수)·색인·예상 시간·비용·차단 사유를 미리 보여 주는 단계. 여기서 본 분모가 결과 분모와 같음",
+    "analogy": "시험 전 응시 인원·시험지 확인",
+    "when_to_change": "차단 사유가 있으면 그것부터 해결"
+  },
+  "llm_judge": {
+    "related": [],
+    "aliases": [],
+    "term": "LLM 판정 (추정)",
+    "short": "LLM이 답이 근거에 충실한지 0/1로 채점한 값. 결정적 지표가 아니라 항상 '추정'으로 표시하고, 형식을 지키지 않은 판정은 0점",
+    "analogy": "다른 사람에게 채점을 맡긴 점수",
+    "when_to_change": "결정 지표(Recall 등)로 설명되지 않는 답 품질을 볼 때. 유료 판정자는 비용 확인 후"
+  },
+  "auto_question": {
+    "related": [],
+    "aliases": [],
+    "term": "자동 생성 질문 (초안)",
+    "short": "자료에서 숫자·기간·금액이 든 문장을 골라 빈칸형 질문을 만든 것. 사람이 검수해야 평가에 들어감",
+    "analogy": "문제집 초안",
+    "when_to_change": "평가셋 문항이 부족할 때. 검수에서 어색한 문항은 제외"
+  },
+  "experiment": {
+    "related": [],
+    "aliases": [],
+    "term": "실험 (조건 고정 비교)",
+    "short": "잠긴 평가셋·같은 스냅샷·같은 k와 지표로 여러 구성 버전을 평가해 비교하는 것. 조건이 다른 후보는 넣을 수 없음",
+    "analogy": "같은 시험지·같은 채점 기준으로 여러 학생 비교",
+    "when_to_change": "구성을 바꿔 정말 나아졌는지 확인할 때"
+  },
+  "pareto": {
+    "related": [],
+    "aliases": [],
+    "term": "Pareto (품질-지연 균형)",
+    "short": "다른 후보보다 품질과 속도 모두에서 뒤지지 않는 후보들. 둘 다 나쁜 후보는 고를 이유가 없어 뺌",
+    "analogy": "가격과 성능 모두 밀리는 제품은 후보에서 제외",
+    "when_to_change": "적용할 버전을 고를 때 이 집합 안에서 고른다"
+  },
+  "export_package": {
+    "related": [],
+    "aliases": [],
+    "term": "내보내기 패키지",
+    "short": "평가한 구성(같은 spec·실행 엔진·색인)을 RAG Studio 없이 실행되는 폴더로 만든 것. 같은 질문에 Studio와 같은 검색 순위를 내야 함",
+    "analogy": "앱 없이도 돌아가는 완성품 상자",
+    "when_to_change": "구성을 다른 서비스에 붙이거나 다른 PC에서 실행할 때"
+  },
+  "data_policy": {
+    "related": [],
+    "aliases": [],
+    "term": "데이터 포함 정책",
+    "short": "내보낼 때 청크 글(원문 일부)을 넣을지. 기본은 '색인만'(단어 빈도·벡터만), 원본 문서 파일은 어떤 경우에도 넣지 않음",
+    "analogy": "책 내용 대신 색인 카드만 넘기기",
+    "when_to_change": "재순위·부모 확장처럼 글이 필요한 노드를 쓸 때만 '원문 포함'(동의 필요)"
+  },
+  "bayesian_tpe": {
+    "related": [],
+    "aliases": [],
+    "term": "Bayesian TPE 탐색",
+    "short": "이전 dev 평가 점수를 이용해 다음 설정 조합을 선택하는 Optuna 탐색 전략",
+    "analogy": "시험 결과를 보고 다음 공부 방법을 선택",
+    "when_to_change": "같은 실행 상한에서 격자 탐색과 비교할 때"
+  },
+  "official_reteco_metric": {
+    "related": [],
+    "aliases": [],
+    "term": "RETECO nDCG@10 (로컬 계산)",
+    "short": "원본 topic/document ID와 qrels, TREC run으로 계산한 대회 지표. 주최 측 점수와 일반 Studio 지표는 별개",
+    "analogy": "대회 채점 방식으로 풀어 본 모의 시험",
+    "when_to_change": "공식 데이터 릴리스의 train/dev run을 검증할 때"
+  },
+  "conversation_context": {
+    "related": [],
+    "aliases": [
+      "node.query.context"
+    ],
+    "term": "대화 맥락 (실험적)",
+    "short": "이전 질문으로 후속 질문 재작성",
+    "analogy": "질문에 맞춰 자료를 다시 찾기",
+    "when_to_change": "기준 검색과 비교할 때"
+  },
+  "question_decomposition": {
+    "related": [],
+    "aliases": [
+      "node.query.decompose"
+    ],
+    "term": "질문 분해 (실험적)",
+    "short": "독립 질문을 나눠 검색",
+    "analogy": "질문에 맞춰 자료를 다시 찾기",
+    "when_to_change": "기준 검색과 비교할 때"
+  },
+  "adaptive_retrieval": {
+    "related": [],
+    "aliases": [
+      "node.retrieve.adaptive"
+    ],
+    "term": "적응형 검색 (실험적)",
+    "short": "후보 부족 시 추가 검색",
+    "analogy": "질문에 맞춰 자료를 다시 찾기",
+    "when_to_change": "기준 검색과 비교할 때"
+  },
+  "multi_hop": {
+    "related": [],
+    "aliases": [
+      "node.retrieve.multihop"
+    ],
+    "term": "다단계 검색 (실험적)",
+    "short": "명시적 원문 참조를 따라 검색",
+    "analogy": "질문에 맞춰 자료를 다시 찾기",
+    "when_to_change": "기준 검색과 비교할 때"
+  },
+  "temporal_reasoning": {
+    "related": [
+      "reference_date",
+      "validity"
+    ],
+    "aliases": [
+      "node.filter.temporal"
+    ],
+    "term": "시간 추론 (실험적)",
+    "short": "유효기간으로 후보 필터 및 겹침 경고. 직접 입력한 동일 항목·단위 수치 차이도 표시하며 내용 모순으로 단정하지 않음",
+    "analogy": "질문에 맞춰 자료를 다시 찾기",
+    "when_to_change": "기준 검색과 비교할 때"
+  },
+  "query_input": {
+    "term": "사용자 질문",
+    "short": "검색에 사용하는 원래 질문. 맥락·분해 노드를 연결하면 검색용 질의가 달라질 수 있어요.",
+    "analogy": "찾고 싶은 책의 검색어",
+    "when_to_change": "시험 실행으로 질문과 근거가 맞는지 확인",
+    "related": [
+      "conversation_context",
+      "question_decomposition"
+    ],
+    "aliases": [
+      "node.query.input"
+    ]
+  },
+  "tokenizer": {
+    "term": "토크나이저",
+    "short": "문장을 검색에 사용할 단어 또는 글자 조각으로 나누는 방식이에요. 색인을 만들 때와 검색할 때 동일해야 해요.",
+    "analogy": "색인 카드의 검색어를 잘라 만들기",
+    "when_to_change": "한국어 조사 변형이 많으면 Kiwi, 가벼운 시작은 문자 bigram",
+    "related": [
+      "bm25",
+      "chunk"
+    ],
+    "aliases": [
+      "param.index.bm25.tokenizer",
+      "param.index.sparse.tokenizer",
+      "param.rerank.lexical.tokenizer"
+    ]
+  },
+  "bm25_k1": {
+    "term": "BM25 k1",
+    "short": "단어가 반복될 때 점수가 얼마나 더 커지는지 조절해요.",
+    "analogy": "같은 단어를 여러 번 써도 무한 가산하지 않기",
+    "when_to_change": "긴 문서에 반복 단어가 많을 때 비교",
+    "related": [
+      "bm25",
+      "recall"
+    ],
+    "aliases": [
+      "param.index.bm25.k1"
+    ]
+  },
+  "bm25_b": {
+    "term": "BM25 b",
+    "short": "문서 길이에 대한 점수 보정 정도예요. 0은 길이 보정 없음, 1은 전체 보정이에요.",
+    "analogy": "긴 답안에 유리한 채점을 보정하기",
+    "when_to_change": "청크 길이 차이가 클 때 비교",
+    "related": [
+      "bm25",
+      "chunk"
+    ],
+    "aliases": [
+      "param.index.bm25.b"
+    ]
+  },
+  "rrf_k": {
+    "term": "RRF k",
+    "short": "서로 다른 검색기의 순위 점수를 합칠 때 사용하는 상수예요. 검색 후보 수 k와 달라요.",
+    "analogy": "순위표 1위와 10위의 가산점 차이를 조절",
+    "when_to_change": "작은 k와 큰 k를 같은 평가셋으로 비교",
+    "related": [
+      "rrf",
+      "ndcg"
+    ],
+    "aliases": [
+      "param.fuse.rrf.k"
+    ]
+  },
+  "final_top": {
+    "term": "최종 후보 수",
+    "short": "결합 또는 재순위 후 남길 후보 개수예요.",
+    "analogy": "최종 검토용 서류를 추리기",
+    "when_to_change": "정답이 잘려 나가는지 Recall과 지연으로 비교",
+    "related": [
+      "top_k",
+      "recall"
+    ],
+    "aliases": [
+      "param.fuse.rrf.top",
+      "param.rerank.lexical.top"
+    ]
+  },
+  "sparse_method": {
+    "term": "희소 벡터 방식",
+    "short": "현재 TF-IDF만 지원해요. 학습형 의미 벡터가 아니에요.",
+    "analogy": "흔한 단어보다 특이한 단어에 가중치",
+    "when_to_change": "BM25와 비교해 실제 검색 결과를 확인",
+    "related": [
+      "sparse",
+      "bm25"
+    ],
+    "aliases": [
+      "param.index.sparse.method"
+    ]
+  },
+  "query_method": {
+    "term": "질의 확장 방식",
+    "short": "원 질문과 핵심어 질의를 따로 검색하고 합쳐요.",
+    "analogy": "같은 문제를 다른 검색어로 찾기",
+    "when_to_change": "정답 누락이 반복될 때 비교",
+    "related": [
+      "multi_query",
+      "recall"
+    ],
+    "aliases": [
+      "param.query.expand.method"
+    ]
+  },
+  "query_count": {
+    "term": "질의 수",
+    "short": "검색할 하위 질의의 최대 개수예요. 많아지면 검색 작업도 늘 수 있어요.",
+    "analogy": "여러 질문으로 나눠 자료 찾기",
+    "when_to_change": "독립된 복합 질문의 Recall과 지연을 비교",
+    "related": [
+      "question_decomposition",
+      "multi_query"
+    ],
+    "aliases": [
+      "param.query.decompose.max_queries",
+      "param.query.expand.max_queries"
+    ]
+  },
+  "context_window": {
+    "term": "앞뒤 청크 수",
+    "short": "선택한 청크 주변에서 함께 읽을 문단 수예요.",
+    "analogy": "찾은 문장 앞뒤도 펼쳐 읽기",
+    "when_to_change": "답변에 맥락이 빠질 때 조절",
+    "related": [
+      "parent_child",
+      "chunk"
+    ],
+    "aliases": [
+      "param.expand.parent.window"
+    ]
+  },
+  "evidence_k": {
+    "term": "답변 근거 수",
+    "short": "답변 노드가 읽을 상위 검색 후보 수예요.",
+    "analogy": "답을 쓰기 전에 읽을 자료의 수",
+    "when_to_change": "근거 부족과 불필요한 문맥을 비교",
+    "related": [
+      "top_k",
+      "citation"
+    ],
+    "aliases": [
+      "param.answer.extractive.evidence_k",
+      "param.answer.llm.evidence_k"
+    ]
+  },
+  "max_sentences": {
+    "term": "최대 문장 수",
+    "short": "추출형 답변이 고를 원문 문장 수의 상한이에요.",
+    "analogy": "요약 대신 원문 문장을 몇 개 인용할지 정하기",
+    "when_to_change": "답이 지나치게 길거나 필요한 내용이 빠질 때",
+    "related": [
+      "extractive_answer"
+    ],
+    "aliases": [
+      "param.answer.extractive.max_sentences"
+    ]
+  },
+  "min_overlap": {
+    "term": "최소 겹침 비율",
+    "short": "질문의 핵심어가 문장에 겹쳐야 하는 최소 비율이에요. 미달이면 보류할 수 있어요.",
+    "analogy": "질문과 답안의 핵심 단어 맞춰 보기",
+    "when_to_change": "불필요한 답변과 과도한 보류를 비교",
+    "related": [
+      "extractive_answer",
+      "abstention"
+    ],
+    "aliases": [
+      "param.answer.extractive.min_overlap"
+    ]
+  },
+  "provider": {
+    "term": "모델 제공자",
+    "short": "답변 생성 모델을 실행하는 연결이에요. 외부 제공자는 전송 및 비용 확인이 필요해요.",
+    "analogy": "문서 작성 담당자 선택",
+    "when_to_change": "설치 모델과 비용·보안 정책에 맞춰 선택",
+    "related": [
+      "llm_answer"
+    ],
+    "aliases": [
+      "param.answer.llm.provider_id"
+    ]
+  },
+  "model": {
+    "term": "생성 모델",
+    "short": "근거를 받아 답변을 생성하는 모델의 식별자예요.",
+    "analogy": "답변을 작성할 엔진 선택",
+    "when_to_change": "같은 근거로 답변 품질을 검증",
+    "related": [
+      "llm_answer",
+      "provider"
+    ],
+    "aliases": [
+      "param.answer.llm.model"
+    ]
+  },
+  "max_tokens": {
+    "term": "최대 출력 토큰",
+    "short": "생성 모델이 답변에 쓸 수 있는 토큰 수의 상한이에요.",
+    "analogy": "답안 분량 제한",
+    "when_to_change": "답변이 중간에 잘리는지 확인",
+    "related": [
+      "llm_answer"
+    ],
+    "aliases": [
+      "param.answer.llm.max_tokens"
+    ]
+  },
+  "temperature": {
+    "term": "온도",
+    "short": "생성 시 확률 분포를 조절하는 값이에요. 낮다고 정확성을 보장하지는 않아요.",
+    "analogy": "같은 문제의 답안 표현 다양성 조절",
+    "when_to_change": "재현성과 표현 다양성을 비교",
+    "related": [
+      "llm_answer"
+    ],
+    "aliases": [
+      "param.answer.llm.temperature"
+    ]
+  },
+  "max_turns": {
+    "term": "이전 질문 수",
+    "short": "후속 질문 재작성에서 사용할 이전 사용자 질문의 최대 수예요. 이전 답변은 사용하지 않아요.",
+    "analogy": "앞서 묻던 질문을 몇 개까지 참고할지",
+    "when_to_change": "주제 전환·맥락 누락을 턴별 지표로 비교",
+    "related": [
+      "conversation_context"
+    ],
+    "aliases": [
+      "param.query.context.max_turns"
+    ]
+  },
+  "reference_date": {
+    "term": "기준일",
+    "short": "오늘·작년 등 상대 시간의 해석 기준이에요. 비우면 상대 시간을 추정하지 않아요.",
+    "analogy": "규정 시행일을 확인할 달력의 기준 날짜",
+    "when_to_change": "평가 질문이 의도하는 날짜를 명시",
+    "related": [
+      "temporal_reasoning"
+    ],
+    "aliases": [
+      "param.filter.temporal.reference_date"
+    ]
+  },
+  "validity": {
+    "term": "문서 유효기간",
+    "short": "리비전별 적용 기간과 주제를 직접 지정해요. facts는 동일 항목·단위 수치 비교에만 사용해요.",
+    "analogy": "규정 개정본의 시행 기간 표",
+    "when_to_change": "원문을 확인한 날짜와 수치를 등록",
+    "related": [
+      "temporal_reasoning",
+      "snapshot"
+    ],
+    "aliases": [
+      "param.filter.temporal.validity"
+    ]
+  },
+  "min_hits": {
+    "term": "추가 검색 기준 후보 수",
+    "short": "기본 BM25에서 후보가 부족할 때 제한된 추가 검색을 시작하는 기준이에요.",
+    "analogy": "검색 결과가 너무 적으면 검색어를 다시 다듬기",
+    "when_to_change": "같은 k로 검색 복구율과 추가 작업 비교",
+    "related": [
+      "adaptive_retrieval",
+      "hit"
+    ],
+    "aliases": [
+      "param.retrieve.adaptive.min_hits"
+    ]
+  },
+  "max_hops": {
+    "term": "최대 검색 단계",
+    "short": "원문에서 명시된 참조를 몇 단계까지 따라 검색할지 제한해요.",
+    "analogy": "규정에 적힌 다른 문서 참조를 따라가기",
+    "when_to_change": "참조 문서 누락과 검색 횟수를 비교",
+    "related": [
+      "multi_hop"
+    ],
+    "aliases": [
+      "param.retrieve.multihop.max_hops"
+    ]
+  },
+  "hit": {
+    "term": "Hit@k",
+    "short": "상위 k개에 정답 근거가 하나라도 있으면 1점, 없으면 0점인 문항 평균이에요.",
+    "analogy": "정답을 하나라도 찾았는지",
+    "when_to_change": "검색 자체가 성공했는지 볼 때",
+    "related": [
+      "recall",
+      "precision"
+    ],
+    "aliases": [
+      "metric.hit"
+    ]
+  },
+  "precision": {
+    "term": "Precision@k",
+    "short": "상위 k개 자리 중 새로 찾은 정답 근거의 비율이에요. 같은 근거를 중복 계산하지 않아요.",
+    "analogy": "검토한 후보 중 맞는 후보의 비율",
+    "when_to_change": "후보가 너무 많아 잡음이 생기는지 확인",
+    "related": [
+      "recall",
+      "top_k"
+    ],
+    "aliases": [
+      "metric.precision"
+    ]
+  },
+  "map": {
+    "term": "MAP@k",
+    "short": "정답 근거가 등장하는 각 순위에서의 Precision을 합산한 AP의 평균이에요.",
+    "analogy": "여러 정답이 앞쪽에 잘 모였는지 평가",
+    "when_to_change": "복수 근거의 순위 품질 비교",
+    "related": [
+      "ndcg",
+      "precision"
+    ],
+    "aliases": [
+      "metric.map"
+    ]
+  },
+  "abstention_accuracy": {
+    "term": "보류 정확도",
+    "short": "답할 수 있는 질문과 답할 수 없는 질문에 대해 답변·보류 선택이 맞았는지 평가해요.",
+    "analogy": "모를 때 답하지 않고 아는 문제는 답하기",
+    "when_to_change": "답변 범위의 과도한 보류·추측을 비교",
+    "related": [
+      "abstention"
+    ],
+    "aliases": [
+      "metric.abstention_accuracy"
+    ]
+  },
+  "citation_validity": {
+    "term": "인용 유효성",
+    "short": "답변의 인용이 검색 후보의 실제 근거와 연결되는지를 평가해요. 의미적 정답 보장은 아니에요.",
+    "analogy": "각주가 존재하는 자료를 가리키는지 확인",
+    "when_to_change": "인용 연결 오류가 생길 때",
+    "related": [
+      "citation"
+    ],
+    "aliases": [
+      "metric.citation_validity"
+    ]
+  },
+  "faithfulness_judge": {
+    "term": "근거 충실성 (추정)",
+    "short": "LLM 판정으로 답변이 근거에 충실한지 평가해요. 결정적 정답 판정이 아니에요.",
+    "analogy": "검토자에게 답변과 자료를 대조하도록 요청",
+    "when_to_change": "사람의 검수와 교차 확인",
+    "related": [
+      "llm_judge",
+      "citation"
+    ],
+    "aliases": [
+      "metric.faithfulness_judge"
+    ]
+  }
+}

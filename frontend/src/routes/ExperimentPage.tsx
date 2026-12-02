@@ -1,9 +1,10 @@
 // P15 실험 비교: ① 고정/변경 조건 한 줄 ② 구성별 결과(분모·실패) ③ 문항 단위 개선/악화 ④ 품질-지연 Pareto ⑤ 적용(승인)
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CartesianGrid, LabelList, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis } from "recharts";
-import { api, errorMessage, type ExperimentCandidate, type ExperimentCompare, type ExperimentSummary, type PipelineVersionInfo } from "../api/client";
+import { HelpButton } from "../features/learning/Learning";
+import { api, errorMessage, type JobInfo, type ExperimentCandidate, type ExperimentCompare, type ExperimentSummary, type PipelineVersionInfo } from "../api/client";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, EmptyState, Notice, SelectField, Spinner, type Tone } from "../components/ui";
@@ -30,10 +31,13 @@ export function ExperimentPage() {
   const { pid = "", xid = "" } = useParams();
   const qc = useQueryClient();
   const toast = useToast();
+  const [search] = useSearchParams();
+  const preparationId = search.get("prepare");
+  const preparation = useQuery({ queryKey: ["learning-preparation", pid, xid, preparationId], enabled: !!preparationId, queryFn: async () => { const j = await api.get<JobInfo>(`/jobs/${preparationId}`); if (j.project_id !== pid || j.kind !== "learning.compare" || j.params.experiment_id !== xid) throw new Error("이 실험의 준비 작업이 아니에요."); return j; }, refetchInterval: (q) => q.state.error || q.state.data && TERMINAL.has(q.state.data.status) ? false : 1000 });
   const exp = useQuery({
     queryKey: ["experiment", pid, xid],
     queryFn: () => api.get<ExperimentSummary>(`/projects/${pid}/experiments/${xid}`),
-    refetchInterval: (q) => (q.state.data?.candidates.some((c) => !TERMINAL.has(c.status)) ? 1500 : false),
+    refetchInterval: (q) => (preparationId && !preparation.isError && (!preparation.data || !TERMINAL.has(preparation.data.status) || (preparation.data.status === "succeeded" && (q.state.data?.candidates.length ?? 0) < 3)) || q.state.data?.candidates.some((c) => !TERMINAL.has(c.status)) ? 1500 : false),
   });
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<PipelineVersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const [newVersion, setNewVersion] = useState<string | null>(null);
@@ -106,6 +110,8 @@ export function ExperimentPage() {
 
   return (
     <div className="page page--wide">
+      {preparationId && preparation.isError && <Notice tone="err">{errorMessage(preparation.error)}</Notice>}
+      {preparationId && preparation.data && preparation.data.status !== "succeeded" && <Notice tone={TERMINAL.has(preparation.data.status) ? "err" : "progress"}>{TERMINAL.has(preparation.data.status) ? `비교 준비 실패: ${preparation.data.error?.message ?? preparation.data.status}` : "색인을 준비하고 비교 평가를 접수하는 중이에요."} <Link to={`/projects/${pid}/jobs`}>실행 이력</Link></Notice>}
       <p className="muted">
         <Link to={`/projects/${pid}/experiments`}>실험</Link> / {e.name}
       </p>
@@ -225,6 +231,7 @@ export function ExperimentPage() {
                   <SelectField id="cmp-a" label="A" value={a} onChange={(ev) => setA(ev.target.value)} options={done.map((c) => ({ value: c.id, label: `${c.label} · v${c.version_seq}` }))} />
                   <SelectField id="cmp-b" label="B" value={b} onChange={(ev) => setB(ev.target.value)} options={done.map((c) => ({ value: c.id, label: `${c.label} · v${c.version_seq}` }))} />
                   <SelectField id="cmp-metric" label="지표" value={m} onChange={(ev) => setMetric(ev.target.value)} options={f.metrics.map((x) => ({ value: x, label: METRIC_LABEL[x] ?? x }))} />
+                  <HelpButton term={`metric.${m}`} label={METRIC_LABEL[m] ?? m} />
                   <Button variant="primary" disabled={a === b} onClick={() => setAsked(true)}>
                     차이 검정
                   </Button>

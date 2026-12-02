@@ -1,14 +1,16 @@
 // P05 노드 인스펙터: 백엔드 JSON Schema로 폼을 만든다(UI와 엔진이 같은 파라미터 정의를 쓴다).
 import { useState } from "react";
+import { HelpButton } from "../learning/Learning";
 import { Badge, Card, Notice, SelectField } from "../../components/ui";
 import { enumOf, type Issue, type JsonSchemaProp, type NodeTypeInfo, type SpecNode } from "./types";
 
-export function Inspector({ node, types, issues, onChange, onSwap }: {
+export function Inspector({ node, types, issues, onChange, onSwap, comparisonEtag }: {
   node: SpecNode;
   types: NodeTypeInfo[];
   issues: Issue[];
   onChange: (params: Record<string, unknown>) => void;
   onSwap: (type: string) => void;
+  comparisonEtag?: number;
 }) {
   const t = types.find((x) => x.type === node.type);
   if (!t) return <Notice tone="err">알 수 없는 노드 타입이에요: {node.type}</Notice>;
@@ -27,14 +29,8 @@ export function Inspector({ node, types, issues, onChange, onSwap }: {
         <dd>
           {t.inputs.length ? t.inputs.join(", ") : "없음"} → {t.output}
         </dd>
-        {t.glossary && (
-          <>
-            <dt>개념</dt>
-            <dd>
-              <span className="mono">{t.glossary}</span> (개념 도움말 패널은 STEP 11)
-            </dd>
-          </>
-        )}
+        <dt>개념</dt>
+        <dd><HelpButton term={`node.${node.type}`} label={t.label} /></dd>
       </dl>
       {swaps.length > 1 && (
         <SelectField
@@ -48,7 +44,10 @@ export function Inspector({ node, types, issues, onChange, onSwap }: {
       )}
       {Object.keys(props).length === 0 && <p className="muted">설정할 파라미터가 없어요.</p>}
       {Object.entries(props).map(([key, p]) => (
-        <ParamField key={`${node.id}-${key}`} id={`p-${node.id}-${key}`} name={key} prop={p} value={node.params[key] ?? p.default} onChange={(v) => onChange({ ...node.params, [key]: v })} />
+        <div className="learning-param" key={`${node.id}-${key}`}>
+          <ParamField id={`p-${node.id}-${key}`} name={key} prop={p} value={node.params[key] ?? p.default} onChange={(v) => onChange({ ...node.params, [key]: v })} />
+          <HelpButton term={`param.${node.type}.${key}`} label={p.title ?? key} parameter={comparisonEtag !== undefined && ["number", "integer"].includes(p.type ?? "") && !node.type.startsWith("answer.") ? { node_id: node.id, parameter: key, etag: comparisonEtag } : undefined} />
+        </div>
       ))}
       {mine.map((i) => (
         <Notice key={`${i.code}-${i.param ?? ""}`} tone="err">
