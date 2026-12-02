@@ -21,12 +21,18 @@ export class ApiError extends Error {
 
 const NETWORK_MESSAGE = "백엔드에 연결하지 못했어요. rag-studio가 실행 중인지 확인하세요.";
 
+export function csrfHeaders(): Record<string, string> {
+  const token = document.cookie.split("; ").find((v) => v.startsWith("__Host-rs-csrf="))?.split("=")[1];
+  const narrow = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
+  return { ...(token ? { "X-CSRF-Token": token } : {}), ...(narrow ? { "X-Rag-Read-Only": "1" } : {}) };
+}
+
 async function request<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api/v1${path}`, {
       method,
-      headers: { Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
+      headers: { ...csrfHeaders(), Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -40,6 +46,7 @@ async function request<T>(method: string, path: string, body?: unknown, headers?
       retryable: res.status >= 500,
       request_id: res.headers.get("X-Request-ID") ?? "-",
     };
+    if (res.status === 401 && err.code === "AUTH_REQUIRED") window.dispatchEvent(new Event("rs-auth-required"));
     throw new ApiError(res.status, err);
   }
   return json.data as T;
