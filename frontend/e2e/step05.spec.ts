@@ -27,7 +27,7 @@ let pid = "";
 test("준비: 자료·스냅샷·추출형 답변 구성·색인·버전 2개", async ({ page }) => {
   test.setTimeout(150_000); // 공용 작업 큐(FIFO) 대기 허용
   const api = page.request;
-  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 05 E2E" } })).json()).data.id;
+  pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 05 E2E", template_id: "builtin-hybrid" } })).json()).data.id;
   const docs: Record<string, string> = {
     "휴가.md": "# 휴가\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 신청\n연차는 하루 전까지 신청한다.",
     "출장.md": `# 출장비\n출장비는 실비로 정산한다.\n\n${INJECT}`,
@@ -143,7 +143,7 @@ test("STEP10: 이전 질문 동의·재작성·초기화", async ({ page }) => {
 test("STEP10: 실제 문서 유효기간 겹침과 등록 수치 차이 경고", async ({ page }) => {
   test.setTimeout(150_000);
   const api = page.request;
-  const project = (await (await api.post("/api/v1/projects", { data: { name: "STEP 10 기간 충돌 검증" } })).json()).data.id;
+  const project = (await (await api.post("/api/v1/projects", { data: { name: "STEP 10 기간 충돌 검증", template_id: "builtin-hybrid" } })).json()).data.id;
   const base = `/api/v1/projects/${project}`;
   const validity: Record<string, unknown> = {};
   for (const [name, value] of [["연차규정A.md", 10], ["연차규정B.md", 15]] as const) {

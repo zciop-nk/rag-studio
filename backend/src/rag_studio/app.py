@@ -120,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .api import snapshots as snapshots_api
     from .api import sources as sources_api
     from .api import step09 as step09_api
+    from .api import templates as templates_api
 
     app.include_router(projects_api.router)
     app.include_router(settings_api.router)
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(step09_api.router)
     app.include_router(learning_api.router)
     app.include_router(operations_api.router)
+    app.include_router(templates_api.router)
 
     @app.get(f"{API}/health")
     def health() -> dict[str, Any]:

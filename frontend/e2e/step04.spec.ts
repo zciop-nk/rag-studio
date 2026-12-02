@@ -22,7 +22,7 @@ async function shots(page: Page, name: string) {
 
 test("P04·P05: 색인 → 시험 실행 → 인스펙터 변경이 결과에 반영 → 버전 저장", async ({ page }) => {
   const api = page.request;
-  const pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 04 E2E" } })).json()).data.id;
+  const pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 04 E2E", template_id: "builtin-hybrid" } })).json()).data.id;
   await api.post(`/api/v1/projects/${pid}/sources`, {
     multipart: {
       files: { name: "휴가.md", mimeType: "text/markdown", buffer: Buffer.from("# 휴가\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 이월\n연차는 이월하지 않는다.") },
