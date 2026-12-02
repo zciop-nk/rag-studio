@@ -1,0 +1,311 @@
+"""로컬 프로젝트 이동·백업. ZIP은 검증 후에만 읽고 기존 프로젝트를 덮어쓰지 않는다."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import shutil
+import tempfile
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import DateTime, Integer, Table, select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import PipelineSpec
+from ..errors import DomainError, NotFoundError
+from ..runtime.dense import index_from_bytes, index_to_bytes
+from ..secret_patterns import scan_line
+from ..storage.db import Base, Database, Project
+from ..storage.files import LocalFileStore, project_key
+from . import jobs, projects
+
+MAX_ARCHIVE = 256 * 1024 * 1024
+MAX_EXPANDED = 512 * 1024 * 1024
+EXCLUDED = {"usage_records", "budget_reservations", "exports"}
+SAFE_FILE = re.compile(
+    r"^(?:project\.json|sources/[\w-]+/[\w-]+\.(?:pdf|docx|txt|md|csv|json)"
+    r"|parsed/[\w-]+/(?:text\.txt|blocks\.json)"
+    r"|indexes/[\w-]+/(?:corpus\.json|[\w-]+\.(?:bm25\.json|sparse\.json|dense\.npz)))$"
+)
+TEXT_KEYS = {"text", "question", "answer", "name", "note", "message", "reference_answer", "failure_reason"}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _default(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).isoformat()
+    raise TypeError(type(value).__name__)
+
+
+def encode(data: Any) -> bytes:
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_default).encode()
+
+
+def tables() -> list[Table]:
+    return [
+        t for t in Base.metadata.sorted_tables
+        if (t.name == "projects" or "project_id" in t.c) and t.name not in EXCLUDED
+    ]
+
+
+def rows_of(s: Session, pid: str) -> dict[str, list[dict[str, Any]]]:
+    projects.get_project(s, pid, include_deleted=True)
+    if projects.has_running_jobs(s, pid):
+        raise DomainError("PROJECT_BUSY", "작업이 끝난 뒤 백업해 주세요", status_code=423)
+    result = {}
+    for t in tables():
+        scope = t.c.id if t.name == "projects" else t.c.project_id
+        result[t.name] = [dict(row) for row in s.execute(
+            select(t).where(scope == pid).order_by(*t.primary_key.columns)
+        ).mappings()]
+    return result
+
+
+def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
+    rows = rows_of(s, pid)
+    raw = encode(rows)
+    if scan_line(raw.decode()):
+        raise DomainError("ARCHIVE_SECRET", "프로젝트 메타데이터에서 비밀값 패턴을 찾았어요. 제거 후 백업하세요")
+    entries = {"rows.json": raw}
+    total = len(raw)
+    for rel in store.list(pid):
+        if not SAFE_FILE.fullmatch(rel):
+            continue
+        data = store.get(pid, rel)
+        total += len(data)
+        if total > MAX_EXPANDED:
+            raise DomainError("ARCHIVE_SIZE", "프로젝트가 로컬 이동 용량 상한을 넘어요", status_code=413)
+        entries["files/" + rel] = data
+    for rev in rows["document_revisions"]:
+        rel = rev["storage_key"].split("/", 2)[-1]
+        data = entries.get("files/" + rel)
+        if data is None or sha(data) != rev["sha256"]:
+            raise DomainError("ARCHIVE_SOURCE_HASH", "원문 파일이 없거나 해시가 일치하지 않아요", status_code=409)
+    if encode(rows_of(s, pid)) != raw:
+        raise DomainError("ARCHIVE_CHANGED", "백업 도중 프로젝트가 변경됐어요. 다시 시도하세요", status_code=409)
+    manifest = {
+        "format": 1, "project_id": pid, "project_name": rows["projects"][0]["name"],
+        "created_at": datetime.now(UTC).isoformat(), "files": {k: sha(v) for k, v in entries.items()},
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("manifest.json", encode(manifest))
+        for name, data in entries.items():
+            z.writestr(name, data)
+    result = buf.getvalue()
+    if len(result) > MAX_ARCHIVE:
+        raise DomainError("ARCHIVE_SIZE", "압축 파일이 256MiB를 넘어요", status_code=413)
+    return result
+
+
+def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], dict[str, bytes]]:
+    if len(raw) > MAX_ARCHIVE:
+        raise DomainError("ARCHIVE_SIZE", "압축 파일이 256MiB를 넘어요", status_code=413)
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            infos = z.infolist()
+            names = [i.filename for i in infos]
+            if len(names) != len(set(names)) or sum(i.file_size for i in infos) > MAX_EXPANDED:
+                raise ValueError("size")
+            if any(n not in ("manifest.json", "rows.json") and not (
+                n.startswith("files/") and SAFE_FILE.fullmatch(n[6:])
+            ) for n in names):
+                raise ValueError("path")
+            m = json.loads(z.read("manifest.json"))
+            if m["format"] != 1 or set(m["files"]) != set(names) - {"manifest.json"}:
+                raise ValueError("manifest")
+            data = {n: z.read(n) for n in m["files"]}
+            if any(sha(v) != m["files"][k] for k, v in data.items()):
+                raise ValueError("hash")
+        raw_rows = data.pop("rows.json")
+        if scan_line(raw_rows.decode()):
+            raise ValueError("secret")
+        rows = json.loads(raw_rows)
+        if set(rows) != {t.name for t in tables()}:
+            raise ValueError("schema")
+        pid = m["project_id"]
+        project_key(pid, "project.json")
+        if len(rows["projects"]) != 1 or rows["projects"][0]["id"] != pid:
+            raise ValueError("project")
+        # 전체 열 및 실제 FK가 패키지 내부에만 존재하는지 확인한다.
+        for t in tables():
+            for row in rows[t.name]:
+                if set(row) != set(t.c.keys()) or row.get("project_id", pid) != pid:
+                    raise ValueError("row")
+                for col in t.c:
+                    for fk in col.foreign_keys:
+                        value = row[col.name]
+                        if value is not None and not any(
+                            ref[fk.column.name] == value for ref in rows[fk.column.table.name]
+                        ):
+                            raise ValueError("foreign key")
+        if any(r["status"] not in jobs.TERMINAL for r in rows["jobs"]):
+            raise ValueError("running")
+        files = {n[6:]: v for n, v in data.items()}
+        for rev in rows["document_revisions"]:
+            key = rev["storage_key"]
+            if not key.startswith(f"projects/{pid}/"):
+                raise ValueError("source scope")
+            if sha(files[key.split("/", 2)[2]]) != rev["sha256"]:
+                raise ValueError("source hash")
+        return m, rows, files
+    except (zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        raise DomainError("ARCHIVE_INVALID", "파일 형식·해시·프로젝트 참조를 확인하지 못했어요", status_code=422) from e
+
+
+def _remap(value: Any, mapping: dict[str, str], key: str = "") -> Any:
+    if isinstance(value, str):
+        if key in TEXT_KEYS:
+            return value
+        if value in mapping:
+            return mapping[value]
+        if value.startswith("d:") and value[2:] in mapping:
+            return "d:" + mapping[value[2:]]
+        if key in ("storage_key", "partial_ref"):
+            return _path(value, mapping)
+        return value
+    if isinstance(value, list):
+        return [_remap(v, mapping, key) for v in value]
+    if isinstance(value, dict):
+        return {mapping.get(k, k): _remap(v, mapping, k) for k, v in value.items()}
+    return value
+
+
+def _path(path: str, mapping: dict[str, str]) -> str:
+    def part(p: str) -> str:
+        stem, dot, ext = p.partition(".")
+        return mapping.get(stem, stem) + dot + ext
+    return "/".join(part(p) for p in path.split("/"))
+
+
+def _rewrite(rows: dict[str, list[dict[str, Any]]], mapping: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
+    rewritten = _remap(rows, mapping)
+    hashes = {}
+    for table, spec_key in (("pipeline_versions", "spec"), ("indexes", "offline_spec")):
+        for old, new in zip(rows[table], rewritten[table], strict=True):
+            spec = PipelineSpec.model_validate(new[spec_key])
+            hashes[old["offline_hash"]] = spec.config_hash("offline")
+            if table == "pipeline_versions":
+                hashes[old["config_hash"]] = spec.config_hash()
+    rewritten = _remap(rewritten, hashes)
+    for row in rewritten["projects"]:
+        # 비용 원장은 복제하지 않으며 신규 실행은 명시적 한도 설정이 필요하다.
+        row["budget_limit"] = 0.0
+        row["deleted_at"] = None
+        row["archived_at"] = None
+        row["status"] = "active"
+    for row in rewritten["jobs"]:
+        row["params"]["imported_history"] = True
+    return rewritten
+
+
+def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str, Any]:
+    m, rows, files = read(raw)
+    old_pid = m["project_id"]
+    pid = projects.new_project_id()
+    mapping = {old_pid: pid}
+    for t in tables():
+        if "id" in t.c and not isinstance(t.c.id.type, Integer):
+            for row in rows[t.name]:
+                old = row["id"]
+                if not isinstance(old, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", old):
+                    raise DomainError("ARCHIVE_INVALID", "잘못된 레코드 ID예요", status_code=422)
+                if t.name != "projects":
+                    if old in mapping:
+                        raise DomainError("ARCHIVE_INVALID", "중복 레코드 ID예요", status_code=422)
+                    mapping[old] = jobs.new_id(old.split("_", 1)[0][:10])
+    dest = store.root / "projects" / pid
+    installed = False
+    try:
+        rewritten = _rewrite(rows, mapping)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".restore-") as temp:
+            stage = Path(temp) / "project"
+            stage.mkdir()
+            for rel, data in files.items():
+                new_rel = _path(rel, mapping)
+                if rel == "project.json":
+                    data = encode({"id": pid, "schema_version": 1})
+                elif rel.startswith("indexes/") and rel.endswith(".dense.npz"):
+                    with zipfile.ZipFile(io.BytesIO(data)) as z:
+                        if sum(i.file_size for i in z.infolist()) > MAX_EXPANDED:
+                            raise ValueError("dense size")
+                    index = index_from_bytes(data)
+                    index.ids = [mapping.get(i, i) for i in index.ids]
+                    data = index_to_bytes(index)
+                elif rel.startswith("indexes/") and rel.endswith(".json"):
+                    data = encode(_remap(json.loads(data), mapping))
+                target = stage / new_rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            with db.session() as s:
+                # 이미 존재하는 다른 프로젝트의 ID를 참조하지 않도록 모든 PK를 새로 발급했다.
+                for t in tables():
+                    for row in rewritten[t.name]:
+                        for col in t.c:
+                            if isinstance(col.type, DateTime) and row[col.name] is not None:
+                                row[col.name] = datetime.fromisoformat(row[col.name])
+                            if col.primary_key and isinstance(col.type, Integer):
+                                row.pop(col.name)
+                        s.execute(t.insert().values(**row))
+                if dest.exists():
+                    raise ValueError("destination")
+                stage.rename(dest)
+                installed = True
+        return {"project_id": pid, "source_project_id": old_pid, "archive_sha256": sha(raw)}
+    except Exception as e:
+        if installed:
+            shutil.rmtree(dest, ignore_errors=True)
+        if isinstance(e, DomainError):
+            raise
+        raise DomainError("ARCHIVE_IMPORT_FAILED", "프로젝트를 가져오지 못했어요. 기존 자료는 유지돼요",
+                          status_code=422) from e
+
+
+def backup(s: Session, store: LocalFileStore, pid: str) -> dict[str, Any]:
+    raw = capture(s, store, pid)
+    manifest, _, _ = read(raw)
+    root = store.root / "backups"
+    root.mkdir(parents=True, exist_ok=True)
+    bid = jobs.new_id("bak")
+    path = root / f"{bid}.rsproj"
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
+        tmp = Path(f.name)
+        f.write(raw)
+    try:
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"id": bid, "project_id": pid, "project_name": manifest["project_name"],
+            "created_at": manifest["created_at"], "size": len(raw), "sha256": sha(raw)}
+
+
+def backup_path(store: LocalFileStore, bid: str) -> Path:
+    if not re.fullmatch(r"bak_[0-9a-f]{12}", bid):
+        raise NotFoundError("백업")
+    p = store.root / "backups" / f"{bid}.rsproj"
+    if not p.is_file():
+        raise NotFoundError("백업")
+    return p
+
+
+def list_backups(store: LocalFileStore) -> list[dict[str, Any]]:
+    out = []
+    for p in sorted((store.root / "backups").glob("bak_*.rsproj"), reverse=True):
+        try:
+            raw = p.read_bytes()
+            m, _, _ = read(raw)
+            out.append({"id": p.stem, "project_id": m["project_id"], "project_name": m["project_name"],
+                        "created_at": m["created_at"], "size": len(raw), "sha256": sha(raw)})
+        except DomainError:
+            out.append({"id": p.stem, "project_id": None, "project_name": "손상된 백업",
+                        "created_at": None, "size": p.stat().st_size, "sha256": None})
+    return sorted(out, key=lambda x: x["created_at"] or "", reverse=True)
