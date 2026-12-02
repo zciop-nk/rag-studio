@@ -1,0 +1,151 @@
+// 실험 목록 + 새 실험(조건 고정: 잠긴 평가셋·스냅샷·split·k·지표)
+import { useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, errorMessage, type DatasetInfo, type ExperimentListItem, type ExperimentSummary } from "../api/client";
+import { Modal } from "../components/Modal";
+import { Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
+
+export function ExperimentsPage() {
+  const { pid = "" } = useParams();
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const list = useQuery({ queryKey: ["experiments", pid], queryFn: () => api.get<ExperimentListItem[]>(`/projects/${pid}/experiments`) });
+  const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`) });
+  const frozen = (datasets.data ?? []).filter((d) => d.frozen);
+  const dsName = (id: string) => {
+    const d = datasets.data?.find((x) => x.id === id);
+    return d ? `${d.name} v${d.version}` : id;
+  };
+
+  const [name, setName] = useState("검색 방식 비교");
+  const [did, setDid] = useState<string | null>(null);
+  const [split, setSplit] = useState("__all__");
+  const [confirmFinal, setConfirmFinal] = useState(false);
+  const [mode, setMode] = useState<"retrieve" | "answer">("retrieve");
+  const [k, setK] = useState("5");
+  const datasetId = did ?? frozen[0]?.id ?? "";
+  const create = useMutation({
+    mutationFn: () =>
+      api.post<ExperimentSummary>(`/projects/${pid}/experiments`, {
+        name,
+        dataset_id: datasetId,
+        split: split === "__all__" ? null : split,
+        confirm_final: confirmFinal,
+        mode,
+        k: Number(k) || 5,
+      }),
+    onSuccess: (e) => nav(`/projects/${pid}/experiments/${e.id}`),
+  });
+
+  return (
+    <div className="page page--wide">
+      <header className="page__head">
+        <div>
+          <h1 className="page__title">실험</h1>
+          <p className="page__sub">같은 조건(잠긴 평가셋·같은 스냅샷·같은 k와 지표)에서 여러 구성 버전을 비교해요. 두 후보 차이에는 항상 95% 구간이 붙어요.</p>
+        </div>
+        <Button variant="primary" onClick={() => setOpen(true)}>
+          새 실험
+        </Button>
+      </header>
+      <Card title="실험 목록">
+        {list.isLoading ? (
+          <Spinner />
+        ) : list.isError ? (
+          <Notice tone="err">{errorMessage(list.error)}</Notice>
+        ) : !list.data?.length ? (
+          <EmptyState title="아직 실험이 없어요" body="평가셋을 잠근 뒤 ‘새 실험’으로 비교 조건을 고정하세요." />
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>실험</th>
+                <th>평가셋</th>
+                <th>split</th>
+                <th>후보</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.data.map((e) => (
+                <tr key={e.id} onClick={() => nav(`/projects/${pid}/experiments/${e.id}`)}>
+                  <td>
+                    <Link to={`/projects/${pid}/experiments/${e.id}`} onClick={(ev) => ev.stopPropagation()}>
+                      {e.name}
+                    </Link>
+                  </td>
+                  <td>{dsName(e.dataset_id)}</td>
+                  <td className="muted">{e.split ?? "전체"}</td>
+                  <td>{e.candidates}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+
+      <Modal
+        open={open}
+        onOpenChange={setOpen}
+        title="새 실험"
+        description="비교 조건을 여기서 고정해요. 조건이 다른 후보는 나중에 추가할 수 없어요."
+        footer={
+          <Button variant="primary" disabled={!datasetId || !name.trim() || create.isPending || (split === "test" && !confirmFinal)} onClick={() => create.mutate()}>
+            실험 만들기
+          </Button>
+        }
+      >
+        {frozen.length === 0 ? (
+          <Notice tone="warn">
+            잠긴 평가셋이 없어요. 후보마다 같은 문항으로 비교하려면 <Link to={`/projects/${pid}/datasets`}>평가셋</Link>에서 ‘새 버전으로 잠그기’를 먼저 하세요.
+          </Notice>
+        ) : (
+          <>
+            <TextField id="exp-name" label="실험 이름" value={name} onChange={(e) => setName(e.target.value)} />
+            <div className="grid-cols-2">
+              <SelectField
+                id="exp-ds"
+                label="평가셋(잠긴 버전)"
+                value={datasetId}
+                onChange={(e) => setDid(e.target.value)}
+                options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · 검수 ${d.review.reviewed}문항` }))}
+              />
+              <SelectField
+                id="exp-split"
+                label="split"
+                value={split}
+                onChange={(e) => {
+                  setSplit(e.target.value);
+                  setConfirmFinal(false);
+                }}
+                options={[
+                  { value: "__all__", label: "전체(검수 완료)" },
+                  { value: "train", label: "train" },
+                  { value: "dev", label: "dev" },
+                  { value: "test", label: "test · 최종 평가" },
+                ]}
+              />
+            </div>
+            {split === "test" && <Checkbox id="exp-final" label="test split은 최종 후보에서 한 번만 써요 — 최종 비교로 만듭니다" checked={confirmFinal} onChange={(e) => setConfirmFinal(e.target.checked)} />}
+            <div className="grid-cols-2">
+              <div className="field">
+                <span className="field__label">평가 범위</span>
+                <Segmented<"retrieve" | "answer">
+                  label="평가 범위"
+                  value={mode}
+                  onChange={setMode}
+                  options={[
+                    { value: "retrieve", label: "검색만" },
+                    { value: "answer", label: "답변까지" },
+                  ]}
+                />
+              </div>
+              <TextField id="exp-k" label="k" inputMode="numeric" value={k} onChange={(e) => setK(e.target.value)} />
+            </div>
+            {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
+          </>
+        )}
+      </Modal>
+    </div>
+  );
+}

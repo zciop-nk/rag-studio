@@ -201,9 +201,9 @@ function FailureCase() {
             <textarea id="case-note" className="input textarea" rows={3} value={note ?? d.note ?? ""} onChange={(e) => setNote(e.target.value)} />
           </div>
           <div className="row case-review__actions">
-            <span className="btn btn--secondary btn--md is-disabled" aria-disabled="true" title="STEP 07에서 제공해요">
-              개선 실험 만들기 · STEP 07
-            </span>
+            <Link className="btn btn--secondary btn--md" to={`/projects/${pid}/experiments`}>
+              개선 실험 만들기
+            </Link>
             <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ confirmed_cause: current || null, note: note ?? d.note ?? null })}>
               원인 확정·메모 저장
             </Button>

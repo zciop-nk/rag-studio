@@ -956,3 +956,18 @@ legend {
   margin: var(--space-1) 0 0;
   color: var(--color-ink-2);
 }
+
+/* ---------------------------------------------------------------- 실험 P15 */
+
+.cond-bar {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-2);
+}
+
+.chart {
+  margin: 0;
+}
+
+.cmp {
+  margin-top: var(--space-4);
+}

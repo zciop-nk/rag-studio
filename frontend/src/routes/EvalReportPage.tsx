@@ -103,9 +103,9 @@ export function EvalReportPage() {
                   실패 {failedCases.length}건 보기
                 </Link>
               )}
-              <span className="btn btn--secondary btn--sm is-disabled" aria-disabled="true" title="STEP 07에서 제공해요">
-                실험 만들기 · STEP 07
-              </span>
+              <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/experiments`}>
+                실험으로 비교하기
+              </Link>
             </div>
           </Card>
 
