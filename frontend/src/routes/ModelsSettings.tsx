@@ -1,8 +1,8 @@
 // ST02 앱 설정 · AI 모델·API (제공자 연결·연결 테스트·단가표). 키 값은 저장하지 않고 환경 변수 이름만.
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, ApiError, errorMessage, type PriceItem, type ProviderItem } from "../api/client";
-import { Badge, Button, Card, Notice, SelectField, Spinner, TextField } from "../components/ui";
+import { api, ApiError, errorMessage, type PriceItem, type Project, type ProviderItem } from "../api/client";
+import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { useToast } from "../components/Toast";
 
 const KIND_LABEL = { ollama: "Ollama (로컬·무료)", openai_compat: "OpenAI 호환 (유료)", anthropic: "Anthropic (유료)" } as const;
@@ -12,6 +12,9 @@ export function ModelsSettings() {
   const toast = useToast();
   const providers = useQuery({ queryKey: ["settings", "providers"], queryFn: () => api.get<{ items: ProviderItem[] }>("/settings/providers") });
   const pricing = useQuery({ queryKey: ["settings", "pricing"], queryFn: () => api.get<{ items: PriceItem[] }>("/settings/pricing") });
+  const projects = useQuery({ queryKey: ["projects", "updated"], queryFn: () => api.get<Project[]>("/projects?sort=updated") });
+  const [testProject, setTestProject] = useState("");
+  const [paidConfirmed, setPaidConfirmed] = useState(false);
   const save = useMutation({
     mutationFn: ({ section, items }: { section: "providers" | "pricing"; items: unknown[] }) => api.patch(`/settings/${section}`, { items }),
     onSuccess: (_, v) => {
@@ -27,7 +30,7 @@ export function ModelsSettings() {
   const [testResult, setTestResult] = useState<Record<string, string>>({});
 
   const test = useMutation({
-    mutationFn: ({ id, confirm }: { id: string; confirm: boolean }) => api.post<{ ok: boolean; message: string; code?: string }>(`/providers/${id}:test`, { model: testModel[id] ?? "", confirm }),
+    mutationFn: ({ id, confirm }: { id: string; confirm: boolean }) => api.post<{ ok: boolean; message: string; code?: string }>(`/providers/${id}:test`, { model: testModel[id] ?? "", confirm, project_id: confirm ? testProject : undefined }),
     onSuccess: (r, v) => setTestResult((x) => ({ ...x, [v.id]: r.ok ? "연결됐어요" : `${r.message} (${r.code})` })),
     onError: (e, v) => setTestResult((x) => ({ ...x, [v.id]: e instanceof ApiError ? e.body.message : errorMessage(e) })),
   });
@@ -40,6 +43,16 @@ export function ModelsSettings() {
     <>
       <Card title="제공자">
         <p className="muted">키 값은 저장하지 않아요. 키가 든 환경 변수 이름만 적고, 실제 키는 이 PC의 환경 변수에 넣으세요.</p>
+        {items.some((p) => p.kind !== "ollama") && (
+          <>
+            <SelectField id="provider-test-project" label="유료 테스트 비용을 기록할 프로젝트" value={testProject}
+              onChange={(e) => { setTestProject(e.target.value); setPaidConfirmed(false); }}
+              options={[{ value: "", label: "프로젝트 선택" }, ...(projects.data ?? []).map((p) => ({ value: p.id, label: p.name }))]} />
+            {projects.isError && <Notice tone="err">{errorMessage(projects.error)}</Notice>}
+            <Checkbox id="provider-test-confirm" label="유료 테스트 1회에 입력·출력 비용이 발생할 수 있음을 확인했어요"
+              checked={paidConfirmed} onChange={(e) => setPaidConfirmed(e.target.checked)} />
+          </>
+        )}
         <table className="table">
           <thead>
             <tr>
@@ -61,8 +74,8 @@ export function ModelsSettings() {
                 <td className="mono">{p.api_key_env ?? "—"}</td>
                 <td>
                   <div className="row">
-                    <input className="input" aria-label={`${p.id} 테스트 모델`} placeholder="모델 이름" value={testModel[p.id] ?? ""} onChange={(e) => setTestModel((x) => ({ ...x, [p.id]: e.target.value }))} />
-                    <Button size="sm" disabled={!testModel[p.id] || test.isPending} onClick={() => test.mutate({ id: p.id, confirm: p.kind !== "ollama" })}>
+                    <input className="input" aria-label={`${p.id} 테스트 모델`} placeholder="모델 이름" value={testModel[p.id] ?? ""} onChange={(e) => { setTestModel((x) => ({ ...x, [p.id]: e.target.value })); setPaidConfirmed(false); }} />
+                    <Button size="sm" disabled={!testModel[p.id] || test.isPending || (p.kind !== "ollama" && (!testProject || !paidConfirmed))} onClick={() => { test.mutate({ id: p.id, confirm: p.kind !== "ollama" && paidConfirmed }); setPaidConfirmed(false); }}>
                       테스트
                     </Button>
                   </div>

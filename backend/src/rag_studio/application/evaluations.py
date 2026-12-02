@@ -140,6 +140,13 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     if judge_cfg is not None and cases:
         jc = _cost_check(s, pid, SimpleNamespace(**judge_cfg), len(cases), body, limits, blockers)
         est_cost = None if jc is None or est_cost is None else round(est_cost + jc, 2)
+    # 각 제공자가 따로 한도를 통과해도 생성+판정 합계가 넘을 수 있다.
+    if est_cost is not None and est_cost > 0:
+        remaining = budget.remaining_budget(s, pid)
+        if est_cost > remaining:
+            blockers.append(_block("BUDGET_EXCEEDED", f"합산 예상 비용 {est_cost:,.2f}원이 남은 한도를 넘어요"))
+        if limits["max_cost"] is not None and est_cost > limits["max_cost"]:
+            blockers.append(_block("COST_LIMIT", f"합산 예상 비용 {est_cost:,.2f}원이 평가 비용 한도를 넘어요"))
     seen: set[str] = set()
     blockers = [b for b in blockers if not (b["code"] in seen or seen.add(b["code"]))]  # 같은 사유는 한 번만
 

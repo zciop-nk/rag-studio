@@ -204,6 +204,17 @@ def test_paid_llm_preflight_blocks_without_calls(client: TestClient, app, monkey
     assert codes(p) == {"COST_CONFIRM_REQUIRED"} and p["est_cost"] == pytest.approx(20 * 2.4)  # 20문항 × 1회 추정
     assert "COST_LIMIT" in codes(pf(client, pid, **body, confirm_cost=True, limits={"max_cost": 10}))
     assert pf(client, pid, **body, confirm_cost=True)["blockers"] == []
+    judge_body = body | {
+        "metrics": ["recall", "faithfulness_judge"],
+        "judge": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100},
+        "confirm_cost": True,
+    }
+    # 각 호출의 예상 총액은 48원, 합계 96원이다.
+    combined = pf(client, pid, **judge_body, limits={"max_cost": 70})
+    assert combined["est_cost"] == pytest.approx(96.0)
+    assert "COST_LIMIT" in codes(combined)
+    client.patch(f"/api/v1/projects/{pid}", json={"budget_limit": 70})
+    assert "BUDGET_EXCEEDED" in codes(pf(client, pid, **judge_body))
 
 
 def test_interpretation_names_weakest_type_only_when_types_differ():

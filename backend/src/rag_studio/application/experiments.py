@@ -28,6 +28,30 @@ from . import datasets, evaluations, jobs, pipelines
 from .projects import get_project
 
 TERMINAL = {"succeeded", "failed", "partial", "cancelled", "interrupted"}
+COMPARABLE = {"succeeded", "partial"}
+
+
+def _contains_final_cases(s: Session, did: str, split: str | None) -> bool:
+    return split == "test" or (
+        split is None and any(c.review_status == "reviewed" and c.split == "test" for c in datasets.cases_of(s, did))
+    )
+
+
+def _guard_split(s: Session, did: str, split: str | None) -> None:
+    """후보 탐색에서 잠긴 최종 test 문항이 사용되지 않게 한다."""
+    if _contains_final_cases(s, did, split):
+        raise DomainError(
+            "TEST_SPLIT_RESERVED",
+            "test 문항은 후보 비교에 쓸 수 없어요 — dev를 고르고 최종 후보는 평가 화면에서 검증하세요",
+            status_code=409,
+        )
+
+
+def _complete(s: Session, ev: EvaluationRow, job: Job | None) -> bool:
+    if job is None or job.status not in COMPARABLE or not ev.case_ids:
+        return False
+    actual = {r.case_id for r in evaluations.results_of(s, ev.id)}
+    return actual == set(ev.case_ids)
 
 
 def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
@@ -47,6 +71,7 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
         raise DomainError(
             "FINAL_CONFIRM_REQUIRED", "test split은 최종 후보에서 한 번만 써요 — 확인 후 만드세요", status_code=409
         )
+    _guard_split(s, d.id, split)
     snap = pipelines.latest_snapshot(s, pid) if not body.get("snapshot_id") else None
     snapshot_id = str(body.get("snapshot_id") or (snap.id if snap else ""))
     mode = body.get("mode", "retrieve")
@@ -110,6 +135,7 @@ def add_candidate(
     s: Session, pid: str, eid: str, version_id: str, *, confirm_cost: bool = False, rerun_of: str | None = None
 ) -> ExperimentCandidateRow:
     e = get(s, pid, eid)
+    _guard_split(s, e.dataset_id, e.split)
     v = s.get(PipelineVersion, version_id)
     if v is None or v.project_id != pid:
         raise NotFoundError("파이프라인 버전")
@@ -167,6 +193,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
     e = get(s, pid, eid)
     rows = []
     points: dict[str, dict[str, float]] = {}
+    allowed = not _contains_final_cases(s, e.dataset_id, e.split)
     for c in _latest_per_label(candidates_of(s, eid)):
         ev = s.get(EvaluationRow, c.evaluation_id)
         assert ev is not None
@@ -175,7 +202,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
         status = job.status if job else "unknown"
         prim = sm["metrics"].get(e.primary_metric, {})
         p50 = sm["latency_ms"]["p50"]
-        if status in TERMINAL and prim.get("value") is not None:
+        if allowed and _complete(s, ev, job) and prim.get("value") is not None:
             points[c.label] = {"quality": prim["value"], "latency": p50}  # type: ignore[dict-item]
         v = s.get(PipelineVersion, c.version_id)
         rows.append(
@@ -239,6 +266,7 @@ def compare(s: Session, pid: str, eid: str, a_id: str, b_id: str, metric: str | 
     metric = metric or e.primary_metric
     if metric not in e.metrics:
         raise DomainError("VALIDATION_ERROR", f"이 실험에 없는 지표예요: {metric}", status_code=422)
+    _guard_split(s, e.dataset_id, e.split)
     a, b = cands[a_id], cands[b_id]
     for c in (a, b):
         ev = s.get(EvaluationRow, c.evaluation_id)
@@ -247,6 +275,12 @@ def compare(s: Session, pid: str, eid: str, a_id: str, b_id: str, metric: str | 
             raise DomainError(
                 "CANDIDATE_NOT_READY",
                 f"후보 {c.label}의 평가가 아직 끝나지 않았어요 — 끝난 뒤 비교하세요(일부 문항으로 구간을 내지 않아요)",
+                status_code=409,
+            )
+        if ev is None or not _complete(s, ev, job):
+            raise DomainError(
+                "CANDIDATE_INCOMPLETE",
+                f"후보 {c.label}의 전체 문항 평가가 끝나지 않았어요 — 다시 실행한 뒤 비교하세요",
                 status_code=409,
             )
     sa, sb = _scores(s, a.evaluation_id, metric), _scores(s, b.evaluation_id, metric)
@@ -288,12 +322,17 @@ def compare(s: Session, pid: str, eid: str, a_id: str, b_id: str, metric: str | 
 
 def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dict[str, Any]:
     """사용자 승인 후에만 활성화. 이전 활성 버전을 돌려줘 바로 복원할 수 있게 한다."""
-    get(s, pid, eid)
+    e = get(s, pid, eid)
+    _guard_split(s, e.dataset_id, e.split)
     c = s.get(ExperimentCandidateRow, cand_id)
     if c is None or c.experiment_id != eid:
         raise NotFoundError("후보")
     if not confirm:
         raise DomainError("CONFIRM_REQUIRED", "활성 버전을 바꾸려면 확인이 필요해요", status_code=409)
+    ev = s.get(EvaluationRow, c.evaluation_id)
+    job = s.get(Job, ev.job_id) if ev and ev.job_id else None
+    if ev is None or not _complete(s, ev, job):
+        raise DomainError("CANDIDATE_INCOMPLETE", "전체 문항 평가를 끝낸 후보만 적용할 수 있어요", status_code=409)
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
     pipelines.activate(s, pid, "default", c.version_id)

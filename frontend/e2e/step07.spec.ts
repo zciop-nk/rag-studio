@@ -22,15 +22,92 @@ async function shots(page: Page, name: string) {
 
 test.describe.configure({ mode: "serial", timeout: 120_000 }); // 평가 작업은 공용 큐를 거친다
 let pid = "";
+let devCount = 0;
 
 test("준비: 자료·스냅샷·색인·버전 2개(v1 기본, v2 좁은 검색)·잠긴 평가셋", async ({ page }) => {
   test.setTimeout(180_000);
   const api = page.request;
   pid = (await (await api.post("/api/v1/projects", { data: { name: "STEP 07 실험 E2E" } })).json()).data.id;
-  const docs: Record<string, string> = {
-    "휴가.md": "# 휴가\n직원은 매년 15일의 연차 유급휴가를 받는다.\n\n## 신청\n연차는 하루 전까지 신청한다.",
-    "출장.md": "# 출장비\n국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.",
-  };
+  // 잠긴 평가셋은 자동으로 split된다. 충분한 독립 문항으로 dev 비교를 검증한다.
+  const facts = [
+    [
+      "휴가.md",
+      "연차 휴가는 1년에 며칠인가요?",
+      "직원은 매년 15일의 연차 유급휴가를 받는다."
+    ],
+    [
+      "휴가.md",
+      "연차 신청은 언제까지 하나요?",
+      "연차는 하루 전까지 신청한다."
+    ],
+    [
+      "휴가.md",
+      "반차 사용 시간은 얼마인가요?",
+      "반차는 4시간 단위로 사용한다."
+    ],
+    [
+      "휴가.md",
+      "안식 휴가의 근속 요건은 무엇인가요?",
+      "10년 근속 직원은 안식 휴가를 신청할 수 있다."
+    ],
+    [
+      "휴가.md",
+      "경조사 휴가 신청에 필요한 서류는 무엇인가요?",
+      "경조사 휴가는 증빙 서류를 제출해야 한다."
+    ],
+    [
+      "휴가.md",
+      "가족 돌봄 휴가를 승인하는 담당자는 누구인가요?",
+      "가족 돌봄 휴가는 인사팀이 승인한다."
+    ],
+    [
+      "휴가.md",
+      "미사용 연차는 이월되나요?",
+      "미사용 연차는 다음 해로 이월하지 않는다."
+    ],
+    [
+      "휴가.md",
+      "병가 신청은 어디에서 하나요?",
+      "병가 신청은 전자결재 시스템에서 한다."
+    ],
+    [
+      "출장.md",
+      "국내 출장 숙박비 한도는 얼마인가요?",
+      "국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다."
+    ],
+    [
+      "출장.md",
+      "자가용 교통비 지급 기준은 무엇인가요?",
+      "자가용 교통비는 km당 250원을 지급한다."
+    ],
+    [
+      "출장.md",
+      "일비는 하루 얼마인가요?",
+      "일비는 하루 2만 원이다."
+    ],
+    [
+      "출장.md",
+      "정산 서류 제출 기한은 언제인가요?",
+      "출장비 정산 서류는 복귀 후 7일 이내에 제출한다."
+    ],
+    [
+      "출장.md",
+      "항공권 예매는 어느 부서가 담당하나요?",
+      "항공권 예매는 총무팀이 담당한다."
+    ],
+    [
+      "출장.md",
+      "해외 출장 시 보험 가입은 필수인가요?",
+      "해외 출장자는 여행자 보험에 가입해야 한다."
+    ],
+    [
+      "출장.md",
+      "법인 카드 영수증은 어떻게 보관하나요?",
+      "법인 카드 영수증은 정산 완료까지 보관한다."
+    ]
+  ];
+  const docs: Record<string, string> = {};
+  for (const [name, , quote] of facts) docs[name] = (docs[name] ?? `# ${name}\n`) + `\n${quote}\n`;
   for (const [name, text] of Object.entries(docs)) {
     await api.post(`/api/v1/projects/${pid}/sources`, { multipart: { files: { name, mimeType: "text/markdown", buffer: Buffer.from(text) } } });
   }
@@ -65,16 +142,17 @@ test("준비: 자료·스냅샷·색인·버전 2개(v1 기본, v2 좁은 검색
   expect((await api.put(`/api/v1/projects/${pid}/pipelines/default/draft`, { data: cur.spec, headers: { "If-Match": String(cur.etag) } })).ok()).toBe(true);
   await api.post(`/api/v1/projects/${pid}/pipelines/default/versions`, { data: { note: "좁게" } });
   const did = (await (await api.post(`/api/v1/projects/${pid}/datasets`, { data: { name: "기준" } })).json()).data.id;
-  const csv =
-    "question,answerable,type,gold_doc,gold_quote\n" +
-    "연차 휴가는 1년에 며칠인가요?,true,fact,휴가.md,직원은 매년 15일의 연차 유급휴가를 받는다.\n" +
-    "연차 신청은 언제까지 하나요?,true,fact,휴가.md,연차는 하루 전까지 신청한다.\n" +
-    "출장 숙박비 한도는 얼마인가요?,true,table,출장.md,국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.\n";
-  expect((await (await api.post(`/api/v1/projects/${pid}/datasets/${did}:import`, { data: { format: "csv", text: csv } })).json()).data.added).toBe(3);
+  const csv = "question,answerable,type,gold_doc,gold_quote\n" + facts.map(([name, question, quote]) => `${question},true,fact,${name},${quote}`).join("\n");
+  expect((await (await api.post(`/api/v1/projects/${pid}/datasets/${did}:import`, { data: { format: "csv", text: csv } })).json()).data.added).toBe(facts.length);
   for (const c of (await (await api.get(`/api/v1/projects/${pid}/datasets/${did}/cases`)).json()).data) {
     await api.patch(`/api/v1/projects/${pid}/cases/${c.id}`, { data: { review_status: "reviewed" } });
   }
-  expect((await api.post(`/api/v1/projects/${pid}/datasets/${did}:freeze`)).ok()).toBe(true);
+  const freeze = await api.post(`/api/v1/projects/${pid}/datasets/${did}:freeze`);
+  expect(freeze.ok()).toBe(true);
+  const locked = (await freeze.json()).data.frozen;
+  devCount = locked.splits.dev;
+  expect(devCount).toBeGreaterThanOrEqual(2);
+  expect(locked.splits.test).toBeGreaterThan(0);
 });
 
 test("P15: 실험 만들기 → 후보 2개 → 차이 검정(95% 구간·작은 표본) → Pareto → 승인 후 적용 → 되돌리기", async ({ page }) => {
@@ -82,6 +160,8 @@ test("P15: 실험 만들기 → 후보 2개 → 차이 검정(95% 구간·작은
   await expect(page.getByRole("heading", { name: "실험", exact: true })).toBeVisible();
   await expect(page.getByText("아직 실험이 없어요")).toBeVisible();
   await page.getByRole("button", { name: "새 실험" }).click();
+  await expect(page.getByLabel("split", { exact: true })).toHaveValue("dev");
+  await expect(page.getByLabel("split", { exact: true }).locator('option[value="test"]')).toHaveCount(0);
   await page.getByRole("button", { name: "실험 만들기" }).click();
   await expect(page.getByLabel("고정 조건")).toContainText("평가셋 v1");
 
@@ -92,12 +172,12 @@ test("P15: 실험 만들기 → 후보 2개 → 차이 검정(95% 구간·작은
   await pick.selectOption({ index: 1 });
   await page.getByRole("button", { name: "후보 추가" }).click();
   await expect(page.getByText("완료", { exact: true })).toHaveCount(2, { timeout: 60_000 });
-  await expect(page.getByText("평가 3 / 3").first()).toBeVisible(); // 분모가 붙는다
+  await expect(page.getByText(`평가 ${devCount} / ${devCount}`).first()).toBeVisible(); // dev 전체 분모
   await expect(page.getByLabel("품질-지연 산점도")).toBeVisible();
 
   await page.getByRole("button", { name: "차이 검정" }).click();
   await expect(page.getByText(/95% 구간 \[/)).toBeVisible();
-  await expect(page.getByText(/비교 문항이 3개로 적어요/)).toBeVisible();
+  await expect(page.getByText(`비교 문항이 ${devCount}개로 적어요`, { exact: false })).toBeVisible();
   await axeCritical(page, "P15");
   await shots(page, "P15");
 

@@ -103,15 +103,23 @@ def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body(
     model = str(body.get("model") or "")
     if not model:
         raise DomainError("VALIDATION_ERROR", "테스트할 모델 이름을 입력하세요", status_code=422)
+    project_id = str(body.get("project_id") or "")
+    confirmed = body.get("confirm") is True
     if p.paid:
-        if not body.get("confirm"):
+        if not confirmed:
             raise DomainError(
                 "COST_CONFIRM_REQUIRED",
-                "유료 제공자 연결 테스트는 토큰 1개만큼 비용이 들어요 — 확인 후 다시 누르세요",
+                "유료 제공자 연결 테스트에는 입력·출력 토큰 비용이 들어요 — 확인 후 다시 누르세요",
                 status_code=409,
             )
-        if body.get("project_id"):
-            budget.gate(s, str(body["project_id"]), p, model, "ping", 1, True)
+        if not project_id:
+            raise DomainError(
+                "PROJECT_REQUIRED",
+                "유료 연결 테스트의 비용을 기록할 프로젝트를 먼저 고르세요",
+                status_code=422,
+            )
+        get_project(s, project_id)
+    budget.gate(s, project_id, p, model, "ping", 1, confirmed)
     try:
         r = llm.chat(
             llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env),
@@ -121,4 +129,13 @@ def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body(
         )
     except llm.LLMError as e:
         return {"data": {"ok": False, "code": e.code, "message": e.message}}
-    return {"data": {"ok": True, "message": "연결됐어요", "tokens_in": r.tokens_in, "tokens_out": r.tokens_out}}
+    cost = budget.record(s, project_id, p, model, r.tokens_in, r.tokens_out)
+    return {
+        "data": {
+            "ok": True,
+            "message": "연결됐어요",
+            "tokens_in": r.tokens_in,
+            "tokens_out": r.tokens_out,
+            "cost": cost,
+        }
+    }
