@@ -103,7 +103,7 @@ class TemporalP(_P):
     validity: dict[str, Validity] = Field(
         default_factory=dict,
         title="리비전별 유효기간",
-        description="리비전 ID → effective_from/effective_to/subject; 선택 facts: 항목 → {value, unit}. 내보내기에 포함돼요.",
+        description="effective_from/to/subject, facts: 항목별 value/unit (내보내기에 포함)",
     )
 
     @model_validator(mode="after")
