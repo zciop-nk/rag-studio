@@ -252,7 +252,19 @@ def _record(
                 for i, loc in enumerate(locs or [], 1)
             ],
             cause="system_error" if error else None,
-            diagnosis={"verdicts": [], "hypotheses": ["외부 단계 trace가 없어 내부 원인은 확정할 수 없어요"]},
+            diagnosis={
+                "verdicts": [],
+                "hypotheses": [
+                    {
+                        "cause": "system_error",
+                        "label": "외부 실행 오류",
+                        "strength": "weak",
+                        "evidence": "외부 단계 trace가 없어 내부 원인은 확정할 수 없어요",
+                    }
+                ]
+                if error
+                else [],
+            },
             latency_ms=latency,
         )
     )

@@ -1,5 +1,5 @@
 // P16 자동 최적화: 실제 dev 검색 실험, 비용 0원, preview 및 승인.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, type DatasetInfo, type MetricResultInfo, type PipelineVersionInfo } from "../api/client";
@@ -20,8 +20,8 @@ export function OptimizationPage() {
   const list = useQuery({ queryKey: ["optimizations", pid], queryFn: () => api.get<Result[]>(`${base}/optimizations`), refetchInterval: (q) => q.state.data?.some((r) => ["queued", "running"].includes(r.status)) ? 1000 : false });
   const [did, setDid] = useState("");
   const [vid, setVid] = useState("");
-  const [variable, setVariable] = useState("");
-  const [values, setValues] = useState("2,5,10");
+  const [variables, setVariables] = useState([{ id: 0, field: "", values: "2,5,10" }]);
+  const nextVariableId = useRef(1);
   const [maxRuns, setMaxRuns] = useState("200");
   const [seconds, setSeconds] = useState("120");
   const [quality, setQuality] = useState("0");
@@ -33,11 +33,13 @@ export function OptimizationPage() {
   const version = vid || vs.data?.find((v) => v.active)?.id || vs.data?.[0]?.id || "";
   const nodes = vs.data?.find((v) => v.id === version)?.spec.nodes ?? [];
   const fields = nodes.flatMap((n) => (allowed[n.type] ?? []).map((p) => ({ value: `${n.id}:${p}`, label: `${n.id} · ${p}` })));
-  const field = fields.some((v) => v.value === variable) ? variable : fields[0]?.value || "";
-  const parsed = values.split(",").map((v) => Number(v.trim()));
-  const valid = !!dataset && !!version && !!field && values.trim() !== "" && parsed.every((v) => Number.isInteger(v) && v >= 0) && Number(maxRuns) > 0 && Number(seconds) > 0;
-  const [nodeId, parameter] = field.split(":");
-  const body = { dataset_id: dataset, version_id: version, strategy: "grid", space: [{ node_id: nodeId, parameter, values: parsed }], max_case_runs: Number(maxRuns), max_seconds: Number(seconds), min_quality: Number(quality), max_p95_ms: Number(latency), max_cost: 0 };
+  const effective = variables.map((v, i) => ({ ...v, field: fields.some((x) => x.value === v.field) ? v.field : i === 0 ? fields[0]?.value ?? "" : "" }));
+  const space = effective.map((v) => {
+    const [node_id, parameter] = v.field.split(":");
+    return { node_id, parameter, values: v.values.split(",").map((x) => Number(x.trim())) };
+  });
+  const valid = !!dataset && !!version && effective.every((v) => !!v.field && v.values.split(",").every((x) => x.trim() !== "")) && new Set(effective.map((v) => v.field)).size === effective.length && space.every((v) => v.values.length <= 8 && new Set(v.values).size === v.values.length && v.values.every((x) => Number.isInteger(x) && x >= 0)) && Number.isInteger(Number(maxRuns)) && Number(maxRuns) > 0 && Number(maxRuns) <= 10000 && Number(seconds) > 0 && Number(seconds) <= 600 && quality.trim() !== "" && Number(quality) >= 0 && Number(quality) <= 1 && Number(latency) > 0 && Number(latency) <= 600000;
+  const body = { dataset_id: dataset, version_id: version, strategy: "grid", space, max_case_runs: Number(maxRuns), max_seconds: Number(seconds), min_quality: Number(quality), max_p95_ms: Number(latency), max_cost: 0 };
   const key = JSON.stringify(body);
   const preview = useMutation({ mutationFn: () => api.post<Preview>(`${base}/optimizations:preview`, body) });
   const [previewKey, setPreviewKey] = useState("");
@@ -53,17 +55,27 @@ export function OptimizationPage() {
         {!frozen.length && <Notice tone="warn"><Link to={`${base}/datasets`}>평가셋</Link>에서 dev가 있는 버전을 잠그세요.</Notice>}
         <div className="grid-cols-2">
           <SelectField id="opt-dataset" label="잠긴 평가셋" value={dataset} onChange={(e) => setDid(e.target.value)} options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · dev ${d.splits.dev}` }))} />
-          <SelectField id="opt-version" label="기준 구성" value={version} onChange={(e) => setVid(e.target.value)} options={(vs.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq} · ${v.note ?? v.id}` }))} />
-          <SelectField id="opt-param" label="탐색 파라미터" value={field} onChange={(e) => setVariable(e.target.value)} options={fields} />
-          <TextField id="opt-values" label="탐색 값 (쉼표 구분)" value={values} onChange={(e) => setValues(e.target.value)} />
+          <SelectField id="opt-version" label="기준 구성" value={version} onChange={(e) => { setVid(e.target.value); setVariables([{ id: 0, field: "", values: "2,5,10" }]); }} options={(vs.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq} · ${v.note ?? v.id}` }))} />
           <TextField id="opt-runs" label="최대 문항 실행 수" type="number" min="1" value={maxRuns} onChange={(e) => setMaxRuns(e.target.value)} />
           <TextField id="opt-seconds" label="실행 제한(초)" type="number" min="1" max="600" value={seconds} onChange={(e) => setSeconds(e.target.value)} />
           <TextField id="opt-quality" label="최소 nDCG@5" type="number" min="0" max="1" step="0.01" value={quality} onChange={(e) => setQuality(e.target.value)} />
           <TextField id="opt-latency" label="최대 p95 지연(ms)" type="number" min="1" value={latency} onChange={(e) => setLatency(e.target.value)} />
         </div>
+        <h3 className="section-title">탐색 공간</h3>
+        {effective.map((v, i) => (
+          <div key={v.id} className="grid-cols-2">
+            <SelectField id={`opt-param-${v.id}`} label={`탐색 파라미터 ${i + 1}`} value={v.field} onChange={(e) => setVariables((old) => old.map((x) => x.id === v.id ? { ...x, field: e.target.value } : x))} options={[{ value: "", label: "선택하세요" }, ...fields.filter((x) => x.value === v.field || !effective.some((other) => other.id !== v.id && other.field === x.value))]} />
+            <TextField id={`opt-values-${v.id}`} label={`탐색 값 ${i + 1} (쉼표 구분)`} value={v.values} onChange={(e) => setVariables((old) => old.map((x) => x.id === v.id ? { ...x, values: e.target.value } : x))} />
+            {i > 0 && <Button size="sm" onClick={() => setVariables((old) => old.filter((x) => x.id !== v.id))}>파라미터 {i + 1} 제거</Button>}
+          </div>
+        ))}
+        <div className="row">
+          <Button disabled={variables.length >= Math.min(4, fields.length)} onClick={() => { const id = nextVariableId.current++; setVariables((old) => [...old, { id, field: "", values: "2,5" }]); }}>파라미터 추가</Button>
+        </div>
+        <p className="muted">최대 4개 파라미터, 각 8개 값. 모든 조합을 합쳐 후보 16개까지 탐색할 수 있어요.</p>
         <div className="row">
           <Button disabled={!valid || preview.isPending} onClick={() => { setPreviewKey(key); preview.mutate(); }}>실행 전 점검</Button>
-          <Button variant="primary" disabled={!currentPreview || preview.isPending || submit.isPending} onClick={() => submit.mutate()}>탐색 실행</Button>
+          <Button variant="primary" disabled={!valid || !currentPreview || preview.isPending || submit.isPending} onClick={() => submit.mutate()}>탐색 실행</Button>
         </div>
         {preview.isError && <Notice tone="err">{errorMessage(preview.error)}</Notice>}
         {submit.isError && <Notice tone="err">{errorMessage(submit.error)}</Notice>}

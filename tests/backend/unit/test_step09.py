@@ -98,6 +98,7 @@ def test_external_jsonl_answer_only_is_na(app):
     assert result["metrics"]["recall"]["value"] is None
     assert result["metrics"]["abstention_accuracy"]["unsupported"] == 1
     assert result["external"] is True
+    assert any("검색 지표는 N/A" in msg for msg in result["interpretation"]["sentences"])
 
 
 @pytest.mark.parametrize(

@@ -71,12 +71,13 @@ export function EvalReportPage() {
       <header className="page__head">
         <div>
           <p className="muted mono">
-            {eid} · 버전 {c?.target} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id} · 지표 정의 v{c?.metric_def_version}
+            {eid} · {s.external ? "외부 대상" : "버전"} {c?.target} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id || "—"} · 지표 정의 v{c?.metric_def_version}
           </p>
           <h1 className="page__title">평가 결과</h1>
         </div>
       </header>
 
+      {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요.</Notice>}
       {s.final && <Notice tone="neutral">최종 평가 · test 사용 이력이 접수 시점에 고정되며 재실행할 수 없어요.</Notice>}
 
       {running && (
@@ -88,7 +89,7 @@ export function EvalReportPage() {
         <Notice tone="warn">
           {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}.
           {job.data?.error?.message && ` ${job.data.error.message}`}
-          {s.final || job.data?.error?.retryable === false ? " 이 조건으로는 재실행할 수 없어요." : " 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요."}
+          {s.final || s.external || job.data?.error?.retryable === false ? " 이 조건으로는 재실행할 수 없어요." : " 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요."}
         </Notice>
       )}
 
@@ -116,9 +117,7 @@ export function EvalReportPage() {
                   실패 {failedCases.length}건 보기
                 </Link>
               )}
-              <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/experiments`}>
-                실험으로 비교하기
-              </Link>
+              {s.external ? <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/connections`}>외부 연결 확인</Link> : <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/experiments`}>실험으로 비교하기</Link>}
             </div>
           </Card>
 

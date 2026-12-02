@@ -666,7 +666,10 @@ def interpret(
     if executed < total:
         lines.append(f"{total}문항 중 {executed}문항만 실행됐어요.")
     rec = metrics.get("recall")
-    if rec is None or rec.get("value") is None:
+    if rec is not None and rec.get("value") is None and rec.get("unsupported", 0) > 0:
+        lines.append("후보 원문 위치가 제공되지 않아 검색 지표는 N/A예요.")
+        actions.append("외부 응답에 후보 위치가 있다면 매핑을 확인하세요")
+    elif rec is None or rec.get("value") is None:
         lines.append("평가 가능한 문항(답변 가능 + 정답 근거 있음)이 없어 검색 지표를 계산하지 못했어요.")
         actions.append("평가셋에서 정답 근거를 지정하고 검수를 마치세요")
     else:
