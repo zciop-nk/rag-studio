@@ -180,6 +180,8 @@ export function EvalReportPage() {
             <p className="field__hint">실패한 실행은 0점으로 포함해요. 정답 근거가 없거나 답 없음 문항은 검색 지표에서 빼고 수를 따로 표시해요.</p>
           </Card>
 
+          {!!s.by_turn?.length && <Card title={`대화 턴별 Recall@${k}`}><table className="table"><thead><tr><th>턴</th><th>문항</th><th>Recall</th><th>평가 / 실패</th></tr></thead><tbody>{s.by_turn.map((t) => <tr key={t.turn}><td>{t.turn}</td><td>{t.n}</td><td>{metricValue(t.metrics.recall)}</td><td>{t.metrics.recall ? `${t.metrics.recall.eligible} / ${t.metrics.recall.failed}` : "—"}</td></tr>)}</tbody></table><p className="field__hint">동일 split·그룹 내 이전 사용자 질문만 사용하며 답변은 이어받지 않아요.</p></Card>}
+
           <Card title="모든 지표">
             <table className="table">
               <thead>

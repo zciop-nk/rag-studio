@@ -26,6 +26,15 @@ def _fs(fs: FileStore | None) -> FileStore:
     return fs
 
 
+def _history(body: dict[str, Any]) -> list[str]:
+    value = body.get("history", [])
+    if not isinstance(value, list) or len(value) > 5 or any(
+        not isinstance(q, str) or not q.strip() or len(q) > 2000 for q in value
+    ):
+        raise DomainError("VALIDATION_ERROR", "이전 질문은 최대 5개(각 2000자)까지 입력하세요", status_code=422)
+    return value
+
+
 @router.post("/projects/{pid}/query")
 def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
     get_project(s, pid)
@@ -41,6 +50,7 @@ def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> d
             version_id=body.get("version_id"),
             mode=mode,
             confirm_cost=body.get("confirm_cost") is True,
+            history=_history(body),
         )
     }
 
@@ -68,6 +78,7 @@ def compare(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) ->
                             version_id=v,
                             mode=body.get("mode", "answer"),
                             group_id=group,
+                            history=_history(body),
                         ),
                     }
                 )

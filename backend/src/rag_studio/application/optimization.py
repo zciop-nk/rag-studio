@@ -121,6 +121,7 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "snapshot_id": snap.id,
         "index_id": index.id,
         "case_ids": case_ids,
+        "conversation": evaluations.conversation_context(cases),
         "question_hashes": sorted(hashes),
         "candidates": candidates,
         "warmup": warmup,
@@ -224,6 +225,7 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         "snapshot_id": row.config["snapshot_id"],
         "index_id": row.config["index_id"],
         "case_ids": row.config["case_ids"],
+        "conversation": row.config.get("conversation", {}),
         "metric_def_version": row.config.get("metric_def_version"),
         "case_cap": row.config.get("comparison_case_cap", body["max_case_runs"]),
     }
@@ -364,6 +366,7 @@ def run(ctx: jobs.JobContext) -> None:
                         case.question,
                         pipelines.embedder_factory,
                         checkpoint=lambda deadline=case_deadline: llm.check_deadline(deadline),
+                        history=cfg.get("conversation", {}).get(cid, {}).get("history", []),
                     )
                     found = evaluations._locators(s, [h.chunk_id for h in hits])
                     locs = [found[h.chunk_id] for h in hits if h.chunk_id in found]

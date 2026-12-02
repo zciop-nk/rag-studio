@@ -78,6 +78,7 @@ def run_query(
     snapshot_id: str | None = None,
     kind: str = "query",
     deadline: float | None = None,
+    history: list[str] | None = None,
 ) -> dict[str, Any]:
     llm.check_deadline(deadline)
     question = question.strip()
@@ -108,13 +109,19 @@ def run_query(
     t0 = time.perf_counter()
     try:
         cands, stages, notes = engine.run_online(
-            spec, art, question, pipelines.embedder_factory, checkpoint=lambda: llm.check_deadline(deadline)
+            spec,
+            art,
+            question,
+            pipelines.embedder_factory,
+            checkpoint=lambda: llm.check_deadline(deadline),
+            history=history,
         )
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
     except SpecError as e:
         raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
 
+    rewritten = next((n["rewritten"] for n in reversed(notes) if n["kind"] == "context"), question)
     answer_node = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
     answer: str | None = None
     ans_status: AnswerStatus | None = None
@@ -129,10 +136,10 @@ def run_query(
         evidence = _evidence(cands, art, notes, p.evidence_k)
         g0 = time.perf_counter()
         if answer_node.type == "answer.extractive":
-            res = gen.extractive(question, evidence, p.max_sentences, p.min_overlap)
+            res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)
         else:
             prov = budget.provider(s, p.provider_id)
-            msgs = gen.build_messages(question, evidence)
+            msgs = gen.build_messages(rewritten, evidence)
             try:
                 reply, cost, info = budget.call(
                     s,
