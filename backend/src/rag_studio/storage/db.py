@@ -95,6 +95,7 @@ class BudgetReservation(Base):
     project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
     provider: Mapped[str] = mapped_column(String(40))
     model: Mapped[str] = mapped_column(String(120))
+    evaluation_id: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
     input_per_1k: Mapped[float] = mapped_column(Float)
     output_per_1k: Mapped[float] = mapped_column(Float)
     estimate: Mapped[float] = mapped_column(Float)

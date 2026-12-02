@@ -84,8 +84,19 @@ export function EvalReportPage() {
       )}
       {!running && s.partial && (
         <Notice tone="warn">
-          {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}. 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요.
+          {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}.
+          {job.data?.error?.message && ` ${job.data.error.message}`}
+          {job.data?.error?.retryable === false ? " 이 조건으로는 재실행할 수 없어요." : " 실행 이력에서 다시 실행하면 남은 문항부터 이어서 해요."}
         </Notice>
+      )}
+
+      {s.cost && (s.cost.tracked_calls > 0 || s.cost.max_cost !== null) && (
+        <Card title="이번 평가 비용" actions={<Badge tone="warn">추정</Badge>}>
+          <p>정산 {s.cost.settled_est.toLocaleString("ko-KR")}원 · 미정산 예약 {s.cost.reserved_est.toLocaleString("ko-KR")}원
+            {s.cost.max_cost !== null && ` · 설정 한도 ${s.cost.max_cost.toLocaleString("ko-KR")}원`}</p>
+          {!s.cost.tracked && <p className="muted">이전 평가의 전체 비용 이력은 확인할 수 없어요. 원장에 남은 금액만 표시해요.</p>}
+          <p className="muted">제공자 토큰 사용량과 등록 단가를 사용한 추정값이며 실제 청구와 다를 수 있어요.</p>
+        </Card>
       )}
 
       <div className="report">

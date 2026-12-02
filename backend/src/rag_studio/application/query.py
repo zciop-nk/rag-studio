@@ -137,6 +137,7 @@ def run_query(
                     confirm_cost,
                     temperature=p.temperature,
                     transport=TRANSPORT,
+                    evaluation_id=group_id if kind == "eval_case" else None,
                 )
                 gen_notes["budget"] = info
                 res = gen.parse_llm_answer(reply.text, evidence)

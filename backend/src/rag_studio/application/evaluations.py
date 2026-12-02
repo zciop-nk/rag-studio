@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -87,8 +88,10 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     limits = {"timeout_s": float((body.get("limits") or {}).get("timeout_s", 30)), "max_cost": None}
     raw_cost = (body.get("limits") or {}).get("max_cost")
     limits["max_cost"] = None if raw_cost is None else float(raw_cost)
-    if limits["timeout_s"] <= 0:
-        raise DomainError("VALIDATION_ERROR", "시간 한도는 0보다 커야 해요", status_code=422)
+    if not math.isfinite(limits["timeout_s"]) or limits["timeout_s"] <= 0:
+        raise DomainError("VALIDATION_ERROR", "시간 한도는 유한한 양수여야 해요", status_code=422)
+    if limits["max_cost"] is not None and (not math.isfinite(limits["max_cost"]) or limits["max_cost"] < 0):
+        raise DomainError("VALIDATION_ERROR", "비용 한도는 유한한 0 이상의 숫자여야 해요", status_code=422)
     blockers: list[dict[str, str]] = []
     for m in wanted:
         if m not in known:
@@ -219,7 +222,7 @@ def _cost_check(
         blockers.append(
             _block("BUDGET_EXCEEDED", f"예상 {total:,.0f}원(추정)이 남은 한도 {info['remaining']:,.0f}원보다 커요")
         )
-    if limits["max_cost"] is not None and total > limits["max_cost"]:
+    if limits["max_cost"] is not None and (limits["max_cost"] == 0 or total > limits["max_cost"]):
         blockers.append(_block("COST_LIMIT", f"예상 {total:,.0f}원(추정)이 이 평가의 비용 한도를 넘어요"))
     if body.get("confirm_cost") is not True:
         blockers.append(
@@ -257,7 +260,7 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, s
         metrics=c["metrics"],
         metric_def_version=c["metric_def_version"],
         limits=c["limits"],
-        preflight={k: v for k, v in pf.items() if k != "case_ids"},
+        preflight={**{k: v for k, v in pf.items() if k != "case_ids"}, "budget_scope_version": 1},
         case_ids=pf["case_ids"],
     )
     s.add(ev)
@@ -305,6 +308,8 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             kind="eval_case",
         )
     except DomainError as e:
+        if e.code in budget.STOP_CODES:
+            raise
         sys_err = e.code
     except Exception as e:  # noqa: BLE001 — 문항 하나의 실패는 0점으로 남기고 계속
         sys_err = f"INTERNAL:{type(e).__name__}"
@@ -435,9 +440,19 @@ def _judge(
         with s.no_autoflush:
             prov = budget.provider(s, cfg["provider_id"])
             reply, _cost, _info = budget.call(
-                s, ev.project_id, prov, cfg["model"], msgs, cfg["max_tokens"], confirm_cost, transport=query.TRANSPORT
+                s,
+                ev.project_id,
+                prov,
+                cfg["model"],
+                msgs,
+                cfg["max_tokens"],
+                confirm_cost,
+                transport=query.TRANSPORT,
+                evaluation_id=ev.id,
             )
     except DomainError as e:
+        if e.code in budget.STOP_CODES:
+            raise
         return MetricValue.failed(f"판정 차단: {e.code}")
     except llm.LLMError as e:
         return MetricValue.failed(f"판정 실패: {e.code}")
@@ -458,28 +473,44 @@ def _run(ctx: jobs.JobContext) -> None:
     with ctx.db.session() as s:
         ev = s.get(EvaluationRow, eid)
         assert ev is not None
+        ev.job_id = ctx.job_id
+        ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]
     if done:
         ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
-    for cid in ctx.items(todo):
-        with ctx.db.session() as s:
-            ev = s.get(EvaluationRow, eid)
-            case = s.get(EvalCaseRow, cid)
-            assert ev is not None
-            if case is None:
+    try:
+        for cid in ctx.items(todo):
+            with ctx.db.session() as s:
+                ev = s.get(EvaluationRow, eid)
+                case = s.get(EvalCaseRow, cid)
+                assert ev is not None
+                if case is None:
+                    ctx.item_failed()
+                    continue
+                row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
+                failed = row.failed
+            if failed:
                 ctx.item_failed()
-                continue
-            row = run_case(s, ctx.files, ev, case, bool(ctx.params.get("confirm_cost")))
-            failed = row.failed
-        if failed:
-            ctx.item_failed()
+    except DomainError as e:
+        if e.code not in budget.STOP_CODES:
+            raise
+        # 정책 중단은 미실행 문항을 실패 0점으로 채우지 않는다.
+        # 현재 미완료 문항의 Run/Case는 롤백되지만 이미 커밋된 비용은 원장에 남는다.
+        executed = _finish(ctx, eid)
+        raise jobs.PolicyStopped(e, completed=executed > 0) from e
+    _finish(ctx, eid)
+    ctx.event("log", "평가 완료")
+
+
+def _finish(ctx: jobs.JobContext, eid: str) -> int:
     with ctx.db.session() as s:
         ev = s.get(EvaluationRow, eid)
         assert ev is not None
-        ev.results = summary(s, ev)["metrics"]
+        report = summary(s, ev)
+        ev.results = report["metrics"]
         ev.ended_at = jobs.now()
-    ctx.event("log", "평가 완료")
+        return int(report["executed"])
 
 
 # ---------------------------------------------------------------- 조회·리포트
@@ -527,6 +558,11 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "executed": len(rows),
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
+        "cost": {
+            **budget.evaluation_cost(s, ev.id),
+            "max_cost": ev.limits.get("max_cost"),
+            "tracked": ev.preflight.get("budget_scope_version") == 1,
+        },
         "metrics": metrics,
         "failures": {
             c: {**v, "label": diagnose.CAUSE_LABEL[c]}

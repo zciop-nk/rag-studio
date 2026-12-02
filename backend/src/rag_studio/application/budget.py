@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
-from sqlalchemy import Engine, func, select, update
+from sqlalchemy import Engine, case, func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from ..domain.providers import Price, PricingSettings, Provider, ProvidersSettin
 from ..errors import DomainError
 from ..runtime import llm
 from ..storage.db import BudgetLock, BudgetReservation, Project, UsageRecord
+from ..storage.models_data import EvaluationRow
 from .settings_service import app_budget, get_section
 
 
@@ -87,6 +88,52 @@ def _uncertain(s: Session) -> bool:
         .where(UsageRecord.created_at >= start, UsageRecord.cost_est.is_(None))
     )
     return bool(unresolved_count(s) or s.scalar(stale) or s.scalar(legacy))
+
+
+# 평가를 계속 실행해도 안 되는 정책 오류: 미실행 문항을 0점으로 채우지 않는다.
+STOP_CODES = frozenset(
+    {
+        "EVAL_COST_LIMIT",
+        "EVAL_COST_HISTORY_UNKNOWN",
+        "BUDGET_EXCEEDED",
+        "BUDGET_ZERO",
+        "BUDGET_RECONCILIATION_REQUIRED",
+        "BUDGET_STORAGE",
+        "EXTERNAL_BLOCKED",
+        "PRICE_UNKNOWN",
+        "PRICE_INVALID",
+        "COST_CONFIRM_REQUIRED",
+        "PROVIDER_CHANGED",
+        "PROVIDER_UNKNOWN",
+        "PROVIDER_DISABLED",
+        "LOCAL_PROVIDER_REQUIRED",
+    }
+)
+
+
+def evaluation_cost(s: Session, evaluation_id: str) -> dict[str, Any]:
+    """평가 전체 기간의 정산액 및 미정산 예약. 재시도·월 경계에도 유지한다."""
+    row = s.execute(
+        select(
+            func.coalesce(
+                func.sum(case((BudgetReservation.state == "settled", BudgetReservation.actual_cost), else_=0.0)), 0.0
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (BudgetReservation.state.in_(("reserved", "unknown")), BudgetReservation.estimate),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ),
+            func.count(),
+        ).where(
+            BudgetReservation.evaluation_id == evaluation_id,
+            BudgetReservation.state != "released",
+        )
+    ).one()
+    return {"settled_est": float(row[0]), "reserved_est": float(row[1]), "tracked_calls": int(row[2])}
 
 
 def remaining_budget(s: Session, project_id: str) -> float:
@@ -198,7 +245,15 @@ def _lock(s: Session) -> None:
 
 
 def reserve(
-    s: Session, project_id: str, p: Provider, model: str, prompt_text: str, max_tokens: int, confirmed: bool
+    s: Session,
+    project_id: str,
+    p: Provider,
+    model: str,
+    prompt_text: str,
+    max_tokens: int,
+    confirmed: bool,
+    *,
+    evaluation_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """독립 트랜잭션에서 검사+예약을 원자적으로 커밋한다. 실패 시 호출 금지."""
     if not p.paid:
@@ -217,12 +272,34 @@ def reserve(
             price = price_of(ledger, current, model)
             assert price is not None
             amount = info["tokens_in_est"] / 1000 * price.input_per_1k + max_tokens / 1000 * price.output_per_1k
+            if evaluation_id is not None:
+                ev = ledger.get(EvaluationRow, evaluation_id)
+                if ev is None or ev.project_id != project_id:
+                    raise DomainError("EVALUATION_UNKNOWN", "비용을 기록할 평가가 없어요", status_code=404)
+                limit = ev.limits.get("max_cost")
+                if limit is not None:
+                    if ev.preflight.get("budget_scope_version") != 1:
+                        raise DomainError(
+                            "EVAL_COST_HISTORY_UNKNOWN",
+                            "이전 평가의 비용 이력을 확정할 수 없어요 — 새 평가로 실행하세요",
+                            status_code=409,
+                        )
+                    used = evaluation_cost(ledger, evaluation_id)
+                    if limit <= 0 or used["settled_est"] + used["reserved_est"] + amount > limit:
+                        raise DomainError(
+                            "EVAL_COST_LIMIT",
+                            "이 평가의 비용 한도에 도달해 추가 유료 호출을 멈췄어요",
+                            status_code=402,
+                            stage="generate",
+                            details={**used, "limit": limit, "next_estimate": amount},
+                        )
             ledger.add(
                 BudgetReservation(
                     id=rid,
                     project_id=project_id,
                     provider=current.kind,
                     model=model,
+                    evaluation_id=evaluation_id,
                     input_per_1k=price.input_per_1k,
                     output_per_1k=price.output_per_1k,
                     estimate=amount,
@@ -294,6 +371,7 @@ def call(
     *,
     temperature: float = 0.0,
     transport: httpx.BaseTransport | None = None,
+    evaluation_id: str | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     prompt = "\n".join(m["content"] for m in messages)
@@ -301,7 +379,7 @@ def call(
     if not p.paid:
         info = gate(s, project_id, p, model, prompt, max_tokens, confirmed)
         return llm.chat(cfg, messages, max_tokens, temperature, transport=transport), None, info
-    rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed)
+    rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed, evaluation_id=evaluation_id)
     try:
         reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
     except llm.LLMError as e:

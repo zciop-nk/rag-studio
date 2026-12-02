@@ -42,6 +42,15 @@ class Cancelled(Exception):
     pass
 
 
+class PolicyStopped(Exception):
+    """정책 한도로 중단: 완료한 결과가 있으면 partial, 없으면 failed."""
+
+    def __init__(self, error: DomainError, *, completed: bool) -> None:
+        super().__init__(error.message)
+        self.error = error
+        self.completed = completed
+
+
 @dataclass
 class JobContext:
     db: Database
@@ -203,6 +212,17 @@ def run_one(db: Database, files: FileStore | None) -> str | None:
         HANDLERS[job.kind](ctx)
     except Cancelled:
         status = "cancelled"
+    except PolicyStopped as stop:
+        e = stop.error
+        status, error = (
+            "partial" if stop.completed else "failed",
+            {
+                "code": e.code,
+                "message": e.message,
+                "stage": e.stage or job.kind,
+                "retryable": e.retryable,
+            },
+        )
     except DomainError as e:
         status, error = (
             "failed",

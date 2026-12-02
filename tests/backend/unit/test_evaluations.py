@@ -231,8 +231,9 @@ def test_interpretation_names_weakest_type_only_when_types_differ():
     assert any("'b'" in x for x in evsvc.interpret(rec, diff, {}, 2, 2)["sentences"])
 
 
-def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
-    """평가 Run 저장 전에도 생성·판정이 각각 독립 예약·정산된다(SQLite writer lock 회귀)."""
+@pytest.mark.parametrize("cap", [False, True])
+def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, monkeypatch: pytest.MonkeyPatch, cap: bool):
+    """생성·판정 각각 독립 정산. 한도 초과 정산 뒤 다음 호출 차단 및 부분 결과 보존."""
     pid, did = setup(client, app, answer=False, activate=False)
     spec = plsvc.guided_template(embedder="hash")
     spec["nodes"].append(
@@ -251,35 +252,52 @@ def test_paid_generation_and_judge_settle_in_same_case(client: TestClient, app, 
     price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
     assert client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}).is_success
     calls = []
+    body = {
+        "dataset_id": did,
+        "version_id": vid,
+        "split": "dev",
+        "mode": "answer",
+        "metrics": ["recall", "faithfulness_judge"],
+        "judge": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100},
+        "confirm_cost": True,
+    }
+    estimate = pf(client, pid, **body)["est_cost"]
+    limit = estimate + 1
 
     def handler(req: httpx.Request) -> httpx.Response:
         calls.append(req)
         text = "근거에 따른 답변 [1]" if len(calls) % 2 else "판정: 1"
+        # 실제 사용량은 사전 추정과 다를 수 있다. 첫 문항의 판정 정산에서 한도 초과를 재현.
+        tin = int(limit * 1000) + 100 if cap and len(calls) == 2 else 100
         return httpx.Response(
             200,
             json={
                 "choices": [{"message": {"content": text}}],
-                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                "usage": {"prompt_tokens": tin, "completion_tokens": 10},
             },
         )
 
     monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
-    sm = run_eval(
-        client,
-        app,
-        pid,
-        dataset_id=did,
-        version_id=vid,
-        split="dev",
-        mode="answer",
-        metrics=["recall", "faithfulness_judge"],
-        judge={"provider_id": "ext", "model": "gpt-x", "max_tokens": 100},
-        confirm_cost=True,
-    )
-    assert sm["total"] > 0 and sm["executed"] == sm["total"]
-    assert sm["metrics"]["faithfulness_judge"]["scored"] == sm["total"]
-    assert len(calls) == 2 * sm["total"]
+    sm = run_eval(client, app, pid, **body, limits={"max_cost": limit} if cap else {})
+    assert sm["total"] > 1
     usage = client.get("/api/v1/usage").json()["data"]
-    assert usage["calls"] == len(calls)
-    assert usage["total_cost_est"] == pytest.approx(0.14 * len(calls))
-    assert usage["reserved_cost_est"] == 0 and usage["unknown_reservations"] == 0
+    assert sm["cost"]["tracked"] is True
+    assert sm["cost"]["tracked_calls"] == usage["calls"] == len(calls)
+    assert sm["cost"]["settled_est"] == pytest.approx(usage["total_cost_est"])
+    assert sm["cost"]["reserved_est"] == usage["reserved_cost_est"] == 0
+    assert usage["unknown_reservations"] == 0
+    if cap:
+        assert len(calls) == 2 and sm["executed"] == 1 and sm["partial"] is True
+        assert sm["metrics"]["faithfulness_judge"]["scored"] == 1
+        assert sm["cost"]["settled_est"] > limit
+        job = client.get(f"/api/v1/jobs/{sm['job_id']}").json()["data"]
+        assert job["status"] == "partial" and job["error"]["code"] == "EVAL_COST_LIMIT"
+        assert job["error"]["retryable"] is False
+        assert client.post(f"/api/v1/jobs/{sm['job_id']}:retry").status_code == 409
+        cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
+        assert len(cases) == 1  # 미실행 문항은 실패 0점으로 채우지 않는다
+    else:
+        assert sm["executed"] == sm["total"]
+        assert sm["metrics"]["faithfulness_judge"]["scored"] == sm["total"]
+        assert len(calls) == 2 * sm["total"]
+        assert usage["total_cost_est"] == pytest.approx(0.14 * len(calls))
