@@ -227,7 +227,6 @@ def test_temporal_inherits_latest_selected_turn():
 
 def _effect_spec(kind="retrieve.bm25", middle=None):
     raw = spec(kind, middle).model_dump(mode="json")
-    next(n for n in raw["nodes"] if n["id"] == "idx")["params"]["tokenizer"] = "whitespace"
     next(n for n in raw["nodes"] if n["id"] == "r")["params"]["k"] = 2
     return PipelineSpec.model_validate(raw)
 
@@ -258,10 +257,10 @@ def test_decomposition_ablation_recall_at_two(question, gold, expected):
 @pytest.mark.parametrize(
     ("question", "gold", "expected", "steps"),
     [
-        ("travel?", "travel", (0, 1), 2),
-        ("휴가?", "leave", (0, 1), 2),
+        ("출 장 비?", "travel", (0, 1), 2),
+        ("휴 가?", "leave", (0, 1), 2),
         ("annual leave policy", "policy", (1, 1), 1),
-        ("unknown?", "travel", (0, 0), 2),
+        ("unknown?", "travel", (0, 0), 1),
     ],
 )
 def test_adaptive_ablation_hit_at_two(question, gold, expected, steps):
@@ -269,7 +268,7 @@ def test_adaptive_ablation_hit_at_two(question, gold, expected, steps):
     corpus = [
         engine.ChunkRecord("policy", "annual leave policy"),
         engine.ChunkRecord("policy_copy", "annual leave policy"),
-        engine.ChunkRecord("travel", "travel reimbursement"),
+        engine.ChunkRecord("travel", "출장비 정산"),
         engine.ChunkRecord("leave", "휴가 규정"),
     ]
     art = engine.build_offline(plain, corpus)
@@ -339,9 +338,7 @@ def test_overlap_reaches_runtime_trace_without_discarding_evidence():
     assert conflicts == [
         {"subject": "연차", "revisions": ["a", "b"], "overlap_from": "2024-03-01", "overlap_to": "2024-03-31"}
     ]
-    assert temporal_note["numeric_conflicts"] == [
-        {**conflicts[0], "fact": "연차 일수", "unit": "일", "values": [10, 15]}
-    ]
+    assert temporal_note["numeric_conflicts"] == [{**conflicts[0], "fact": "연차 일수", "unit": "일", "values": [10, 15]}]
 
 
 def test_answer_uses_connected_candidate_branch():

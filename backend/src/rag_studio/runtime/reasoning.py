@@ -52,8 +52,9 @@ def rewrite(question: str, history: list[str], limit: int) -> tuple[str, dict[st
 
 
 def normalize_retry(question: str) -> str:
-    """문장부호에 민감한 토크나이저용 보수적인 재검색 질의."""
-    return " ".join(re.sub(r"[^\w\s]", " ", question).split())
+    """문장부호·한글 낱음절 띄어쓰기 정규화. 후보 부족 시만 사용한다."""
+    normalized = " ".join(re.sub(r"[^\w\s]", " ", question).split())
+    return re.sub(r"(?<!\S)[가-힣](?:\s+[가-힣])+(?!\S)", lambda m: "".join(m.group().split()), normalized)
 
 
 def decompose(question: str, maximum: int) -> list[str]:
