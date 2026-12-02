@@ -122,6 +122,7 @@ def run_online(
     stype: dict[str, ScoreType] = {}
     stages: list[Stage] = []
     notes: list[dict[str, Any]] = []
+    answer_source: str | None = None
 
     def multi(qs: list[str], search: Callable[[str], list[tuple[str, float]]], k: int) -> list[tuple[str, float]]:
         ranked: list[list[tuple[str, float]]] = []
@@ -149,6 +150,7 @@ def run_online(
             temporal_questions[nid] = question
             continue
         if node.type.startswith("answer."):
+            answer_source = _producer(spec, nid, "candidates")[0]
             qsrc = _producer(spec, nid, "query")[0]
             if context_questions[qsrc] != question:
                 notes.append({"kind": "answer_query", "stage": nid, "question": context_questions[qsrc]})
@@ -190,8 +192,12 @@ def run_online(
             ranked = [multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)]
             trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
-                if len(ranked[0]) < p.min_hits:
-                    extra = [q for q in expand_queries(qs[0], 2) if q not in qs]
+                if len(ranked[0]) < min(p.min_hits, p.k):
+                    normalized = reasoning.normalize_retry(qs[0])
+                    proposed = [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
+                    tokenizer = get_tokenizer(idx.tokenizer_name)
+                    used = [set(tokenizer(q)) for q in qs]
+                    extra = [q for q in proposed if set(tokenizer(q)) and set(tokenizer(q)) not in used][:1]
                     if extra:
                         hits = multi(extra, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
                         ranked.append(hits)
@@ -288,6 +294,11 @@ def run_online(
         )
     if checkpoint is not None:
         checkpoint()
+    if answer_source is not None:
+        selected = next(st for st in stages if st.name.split(":", 1)[0] == answer_source)
+        if selected is not stages[-1]:
+            stages.append(Stage(name=f"{answer_source}:selected_candidates", latency_ms=0, candidates=selected.candidates))
+            notes.append({"kind": "answer_candidates", "source": answer_source})
     last = stages[-1].candidates if stages else []
     return list(last), stages, notes
 

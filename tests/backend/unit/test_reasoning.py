@@ -223,3 +223,130 @@ def test_temporal_inherits_latest_selected_turn():
     art = engine.build_offline(pipeline, [engine.ChunkRecord("a", "연차휴가")])
     _, _, notes = engine.run_online(pipeline, art, "그럼 며칠?", history=["2023년 연차휴가", "그럼 2024년은?"])
     assert next(n["period"] for n in notes if n["kind"] == "temporal") == ["2024-01-01", "2024-12-31"]
+
+
+def _effect_spec(kind="retrieve.bm25", middle=None):
+    raw = spec(kind, middle).model_dump(mode="json")
+    next(n for n in raw["nodes"] if n["id"] == "idx")["params"]["tokenizer"] = "whitespace"
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["k"] = 2
+    return PipelineSpec.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("question", "gold", "expected"),
+    [
+        ("annual leave policy ; travel", {"a_leave", "z_travel"}, (0.5, 1.0)),
+        ("annual leave policy", {"a_leave"}, (1.0, 1.0)),
+        ("travel", {"z_travel"}, (1.0, 1.0)),
+    ],
+)
+def test_decomposition_ablation_recall_at_two(question, gold, expected):
+    plain, variant = _effect_spec(), _effect_spec(middle="query.decompose")
+    corpus = [
+        engine.ChunkRecord("a_leave", "annual leave policy"),
+        engine.ChunkRecord("b_leave", "annual leave policy"),
+        engine.ChunkRecord("z_travel", "travel reimbursement instructions receipts"),
+    ]
+    art = engine.build_offline(plain, corpus)
+    scores = []
+    for pipeline in (plain, variant):
+        hits, _, _ = engine.run_online(pipeline, art, question)
+        scores.append(len(gold & {c.chunk_id for c in hits}) / len(gold))
+    assert tuple(scores) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "gold", "expected", "steps"),
+    [
+        ("travel?", "travel", (0, 1), 2),
+        ("휴가?", "leave", (0, 1), 2),
+        ("annual leave policy", "policy", (1, 1), 1),
+        ("unknown?", "travel", (0, 0), 2),
+    ],
+)
+def test_adaptive_ablation_hit_at_two(question, gold, expected, steps):
+    plain, variant = _effect_spec(), _effect_spec("retrieve.adaptive")
+    corpus = [
+        engine.ChunkRecord("policy", "annual leave policy"),
+        engine.ChunkRecord("policy_copy", "annual leave policy"),
+        engine.ChunkRecord("travel", "travel reimbursement"),
+        engine.ChunkRecord("leave", "휴가 규정"),
+    ]
+    art = engine.build_offline(plain, corpus)
+    before, _, _ = engine.run_online(plain, art, question)
+    after, _, notes = engine.run_online(variant, art, question)
+    assert (int(gold in {c.chunk_id for c in before}), int(gold in {c.chunk_id for c in after})) == expected
+    assert len(notes[0]["steps"]) == steps
+
+
+@pytest.mark.parametrize(
+    ("subject", "end", "period", "expected"),
+    [
+        ("연차", "2024-03-01", (date(2024, 3, 1), date(2024, 3, 1)), True),
+        ("연차", "2024-02-29", (date(2024, 3, 1), date(2024, 3, 1)), False),
+        ("출장", "2024-03-01", None, False),
+        ("연차", None, (date(2024, 3, 1), date(2024, 3, 31)), True),
+        ("연차", "2024-03-01", (date(2024, 4, 1), date(2024, 4, 30)), False),
+    ],
+)
+def test_overlap_boundaries(subject, end, period, expected):
+    validity = {
+        "a": reasoning.Validity.model_validate(
+            {"effective_from": "2024-01-01", "effective_to": end, "subject": "연차"}
+        ),
+        "b": reasoning.Validity.model_validate({"effective_from": "2024-03-01", "subject": subject}),
+    }
+    conflicts = reasoning.conflicts(["a", "a", "b"], validity, period)
+    assert bool(conflicts) is expected
+    if expected:
+        assert len(conflicts) == 1
+        assert conflicts[0]["revisions"] == ["a", "b"]
+        assert conflicts[0]["overlap_from"] == "2024-03-01"
+
+
+def test_overlap_reaches_runtime_trace_without_discarding_evidence():
+    raw = spec().model_dump(mode="json")
+    raw["nodes"].append(
+        {
+            "id": "time",
+            "type": "filter.temporal",
+            "params": {
+                "validity": {
+                    "a": {"effective_from": "2024-01-01", "subject": "연차"},
+                    "b": {"effective_from": "2024-03-01", "subject": "연차"},
+                }
+            },
+        }
+    )
+    raw["edges"] += [["q", "time"], ["r", "time"]]
+    raw["lanes"]["online"].append("time")
+    pipeline = PipelineSpec.model_validate(raw)
+    corpus = [
+        engine.ChunkRecord("one", "연차휴가 10일", {"revision_id": "a"}),
+        engine.ChunkRecord("two", "연차휴가 15일", {"revision_id": "b"}),
+    ]
+    art = engine.build_offline(pipeline, corpus)
+    hits, _, notes = engine.run_online(pipeline, art, "2024년 3월 연차휴가")
+    assert {c.chunk_id for c in hits} == {"one", "two"}
+    conflicts = next(n["potential_conflicts"] for n in notes if n["kind"] == "temporal")
+    assert conflicts == [
+        {"subject": "연차", "revisions": ["a", "b"], "overlap_from": "2024-03-01", "overlap_to": "2024-03-31"}
+    ]
+
+
+def test_answer_uses_connected_candidate_branch():
+    raw = spec().model_dump(mode="json")
+    raw["nodes"] += [
+        {"id": "ans", "type": "answer.extractive", "params": {}},
+        {"id": "zzz", "type": "retrieve.bm25", "params": {"k": 1}},
+    ]
+    raw["edges"] += [["q", "ans"], ["r", "ans"], ["q", "zzz"], ["idx", "zzz"]]
+    raw["lanes"]["online"] += ["ans", "zzz"]
+    pipeline = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(
+        pipeline, [engine.ChunkRecord("a", "연차휴가 10일"), engine.ChunkRecord("b", "연차휴가 15일")]
+    )
+    hits, stages, notes = engine.run_online(pipeline, art, "연차휴가")
+    assert {c.chunk_id for c in hits} == {"a", "b"}
+    assert stages[-1].candidates == hits
+    assert {"kind": "answer_candidates", "source": "r"} in notes

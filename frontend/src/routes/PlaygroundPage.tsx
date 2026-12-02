@@ -208,6 +208,17 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       }
     >
       <p className="muted">{run.question}</p>
+      {r.notes.filter((n) => n.kind === "temporal").map((n, i) => {
+        const overlaps = Array.isArray(n.potential_conflicts) ? n.potential_conflicts as { subject: string; revisions: string[]; overlap_from: string; overlap_to: string }[] : [];
+        return <div key={i}>
+          {typeof n.warning === "string" && <Notice tone="warn">{n.warning}</Notice>}
+          {overlaps.length > 0 && <Notice tone="warn">
+            <strong>같은 주제의 문서 유효기간이 겹쳐요.</strong>
+            <p>내용이 서로 모순된다는 뜻은 아니에요. 적용할 문서 버전과 원문을 확인하세요.</p>
+            <ul>{overlaps.map((o, j) => <li key={j}>{o.subject} · {o.overlap_from} ~ {o.overlap_to} · 리비전 {o.revisions.join(" / ")}</li>)}</ul>
+          </Notice>}
+        </div>;
+      })}
       {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
       {run.answer && <p className="answer">{run.answer}</p>}
       {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}

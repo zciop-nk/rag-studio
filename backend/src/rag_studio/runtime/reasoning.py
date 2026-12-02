@@ -42,6 +42,11 @@ def rewrite(question: str, history: list[str], limit: int) -> tuple[str, dict[st
     return " ".join([*prior, q]), {"selected": prior, "reset": False, "reason": "명시적 후속 질문"}
 
 
+def normalize_retry(question: str) -> str:
+    """문장부호에 민감한 토크나이저용 보수적인 재검색 질의."""
+    return " ".join(re.sub(r"[^\w\s]", " ", question).split())
+
+
 def decompose(question: str, maximum: int) -> list[str]:
     pieces = [p.strip() for p in re.split(r"[;；\n]+|(?<=\?)\s+", question) if p.strip()]
     return pieces if 1 < len(pieces) <= maximum else [question]

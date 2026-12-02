@@ -71,7 +71,7 @@ def _dep_versions(spec: PipelineSpec) -> list[tuple[str, str, str]]:
     tokenizers = {
         str(n.params.get("tokenizer", "kiwi")) for n in spec.nodes if n.type in ("index.bm25", "index.sparse")
     }
-    if "kiwi" in tokenizers or any(n.type == "query.expand" for n in spec.nodes):
+    if "kiwi" in tokenizers or any(n.type in ("query.expand", "retrieve.adaptive") for n in spec.nodes):
         names += KIWI_DEPS
     if any(n.type == "index.dense" and str(n.params.get("embedder", "")).startswith("onnx") for n in spec.nodes):
         names += ONNX_DEPS
