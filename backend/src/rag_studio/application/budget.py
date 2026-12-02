@@ -74,13 +74,17 @@ def unresolved_count(s: Session) -> int:
 def _uncertain(s: Session) -> bool:
     """실제 지출을 모르는 상태에서는 추가 유료 호출을 중지한다(무료 호출은 허용)."""
     cutoff = datetime.now(UTC) - timedelta(minutes=10)
-    stale = select(func.count()).select_from(BudgetReservation).where(
-        BudgetReservation.state == "reserved", BudgetReservation.created_at < cutoff
+    stale = (
+        select(func.count())
+        .select_from(BudgetReservation)
+        .where(BudgetReservation.state == "reserved", BudgetReservation.created_at < cutoff)
     )
     now = datetime.now(UTC)
     start = datetime(now.year, now.month, 1, tzinfo=UTC)
-    legacy = select(func.count()).select_from(UsageRecord).where(
-        UsageRecord.created_at >= start, UsageRecord.cost_est.is_(None)
+    legacy = (
+        select(func.count())
+        .select_from(UsageRecord)
+        .where(UsageRecord.created_at >= start, UsageRecord.cost_est.is_(None))
     )
     return bool(unresolved_count(s) or s.scalar(stale) or s.scalar(legacy))
 
