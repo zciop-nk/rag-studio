@@ -40,7 +40,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
         from .application import jobs
 
-        jobs.mark_interrupted(db)
+        if settings.mode == Mode.LOCAL:
+            jobs.mark_interrupted(db)
         worker = jobs.LocalWorker(db, files) if settings.run_worker and settings.mode == Mode.LOCAL else None
         if worker:
             worker.start()
@@ -62,6 +63,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.db = db
     app.state.files = files
+    from .api import owner_auth
+
+    owner_auth.install(app)
     from .application import pipelines, settings_service
 
     if settings.mode == Mode.LOCAL:
@@ -74,6 +78,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         rid = request.headers.get("X-Request-ID") or f"req_{uuid.uuid4().hex[:12]}"
         request.state.request_id = rid
         response = await call_next(request)
+        if settings.mode == Mode.VERCEL and request.url.path.startswith(API):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Request-ID"] = rid
         return response
 

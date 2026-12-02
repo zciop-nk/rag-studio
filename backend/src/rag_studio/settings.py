@@ -44,7 +44,7 @@ class Settings:
             raise ValueError("로컬 모드는 127.0.0.1에만 bind할 수 있어요(PLAN PART 11)")
         if not self.database_url:
             object.__setattr__(self, "database_url", f"sqlite:///{(self.data_dir / 'app.db').as_posix()}")
-        if self.mode == Mode.VERCEL and self.database_url.startswith("sqlite"):
+        if self.mode == Mode.VERCEL and not self.database_url.startswith(("postgresql://", "postgresql+psycopg://")):
             raise ValueError("Vercel 모드는 함수 파일시스템이 영구 저장되지 않아 Postgres DATABASE_URL이 필요해요")
 
     @property
@@ -62,4 +62,6 @@ class Settings:
             "port": int(env.get("RAG_STUDIO_PORT", "8765")),
         }
         kw.update(overrides)
+        if env.get("VERCEL") == "1" and kw["mode"] != Mode.VERCEL:
+            raise ValueError("Vercel에서는 반드시 소유자 인증 모드로 실행해야 해요")
         return cls(**kw)  # type: ignore[arg-type]
