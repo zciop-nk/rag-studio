@@ -104,6 +104,39 @@ test("P09: 두 버전 비교", async ({ page }) => {
   await shots(page, "P09");
 });
 
+test("STEP10: 이전 질문 동의·재작성·초기화", async ({ page }) => {
+  const base = `/api/v1/projects/${pid}`;
+  const spec = (await (await page.request.get(`${base}/pipelines/default/draft`)).json()).data.spec;
+  spec.nodes.push({ id: "ctx", type: "query.context", params: { max_turns: 2 } });
+  spec.edges = spec.edges.map(([a, b]: string[]) => [a === "q" ? "ctx" : a, b]);
+  spec.edges.push(["q", "ctx"]);
+  spec.lanes.online.push("ctx");
+  expect((await page.request.put(`${base}/pipelines/default/draft`, { data: spec })).ok()).toBeTruthy();
+  await page.goto(`/projects/${pid}/playground`);
+  const question = page.getByLabel("질문", { exact: true });
+  const execute = page.getByRole("button", { name: "실행", exact: true });
+  const consent = page.getByRole("checkbox", { name: "이전 질문 맥락 사용" });
+  await expect(consent).not.toBeChecked();
+  await question.fill("연차 휴가");
+  await execute.click();
+  await expect(page.getByRole("button", { name: "실행 추적" })).toBeVisible();
+  await consent.check();
+  await expect(page.getByText(/이전 질문 1개/)).toBeVisible();
+  await question.fill("그럼 며칠?");
+  await execute.click();
+  await expect(page.getByText("그럼 며칠?", { exact: true })).toBeVisible();
+  await page.getByText("질문 재작성 · 실험적", { exact: true }).click();
+  await expect(page.locator("details[open] pre")).toContainText("연차 휴가 그럼 며칠?");
+  await page.getByRole("button", { name: "대화 이력 초기화" }).click();
+  await expect(page.getByText(/이전 질문 0개/)).toBeVisible();
+  await execute.click();
+  await expect(page.getByText(/이전 질문 1개/)).toBeVisible();
+  const details = page.locator("details").filter({ hasText: "질문 재작성 · 실험적" });
+  if (!(await details.evaluate((el) => (el as HTMLDetailsElement).open))) await details.locator("summary").click();
+  await expect(details.locator("pre")).not.toContainText("연차 휴가 그럼 며칠?");
+  await axeCritical(page, "STEP10");
+});
+
 test("ST02: 제공자 목록·연결 테스트(Ollama 미실행 → 사실대로 실패)·단가 추가", async ({ page }) => {
   await page.goto("/settings/models");
   await expect(page.getByRole("heading", { name: "제공자", exact: true })).toBeVisible();

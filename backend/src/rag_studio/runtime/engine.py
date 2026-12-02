@@ -118,6 +118,7 @@ def run_online(
     queries: dict[str, list[str]] = {}
     # 검색 질의 분해와 원 질문 재작성은 별개다. 연결된 경로의 맥락만 전달한다.
     context_questions: dict[str, str] = {}
+    temporal_questions: dict[str, str] = {}
     stype: dict[str, ScoreType] = {}
     stages: list[Stage] = []
     notes: list[dict[str, Any]] = []
@@ -145,6 +146,7 @@ def run_online(
         if node.type == "query.input":
             queries[nid] = [question]
             context_questions[nid] = question
+            temporal_questions[nid] = question
             continue
         if node.type.startswith("answer."):
             qsrc = _producer(spec, nid, "query")[0]
@@ -155,10 +157,17 @@ def run_online(
             parent = _producer(spec, nid, "query")[0]
             base = queries[parent]
             context_questions[nid] = context_questions[parent]
+            temporal_questions[nid] = temporal_questions[parent]
             if node.type == "query.context":
                 original = context_questions[parent]
                 rewritten, detail = reasoning.rewrite(original, history or [], p.max_turns)
                 context_questions[nid] = rewritten
+                # 현재 턴에 시간이 없다면 선택한 이력 중 가장 최근 시간 조건만 상속한다.
+                if not reasoning.has_time(temporal_questions[nid]):
+                    temporal_questions[nid] = next(
+                        (q for q in reversed(detail["selected"]) if reasoning.has_time(q)),
+                        temporal_questions[nid],
+                    )
                 queries[nid] = [rewritten] if rewritten != original else base
                 notes.append({"kind": "context", "stage": nid, "original": original, "rewritten": rewritten, **detail})
             elif node.type == "query.decompose":
@@ -233,7 +242,7 @@ def run_online(
             stype[nid] = stype[src]
             notes.append({"kind": "expansions", "stage": nid, "groups": groups})
         elif node.type == "filter.temporal":
-            temporal_question = question if reasoning.has_time(question) else context_questions[qsrc[0]]
+            temporal_question = temporal_questions[qsrc[0]]
             reference = date.fromisoformat(p.reference_date) if p.reference_date else None
             period = reasoning.temporal(temporal_question, reference)
             unresolved = period is None and reasoning.has_time(temporal_question)

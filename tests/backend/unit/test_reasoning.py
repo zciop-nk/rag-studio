@@ -172,6 +172,7 @@ def test_temporal_fixture_filters_expired_version():
     assert [c.chunk_id for c in after] == ["new"]
     assert notes[0]["dropped"][0]["chunk_id"] == "old"
 
+
 def test_answer_context_follows_connected_query_only():
     raw = spec(middle="query.context").model_dump(mode="json")
     raw["nodes"].append({"id": "ans", "type": "answer.extractive", "params": {}})
@@ -211,3 +212,16 @@ def test_temporal_inherits_connected_history_and_blocks_ambiguity():
     hits, _, notes = engine.run_online(temporal, art, "그럼 작년과 올해 비교?", history=["연차휴가"])
     assert hits == []
     assert next(n["warning"] for n in notes if n["kind"] == "temporal") == "시간 조건 해석 불가 — 후보 제외"
+
+
+def test_temporal_inherits_latest_selected_turn():
+    raw = spec(middle="query.context").model_dump(mode="json")
+    raw["nodes"].append({"id": "time", "type": "filter.temporal", "params": {}})
+    raw["edges"] += [["m", "time"], ["r", "time"]]
+    raw["lanes"]["online"].append("time")
+    pipeline = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(pipeline, [engine.ChunkRecord("a", "연차휴가")])
+    _, _, notes = engine.run_online(
+        pipeline, art, "그럼 며칠?", history=["2023년 연차휴가", "그럼 2024년은?"]
+    )
+    assert next(n["period"] for n in notes if n["kind"] == "temporal") == ["2024-01-01", "2024-12-31"]

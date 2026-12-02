@@ -114,7 +114,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           <Button size="sm" disabled={!history.length || run.isPending || cmp.isPending || !!costAsk} onClick={() => setHistory([])}>대화 이력 초기화</Button>
           <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
         </div>
-        {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드가 있을 때만 사용해요. 이전 답변은 사용하지 않아요.</p>}
+        {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드에서 재작성에 사용해요. 생성 모델에 재작성된 질문이 전달될 수 있어요. 이전 답변은 사용하지 않아요.</p>}
       </Card>
 
       {failure && <FailureNotice e={failure} pid={pid} />}
