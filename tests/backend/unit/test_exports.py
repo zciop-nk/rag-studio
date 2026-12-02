@@ -98,7 +98,7 @@ def test_preview_blockers(client: TestClient, app):
 
 def test_package_matches_studio_and_has_no_raw_text_or_secrets(client: TestClient, app):
     pid, vid, _ = ready(client, app)
-    r = client.post(f"/api/v1/projects/{pid}/exports", json={"name": "사내 규정 RAG"})
+    r = client.post(f"/api/v1/projects/{pid}/exports", json={"name": "사내 규정 RAG", "verify": False})
     assert r.status_code == 202
     drain(app)
     xid = r.json()["data"]["export_id"]
@@ -151,7 +151,7 @@ def test_package_matches_studio_and_has_no_raw_text_or_secrets(client: TestClien
 
 def test_scan_catches_secret_and_raw_text(client: TestClient, app):
     pid, _vid, _ = ready(client, app)
-    xid = client.post(f"/api/v1/projects/{pid}/exports", json={}).json()["data"]["export_id"]
+    xid = client.post(f"/api/v1/projects/{pid}/exports", json={"verify": False}).json()["data"]["export_id"]
     drain(app)
     with app.state.db.session() as s:
         x = s.get(ExportRow, xid)
@@ -163,3 +163,40 @@ def test_scan_catches_secret_and_raw_text(client: TestClient, app):
         res = {r["key"]: r for r in xsvc.scan_package(s, root, x)}
     assert res["secrets"]["status"] == "fail" and "notes.txt" in res["secrets"]["message"]
     assert res["raw_text"]["status"] == "fail"
+
+
+def test_independent_run_in_new_folder_and_new_venv(client: TestClient, app):
+    """완료 조건: 새 폴더·새 venv에서 README 명령(requirements 설치 → uvicorn)으로 /query가 동작하고 Studio 순위와 같다."""
+    pid, _vid, _ = ready(client, app)
+    xid = client.post(f"/api/v1/projects/{pid}/exports", json={"name": "독립 실행 검증"}).json()["data"]["export_id"]
+    drain(app)  # 생성 → 검증 Job이 이어서 실행
+    x = client.get(f"/api/v1/projects/{pid}/exports/{xid}").json()["data"]
+    v = x["verification"]
+    steps = {s["key"]: s for s in v["steps"]}
+    assert v["status"] == "passed" and x["status"] == "verified", v
+    assert [steps[k]["status"] for k in ("copy", "integrity", "venv", "serve", "compare")] == ["ok"] * 5
+    assert "패키지 안 코드" in steps["venv"]["message"]
+    assert "모두 Studio와 검색 순위 일치" in steps["compare"]["message"]
+    verified = Path(v["verified_dir"])
+    assert (
+        verified != xsvc.package_dir(app.state.files, _row(app, xid)) and (verified / ".venv").is_dir()
+    )  # 새 폴더·새 venv
+
+    # 패키지 파일이 바뀌면 무결성 단계에서 실패, 뒤 단계는 건너뜀(패키지는 남는다)
+    root = xsvc.package_dir(app.state.files, _row(app, xid))
+    (root / "spec.json").write_text("{}", encoding="utf-8")
+    assert client.post(f"/api/v1/projects/{pid}/exports/{xid}:verify").status_code == 202
+    drain(app)
+    x2 = client.get(f"/api/v1/projects/{pid}/exports/{xid}").json()["data"]
+    s2 = {s["key"]: s for s in x2["verification"]["steps"]}
+    assert x2["status"] == "verify_failed" and x2["verification"]["failed_step"] == "integrity"
+    assert s2["integrity"]["status"] == "fail" and "spec.json" in s2["integrity"]["message"]
+    assert s2["venv"]["status"] == "skipped" and root.exists()
+
+
+def _row(app, xid: str) -> ExportRow:
+    with app.state.db.session() as s:
+        x = s.get(ExportRow, xid)
+        assert x is not None
+        s.expunge(x)
+        return x
