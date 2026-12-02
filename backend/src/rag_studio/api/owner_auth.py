@@ -75,6 +75,11 @@ def mobile(request: Request) -> bool:
     )
 
 
+class Login(BaseModel):
+    password: str = Field(min_length=1, max_length=256)
+    remember: bool = False
+
+
 def install(app: FastAPI) -> None:
     @app.middleware("http")
     async def gate(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -118,10 +123,6 @@ def install(app: FastAPI) -> None:
                 valid = bool(row and row.revoked_at is None and aware(row.expires_at) > now())
         return {"data": {"mode": app.state.settings.mode.value, "authenticated": valid,
                          "configured": configured() if remote else True, "read_only": remote and mobile(request)}}
-
-    class Login(BaseModel):
-        password: str = Field(min_length=1, max_length=256)
-        remember: bool = False
 
     @app.post(ROOT + "/auth/session")
     def login(body: Login, request: Request):

@@ -20,7 +20,7 @@ from .errors import DomainError
 from .settings import Mode, Settings
 from .storage import models_data  # noqa: F401 — 테이블 등록
 from .storage.db import Database
-from .storage.files import LocalFileStore
+from .storage.files import BlobFileStore, LocalFileStore, NotConfiguredError, StorageError
 
 API = "/api/v1"
 
@@ -34,7 +34,14 @@ def _error(request: Request, status: int, code: str, message: str, **kw: Any) ->
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     db = Database(settings.database_url)
-    files = LocalFileStore(settings.data_dir) if settings.mode == Mode.LOCAL else None
+    if settings.mode == Mode.LOCAL:
+        files = LocalFileStore(settings.data_dir)
+    else:
+        # 배포 설정 누락 시 인증·진단은 가능하되 파일 작업은 차단한다.
+        try:
+            files = BlobFileStore(db=db)
+        except (NotConfiguredError, ImportError):
+            files = None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):  # type: ignore[no-untyped-def]
@@ -72,6 +79,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         with db.session() as s:
             batch = settings_service.get_section(s, "compute")["embedding_batch"]
         pipelines.configure_models(settings.data_dir / "models", batch)
+    else:
+        # Vercel에서 임의 Hugging Face 다운로드나 로컬 모델 경로를 사용하지 않는다.
+        pipelines.configure_models(settings.data_dir / "models")
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -94,6 +104,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             retryable=exc.retryable,
             details=exc.details,
         )
+
+    @app.exception_handler(StorageError)
+    async def storage_error(request: Request, exc: StorageError) -> JSONResponse:
+        return _error(request, 503, "STORAGE_ERROR", "파일 저장소를 확인해 주세요", retryable=True)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:

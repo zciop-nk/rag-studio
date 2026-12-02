@@ -22,7 +22,7 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import artifacts, engine
 from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to_bytes
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
-from ..storage.files import FileStore
+from ..storage.files import BlobFileStore, FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
 from . import jobs, model_library
 from .projects import get_project
@@ -334,7 +334,13 @@ def save_artifacts(files: FileStore, pid: str, index_id: str, art: engine.Artifa
 
 def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
     """색인 산출물 읽기 — 내보낸 패키지와 같은 함수(runtime.artifacts.load)를 쓴다."""
-    return artifacts.load(lambda name: files.get(row.project_id, _key(row.id, name)), row.models, row.offline_hash)
+    art = artifacts.load(lambda name: files.get(row.project_id, _key(row.id, name)), row.models, row.offline_hash)
+    if isinstance(files, BlobFileStore) and files.db is not None:
+        from ..storage.pg_vectors import RemoteIndex
+
+        art.dense = {nid: RemoteIndex.from_index(idx, files.db, row.project_id, row.id, nid)
+                     for nid, idx in art.dense.items()}
+    return art
 
 
 def index_out(r: IndexRow) -> dict[str, Any]:
