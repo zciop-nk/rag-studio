@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -23,7 +24,7 @@ from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
-from . import jobs
+from . import jobs, model_library
 from .projects import get_project
 
 DEFAULT_NAME = "기본 파이프라인"
@@ -56,8 +57,25 @@ def guided_template(embedder: str = "onnx.e5_small_q8") -> dict[str, Any]:
     }
 
 
+_model_root: Path | None = None
+_embedding_batch = 32
+
+
+def configure_models(root: Path, batch_size: int = 32) -> None:
+    global _model_root, _embedding_batch
+    _model_root, _embedding_batch = root, batch_size
+    _embedder.cache_clear()
+
+
 @lru_cache(maxsize=4)
 def _embedder(name: str) -> Embedder:
+    if name == model_library.MODEL and _model_root is not None:
+        meta = model_library.installed(_model_root, verify=True)
+        if meta is None:
+            raise ValueError("모델을 설치하거나 해시를 확인하세요")
+        return get_embedder(
+            name, revision=meta["revision"], local_dir=_model_root / name, batch_size=_embedding_batch
+        )
     return get_embedder(name)
 
 
@@ -67,7 +85,7 @@ def embedder_factory(name: str) -> Embedder:
     except Exception as e:  # noqa: BLE001 — 모델 다운로드·로딩 실패를 사용자 문구로
         raise DomainError(
             "MODEL_UNAVAILABLE",
-            f"임베딩 모델을 불러오지 못했어요({name}) — 인터넷 연결을 확인하거나 BM25만 쓰세요",
+            f"임베딩 모델을 불러오지 못했어요({name}) — 모델 라이브러리에서 설치하거나 BM25만 쓰세요",
             stage="embed",
             retryable=True,
             status_code=503,

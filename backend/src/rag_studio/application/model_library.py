@@ -85,7 +85,7 @@ def download(root: Path) -> dict[str, Any]:
         return old
     root.mkdir(parents=True, exist_ok=True)
     try:
-        with tempfile.TemporaryDirectory(dir=root) as temp:
+        with tempfile.TemporaryDirectory(dir=root, prefix=".download-") as temp:
             tmp = Path(temp)
             model_info = HfApi().model_info(OnnxE5Embedder.REPO, token=False)
             revision = model_info.sha
@@ -130,3 +130,13 @@ def remove(s: Session, root: Path) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     # 색인 파일과 기록은 보존. 실행 시 모델 revision 검사로 안전하게 막는다.
+    for idx in s.scalars(select(IndexRow).where(IndexRow.status == "ready")):
+        if any(m.get("model_id") == MODEL_ID for m in idx.models):
+            idx.status = "model_missing"
+
+
+def mark_available(s: Session, revision: str) -> None:
+    for idx in s.scalars(select(IndexRow).where(IndexRow.status == "model_missing")):
+        models = [m for m in idx.models if m.get("model_id") == MODEL_ID]
+        if models and all(m.get("revision") == revision for m in models):
+            idx.status = "ready"

@@ -57,13 +57,22 @@ class OnnxE5Embedder:
     REPO = "Xenova/multilingual-e5-small"
     FILE = "onnx/model_quantized.onnx"
 
-    def __init__(self, revision: str | None = None, cache_dir: str | None = None) -> None:
+    def __init__(
+        self, revision: str | None = None, cache_dir: str | None = None,
+        local_dir: Path | None = None, batch_size: int = 32,
+    ) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        model = hf_hub_download(self.REPO, self.FILE, revision=revision, cache_dir=cache_dir)
-        tok = hf_hub_download(self.REPO, "tokenizer.json", revision=revision, cache_dir=cache_dir)
+        if local_dir is not None:
+            model, tok = str(local_dir / self.FILE), str(local_dir / "tokenizer.json")
+            if revision is None:
+                raise ValueError("로컬 모델 revision이 필요해요")
+        else:
+            model = hf_hub_download(self.REPO, self.FILE, revision=revision, cache_dir=cache_dir)
+            tok = hf_hub_download(self.REPO, "tokenizer.json", revision=revision, cache_dir=cache_dir)
+        self._batch_size = batch_size
         self.model_id, self.dim = "intfloat/multilingual-e5-small@onnx-q8", 384
         self.revision = revision or Path(model).parent.parent.name  # snapshot 해시
         self._tok = Tokenizer.from_file(tok)
@@ -77,8 +86,8 @@ class OnnxE5Embedder:
             return np.zeros((0, self.dim), dtype=np.float32)
         prefix = "query: " if kind == "query" else "passage: "
         out = []
-        for start in range(0, len(texts), 32):
-            enc = self._tok.encode_batch([prefix + t for t in texts[start : start + 32]])
+        for start in range(0, len(texts), self._batch_size):
+            enc = self._tok.encode_batch([prefix + t for t in texts[start : start + self._batch_size]])
             ids = np.array([e.ids for e in enc], dtype=np.int64)
             mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
             feeds: dict[str, Any] = {"input_ids": ids, "attention_mask": mask}

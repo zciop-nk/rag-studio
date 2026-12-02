@@ -114,7 +114,8 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
     worse = []
     compared = 0
     for cid in sorted(before):
-        for key in sorted(set(a.metrics) & set(b.metrics) - {"latency", "cost", "faithfulness_judge"}):
+        for key in sorted(set(a.metrics) & set(b.metrics) & {"recall", "hit", "precision", "mrr", "map", "ndcg",
+                                                          "abstention_accuracy", "citation_validity"}):
             old, new = before[cid].values.get(key), after[cid].values.get(key)
             if not old or not new or old.get("value") is None or new.get("value") is None:
                 continue

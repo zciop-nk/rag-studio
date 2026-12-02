@@ -19,10 +19,10 @@ from sqlalchemy.orm import Session
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime.dense import index_from_bytes, index_to_bytes
-from ..secret_patterns import scan_line
+from ..secret_patterns import PATTERNS
 from ..storage.db import Base, Database, Project
-from ..storage.files import LocalFileStore, project_key
-from . import jobs, projects
+from ..storage.files import LocalFileStore, StorageError, project_key
+from . import jobs, model_library, projects
 
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_EXPANDED = 512 * 1024 * 1024
@@ -72,7 +72,7 @@ def rows_of(s: Session, pid: str) -> dict[str, list[dict[str, Any]]]:
 def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
     rows = rows_of(s, pid)
     raw = encode(rows)
-    if scan_line(raw.decode()):
+    if any(p.search(raw.decode()) for p in PATTERNS.values()):
         raise DomainError("ARCHIVE_SECRET", "프로젝트 메타데이터에서 비밀값 패턴을 찾았어요. 제거 후 백업하세요")
     entries = {"rows.json": raw}
     total = len(raw)
@@ -126,7 +126,7 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
             if any(sha(v) != m["files"][k] for k, v in data.items()):
                 raise ValueError("hash")
         raw_rows = data.pop("rows.json")
-        if scan_line(raw_rows.decode()):
+        if any(p.search(raw_rows.decode()) for p in PATTERNS.values()):
             raise ValueError("secret")
         rows = json.loads(raw_rows)
         if set(rows) != {t.name for t in tables()}:
@@ -157,7 +157,7 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
             if sha(files[key.split("/", 2)[2]]) != rev["sha256"]:
                 raise ValueError("source hash")
         return m, rows, files
-    except (zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+    except (zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StorageError) as e:
         raise DomainError("ARCHIVE_INVALID", "파일 형식·해시·프로젝트 참조를 확인하지 못했어요", status_code=422) from e
 
 
@@ -226,6 +226,13 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
     installed = False
     try:
         rewritten = _rewrite(rows, mapping)
+        local_model = model_library.installed(store.root / "models")
+        for idx in rewritten["indexes"]:
+            models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
+            if idx["status"] == "ready" and models and (
+                not local_model or any(x.get("revision") != local_model["revision"] for x in models)
+            ):
+                idx["status"] = "model_missing"
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".restore-") as temp:
             stage = Path(temp) / "project"
@@ -247,6 +254,26 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
             with db.session() as s:
+                # 선언되지 않은 참조가 기존 타 프로젝트의 레코드를 가리키면 가져오지 않는다.
+                foreign_ids = set()
+                for t in tables():
+                    if "id" in t.c and not isinstance(t.c.id.type, Integer):
+                        foreign_ids.update(s.scalars(select(t.c.id)))
+                foreign_ids -= set(mapping)
+                def check_refs(v: Any, key: str = "") -> None:
+                    if key in TEXT_KEYS:
+                        return
+                    if isinstance(v, str) and (v in foreign_ids or (
+                        key in ("storage_key", "partial_ref") and foreign_ids.intersection(v.split("/"))
+                    )):
+                        raise ValueError("cross-project reference")
+                    if isinstance(v, list):
+                        for item in v:
+                            check_refs(item, key)
+                    if isinstance(v, dict):
+                        for k, item in v.items():
+                            check_refs(item, k)
+                check_refs(rewritten)
                 # 이미 존재하는 다른 프로젝트의 ID를 참조하지 않도록 모든 PK를 새로 발급했다.
                 for t in tables():
                     for row in rewritten[t.name]:
