@@ -29,8 +29,15 @@ def get_settings(section: str, s: DB, request: Request) -> dict[str, Any]:
 
 
 @router.patch("/settings/{section}")
-def patch_settings(section: str, s: DB, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+def patch_settings(section: str, s: DB, body: Annotated[dict[str, Any], Body()], request: Request) -> dict[str, Any]:
     body = {k: v for k, v in body.items() if k not in ("bind", "bind_editable", "mode")}
+    if section == "compute":
+        from ..application import model_library, pipelines
+
+        model_library.ensure_idle(s)
+        value = svc.patch_section(s, section, body)
+        pipelines.configure_models(request.app.state.settings.data_dir / "models", value["embedding_batch"])
+        return {"data": value}
     return {"data": svc.patch_section(s, section, body)}
 
 

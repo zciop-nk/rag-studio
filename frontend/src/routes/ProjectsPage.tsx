@@ -83,6 +83,8 @@ export function ProjectsPage() {
         )}
       </header>
 
+      <div className="row"><Link className="btn btn--secondary" to="/settings/storage">프로젝트 가져오기 (.rsproj)</Link></div>
+
       {engineDown && (
         <Notice tone="err">엔진을 시작하지 못했어요 — 백엔드에 연결할 수 없어요. 터미널의 rag-studio 로그를 확인하세요.</Notice>
       )}

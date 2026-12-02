@@ -7,6 +7,7 @@ import { Badge, Card, EmptyState, Notice, Segmented, Spinner } from "../componen
 import { QTYPE_LABEL } from "./DatasetsPage";
 import { METRIC_LABEL } from "./EvaluationsPage";
 import { formatMetric, HelpButton } from "../features/learning/Learning";
+import { RegressionPanel } from "./OperationsSettings";
 
 const TERMINAL = new Set(["succeeded", "failed", "partial", "cancelled", "interrupted"]);
 
@@ -101,6 +102,7 @@ export function EvalReportPage() {
         </Card>
       )}
 
+      {!s.external && !running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
         <div className="report__main">
           <Card emphasis>

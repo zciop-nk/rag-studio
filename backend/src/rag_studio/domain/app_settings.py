@@ -59,7 +59,13 @@ class SecuritySettings(_Section):
         return sorted(set(out))
 
 
+class ComputeSettings(_Section):
+    embedding_batch: int = Field(32, ge=1, le=128)
+    concurrent_jobs: Literal[1] = 1
+
+
 SECTIONS: dict[str, type[BaseModel]] = {
+    "compute": ComputeSettings,
     "general": GeneralSettings,
     "budget": BudgetSettings,
     "security": SecuritySettings,

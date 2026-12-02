@@ -159,6 +159,10 @@ def retry(s: Session, job_id: str) -> Job:
     final_test.lock(s)
     old = get_job(s, job_id)
     ev = None
+    if old.params.get("imported_history"):
+        raise DomainError(
+            "JOB_IMPORTED_HISTORY", "가져온 실행 이력은 다시 실행하지 않아요 — 새 작업을 시작하세요", status_code=409
+        )
     if old.status not in TERMINAL:
         raise DomainError(
             "JOB_STILL_RUNNING", "아직 끝나지 않은 작업이에요 — 끝나거나 취소한 뒤 다시 실행하세요", status_code=409
