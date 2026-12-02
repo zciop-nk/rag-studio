@@ -159,6 +159,8 @@ def retry(s: Session, job_id: str) -> Job:
         raise DomainError(
             "JOB_STILL_RUNNING", "아직 끝나지 않은 작업이에요 — 끝나거나 취소한 뒤 다시 실행하세요", status_code=409
         )
+    if old.kind in ("optimization.run", "external.evaluate"):
+        raise DomainError("JOB_NOT_RETRYABLE", "새 실행으로 시작하세요 — 기존 결과는 보존돼요", status_code=409)
     if old.kind == "evaluation.run":
         ev = s.get(EvaluationRow, old.params.get("evaluation_id"))
         if ev is not None and ev.project_id == old.project_id and ev.split == "test":

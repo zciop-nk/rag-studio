@@ -295,6 +295,33 @@ class FinalTestUse(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class OptimizationRow(Base):
+    """조건·탐색 공간·실제 문항별 결과를 저장하는 최적화 실행."""
+
+    __tablename__ = "optimizations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    applied_version_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ExternalConnection(Base):
+    """외부 RAG 읽기 전용 연결. 키 값이 아닌 환경 변수 이름만 저장한다."""
+
+    __tablename__ = "external_connections"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON)
+    capability: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CaseResultRow(Base):
     """평가 문항 결과(CaseResult). 평가·문항 쌍마다 하나(재시도 시 이어서 실행)."""
 

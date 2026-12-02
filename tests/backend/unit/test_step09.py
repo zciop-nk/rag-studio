@@ -1,0 +1,118 @@
+"""STEP 09 통합: 실제 검색 탐색, 한도·승인, 외부 매핑/JSONL 및 DNS 차단."""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs
+from rag_studio.application import pipelines as plsvc
+from rag_studio.errors import DomainError
+from rag_studio.runtime import external
+from rag_studio.settings import Settings
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+def setup(client: TestClient, app):
+    pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    base = f"/api/v1/projects/{pid}"
+    client.post(f"{base}/snapshots", json={})
+    jobs.run_pending(app.state.db, app.state.files)
+    spec = plsvc.guided_template(embedder="hash")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    client.post(f"{base}/indexes", json={})
+    jobs.run_pending(app.state.db, app.state.files)
+    vid = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    client.post(f"{base}/pipelines/default/versions/{vid}:activate")
+    did = client.post(f"{base}/datasets", json={"name": "기준"}).json()["data"]["id"]
+    client.post(f"{base}/datasets/{did}:import-sample")
+    for case in client.get(f"{base}/datasets/{did}/cases").json()["data"]:
+        client.patch(f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
+    locked = client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]
+    return base, vid, locked["id"]
+
+
+def test_grid_prune_and_approval(app):
+    client = TestClient(app)
+    base, vid, did = setup(client, app)
+    body = {
+        "dataset_id": did,
+        "version_id": vid,
+        "space": [{"node_id": "fuse", "parameter": "top", "values": [2, 5, 10]}],
+        "max_case_runs": 100,
+    }
+    preview = client.post(f"{base}/optimizations:preview", json=body)
+    assert preview.is_success, preview.text
+    p = preview.json()["data"]
+    assert p["candidates"] == 3 and p["survivors"] == 2 and p["estimated_cost"] == 0
+    r = client.post(f"{base}/optimizations", json=body)
+    assert r.status_code == 202, r.text
+    oid = r.json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    result = client.get(f"{base}/optimizations/{oid}").json()["data"]
+    assert result["status"] == "succeeded" and result["recommended"]
+    assert result["executed_case_runs"] == p["planned_case_runs"]
+    assert sum(c["state"] == "pruned" for c in result["candidates"]) == 1
+    before = client.get(f"{base}/pipelines/default/versions").json()["data"]
+    assert [v["id"] for v in before if v["active"]] == [vid]
+    approval = {"candidate_id": result["recommended"], "confirm": True}
+    applied = client.post(f"{base}/optimizations/{oid}:apply", json=approval)
+    assert applied.is_success, applied.text
+    assert client.post(f"{base}/optimizations/{oid}:apply", json=approval).status_code == 409
+    short = client.post(f"{base}/optimizations", json=body | {"max_case_runs": 1}).json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    partial = client.get(f"{base}/optimizations/{short}").json()["data"]
+    assert partial["status"] == "partial" and partial["executed_case_runs"] == 1
+    assert partial["recommended"] is None
+
+
+def test_external_jsonl_answer_only_is_na(app):
+    client = TestClient(app)
+    base, _, did = setup(client, app)
+    cases = client.get(f"{base}/datasets/{did}/cases", params={"split": "dev"}).json()["data"]
+    case = next(c for c in cases if c["answerable"])
+    body = {
+        "dataset_id": did,
+        "text": json.dumps({"case_id": case["id"], "response": {"answer": "외부 응답"}}, ensure_ascii=False),
+    }
+    r = client.post(f"{base}/imports", json=body)
+    assert r.status_code == 201, r.text
+    result = client.get(f"{base}/evaluations/{r.json()['data']['evaluation_id']}").json()["data"]
+    assert result["executed"] == 1 and result["metrics"]["recall"]["unsupported"] == 1
+    assert result["metrics"]["recall"]["value"] is None
+    assert result["metrics"]["abstention_accuracy"]["unsupported"] == 1
+    assert result["external"] is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/query",
+        "https://localhost/query",
+        "https://example.com:444/query",
+        "https://example.com@127.0.0.1/query",
+        "https://example.com/query?key=hidden",
+    ],
+)
+def test_external_endpoint_rejects_invalid_targets(url):
+    with pytest.raises(DomainError):
+        external.endpoint(url, ["example.com"])
+
+
+def test_dns_rejects_private_and_metadata(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("169.254.169.254", 443))])
+    with pytest.raises(DomainError) as err:
+        external.resolve_public("example.com")
+    assert err.value.code == "SSRF_BLOCKED"

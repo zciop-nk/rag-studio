@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError
-from ..storage.models_data import Dataset, EvalCaseRow, EvaluationGate, EvaluationRow, FinalTestUse
+from ..storage.models_data import Dataset, EvalCaseRow, EvaluationGate, EvaluationRow, FinalTestUse, OptimizationRow
 
 
 def fingerprint(question: str) -> str:
@@ -54,6 +54,9 @@ def prior_exposure(s: Session, pid: str, question_hashes: set[str]) -> bool:
     """
     if not question_hashes:
         return False
+    for opt in s.scalars(select(OptimizationRow).where(OptimizationRow.project_id == pid)):
+        if question_hashes.intersection(opt.config.get("question_hashes", [])):
+            return True
     legacy_ids: set[str] = set()
     for ev in s.scalars(select(EvaluationRow).where(EvaluationRow.project_id == pid)):
         stored = ev.preflight.get("question_hashes")

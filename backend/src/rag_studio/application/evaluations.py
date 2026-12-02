@@ -603,6 +603,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
         "final": ev.split == "test",
+        "external": bool(ev.preflight.get("conditions", {}).get("external")),
         "cost": {
             **budget.evaluation_cost(s, ev.id),
             "max_cost": ev.limits.get("max_cost"),
@@ -629,6 +630,9 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.k == ev.k
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
+            and bool(e.preflight.get("conditions", {}).get("external")) == bool(
+                ev.preflight.get("conditions", {}).get("external")
+            )
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,

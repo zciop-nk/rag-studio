@@ -1,0 +1,351 @@
+"""P17 연결 테스트·HTTP 평가·JSONL 입력. 동일 MetricValue/Run/CaseResult 계약으로 리포트에 연결."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import AnswerStatus, ErrorBody, Locator, MetricStatus, MetricValue, Run, RunKind, RunStatus
+from ..domain.step09 import ConnectionInput, ExternalEvaluationInput, ImportInput, ResponseMapping, TestConnectionInput
+from ..errors import DomainError, NotFoundError
+from ..runtime import external
+from ..runtime import metrics as M
+from ..storage.models_data import (
+    CaseResultRow,
+    DocumentRevision,
+    EvalCaseRow,
+    EvaluationRow,
+    ExternalConnection,
+    RunRow,
+)
+from . import datasets, evaluations, final_test, jobs, settings_service
+from .projects import get_project
+
+POLICY = {"EXTERNAL_BLOCKED", "EXTERNAL_CONFIRM", "EXTERNAL_URL", "SSRF_BLOCKED", "EXTERNAL_DNS", "EXTERNAL_KEY"}
+METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity"]
+
+
+def _error(code: str, message: str) -> DomainError:
+    return DomainError(code, message, status_code=422)
+
+
+def _security(s: Session, cfg: ConnectionInput, transfer: bool, free: bool) -> tuple[list[str], str | None]:
+    security = settings_service.get_section(s, "security")
+    if security["external_transfer"] != "ask":
+        raise _error("EXTERNAL_BLOCKED", "보안 설정에서 외부 전송이 차단돼 있어요")
+    if transfer is not True or free is not True:
+        raise _error("EXTERNAL_CONFIRM", "질문 외부 전송과 무료 엔드포인트임을 확인하세요")
+    hosts = security["url_allowlist"]
+    external.endpoint(cfg.url, hosts)
+    key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
+    if cfg.api_key_env and not key:
+        raise _error("EXTERNAL_KEY", "연결 키 환경 변수가 설정되지 않았어요")
+    return hosts, key
+
+
+def get(s: Session, pid: str, cid: str) -> ExternalConnection:
+    c = s.get(ExternalConnection, cid)
+    if c is None or c.project_id != pid:
+        raise NotFoundError("외부 연결")
+    return c
+
+
+def create(s: Session, pid: str, cfg: ConnectionInput) -> ExternalConnection:
+    get_project(s, pid)
+    external.endpoint(cfg.url, settings_service.get_section(s, "security")["url_allowlist"])
+    row = ExternalConnection(id=jobs.new_id("conn"), project_id=pid, config=cfg.model_dump(mode="json"))
+    s.add(row)
+    s.flush()
+    return row
+
+
+def out(c: ExternalConnection) -> dict[str, Any]:
+    return {"id": c.id, "config": c.config, "capability": c.capability, "tested_at": c.tested_at}
+
+
+def _at(raw: dict[str, Any], path: str | None) -> Any:
+    if path is None:
+        return None
+    node: Any = raw
+    for part in path.split("."):
+        if not part or not isinstance(node, dict) or part not in node:
+            raise _error("EXTERNAL_MAPPING", f"응답 매핑 경로를 찾을 수 없어요: {path}")
+        node = node[part]
+    return node
+
+
+def mapped(s: Session, pid: str, raw: dict[str, Any], mapping: ResponseMapping) -> dict[str, Any]:
+    answer = _at(raw, mapping.answer_path)
+    status = _at(raw, mapping.status_path)
+    if answer is not None and not isinstance(answer, str):
+        raise _error("EXTERNAL_MAPPING", "답변은 문자열이어야 해요")
+    if status not in (None, "answered", "abstained", "error"):
+        raise _error("EXTERNAL_MAPPING", "답변 상태는 answered·abstained·error 중 하나예요")
+    if status == "answered" and not answer:
+        raise _error("EXTERNAL_MAPPING", "answered 상태에는 답변이 필요해요")
+    items = _at(raw, mapping.candidates_path)
+    locs: list[dict[str, Any]] | None = None
+    if mapping.candidates_path is not None:
+        if not isinstance(items, list) or len(items) > 200:
+            raise _error("EXTERNAL_MAPPING", "후보 위치 목록은 최대 200개 배열이어야 해요")
+        locs = []
+        for raw_loc in items:
+            try:
+                loc = Locator.model_validate(raw_loc)
+            except ValidationError as exc:
+                raise _error("EXTERNAL_MAPPING", "후보는 표준 원문 locator 형식이어야 해요") from exc
+            rev = s.get(DocumentRevision, loc.revision_id)
+            if (
+                rev is None
+                or rev.project_id != pid
+                or rev.document_id != loc.document_id
+                or rev.char_count is None
+                or loc.char_end > rev.char_count
+            ):
+                raise _error("EXTERNAL_MAPPING", "현재 프로젝트 원문 리비전·범위와 일치하지 않는 후보예요")
+            locs.append(loc.model_dump(mode="json"))
+    return {"answer": answer, "answer_status": status, "candidates": locs}
+
+
+def capability(mapping: ResponseMapping) -> dict[str, bool]:
+    return {
+        "answer": mapping.answer_path is not None,
+        "candidate_locators": mapping.candidates_path is not None,
+        "answer_status": mapping.status_path is not None,
+        "generation_evidence": False,
+        "stage_trace": False,
+    }
+
+
+def test(s: Session, pid: str, cid: str, body: TestConnectionInput) -> dict[str, Any]:
+    row = get(s, pid, cid)
+    cfg = ConnectionInput.model_validate(row.config)
+    hosts, key = _security(s, cfg, body.confirm_external, body.confirm_no_cost)
+    t0 = time.monotonic()
+    raw = external.request_json(cfg.url, hosts, cfg.question_field, body.question, key, cfg.timeout_s)
+    result = mapped(s, pid, raw, cfg.mapping)
+    row.capability, row.tested_at = capability(cfg.mapping), jobs.now()
+    return {"capability": row.capability, "mapped": result, "latency_ms": (time.monotonic() - t0) * 1000}
+
+
+def _new_eval(
+    s: Session, pid: str, did: str, split: str, k: int, target: str, config: dict[str, Any]
+) -> EvaluationRow:
+    final_test.lock(s)
+    ds = datasets.get_dataset(s, pid, did)
+    if not ds.frozen:
+        raise _error("DATASET_NOT_FROZEN", "잠긴 평가셋으로 외부 RAG를 평가하세요")
+    cases = [c for c in datasets.cases_of(s, did) if c.review_status == "reviewed" and c.split == split]
+    if not cases or len(cases) > 500:
+        raise _error("NO_CASES", "검수 완료된 train/dev 문항 1~500개가 필요해요")
+    hashes = final_test.hashes(cases)
+    if final_test.used_question_hashes(s, pid, hashes):
+        raise _error("FINAL_TEST_USED", "최종 평가에 사용한 질문은 다시 실행할 수 없어요")
+    digest = hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    conditions = {
+        "dataset_id": did,
+        "dataset_version": ds.version,
+        "split": split,
+        "target": target,
+        "config_hash": digest,
+        "snapshot_id": "",
+        "index_id": "",
+        "mode": "answer",
+        "k": k,
+        "metrics": METRICS,
+        "metric_def_version": M.METRIC_DEF_VERSION,
+        "limits": {"max_cost": None},
+        "external": True,
+    }
+    ev = EvaluationRow(
+        id=jobs.new_id("eval"),
+        project_id=pid,
+        dataset_id=did,
+        split=split,
+        target=target,
+        config_hash=digest,
+        snapshot_id="",
+        index_id="",
+        mode="answer",
+        k=k,
+        metrics=METRICS,
+        metric_def_version=M.METRIC_DEF_VERSION,
+        limits={"max_cost": None},
+        preflight={"conditions": conditions, "question_hashes": sorted(hashes), "external_config": config},
+        case_ids=[c.id for c in cases],
+    )
+    s.add(ev)
+    s.flush()
+    return ev
+
+
+def _record(
+    s: Session,
+    ev: EvaluationRow,
+    case: EvalCaseRow,
+    result: dict[str, Any] | None,
+    error: str | None,
+    latency: float | None,
+) -> None:
+    data = result or {}
+    raw = data.get("candidates")
+    locs = None if raw is None else [Locator.model_validate(x) for x in raw]
+    status = data.get("answer_status")
+    error = error or ("EXTERNAL_ERROR" if status == "error" else None)
+    gold = [Locator.model_validate(x) for x in case.gold_locators]
+    values = M.case_values(M.CaseInput(case.id, case.answerable, gold, locs, bool(error), error), ev.k)
+    if error:
+        abst = MetricValue.failed(error)
+    elif status is None:
+        abst = MetricValue(status=MetricStatus.UNSUPPORTED, reason="외부 응답에 명시적 답변 상태 없음")
+    else:
+        correct = (status == "answered") if case.answerable else (status == "abstained")
+        abst = MetricValue(status=MetricStatus.SCORED, value=float(correct))
+    values["abstention_accuracy"] = abst
+    values["citation_validity"] = MetricValue(status=MetricStatus.UNSUPPORTED, reason="생성 입력 근거 없음")
+    rid = jobs.new_id("run")
+    run = Run(
+        run_id=rid,
+        project_id=ev.project_id,
+        kind=RunKind.EXTERNAL,
+        target=ev.target,
+        config_hash=ev.config_hash,
+        status=RunStatus.FAILED if error else RunStatus.SUCCEEDED,
+        question=case.question,
+        answer=data.get("answer"),
+        answer_status=AnswerStatus.ERROR if error else AnswerStatus(status) if status else None,
+        latency_ms=latency,
+        error=ErrorBody(code=error, message="외부 실행 실패", request_id=rid) if error else None,
+    )
+    s.add(
+        RunRow(
+            id=rid,
+            project_id=ev.project_id,
+            kind="external",
+            group_id=ev.id,
+            target=ev.target,
+            config_hash=ev.config_hash,
+            status=run.status.value,
+            answer_status=run.answer_status.value if run.answer_status else None,
+            question=case.question,
+            payload={"run": run.model_dump(mode="json"), "external": True},
+        )
+    )
+    s.add(
+        CaseResultRow(
+            id=jobs.new_id("cr"),
+            project_id=ev.project_id,
+            evaluation_id=ev.id,
+            case_id=case.id,
+            seq=case.seq,
+            run_id=rid,
+            failed=bool(error),
+            failure_reason=error,
+            answer_status=run.answer_status.value if run.answer_status else None,
+            values={m: v.model_dump(mode="json") for m, v in values.items()},
+            candidates=[
+                {"chunk_id": f"external:{i}", "rank": i, "locator": loc.model_dump(mode="json")}
+                for i, loc in enumerate(locs or [], 1)
+            ],
+            cause="system_error" if error else None,
+            diagnosis={"verdicts": [], "hypotheses": ["외부 단계 trace가 없어 내부 원인은 확정할 수 없어요"]},
+            latency_ms=latency,
+        )
+    )
+
+
+def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
+    if len(body.text.encode()) > 1000000:
+        raise _error("IMPORT_SIZE", "JSONL은 1MB까지 가져올 수 있어요")
+    ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, "external:jsonl", body.mapping.model_dump(mode="json"))
+    seen: set[str] = set()
+    for line in body.text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            raw = json.loads(line)
+        except ValueError as exc:
+            raise _error("IMPORT_INVALID", "올바른 JSONL 행이 필요해요") from exc
+        if not isinstance(raw, dict) or not isinstance(raw.get("case_id"), str):
+            raise _error("IMPORT_INVALID", "각 행에 case_id와 response 또는 error가 필요해요")
+        cid = raw["case_id"]
+        if cid not in ev.case_ids or cid in seen:
+            raise _error("IMPORT_INVALID", "선택한 split 문항 ID만 한 번씩 가져올 수 있어요")
+        if len(line.encode()) > external.MAX_BYTES:
+            raise _error("IMPORT_SIZE", "한 행이 64KB를 넘었어요")
+        seen.add(cid)
+        case = s.get(EvalCaseRow, cid)
+        assert case is not None
+        if raw.get("error"):
+            _record(s, ev, case, None, "EXTERNAL_ERROR", None)
+        elif isinstance(raw.get("response"), dict):
+            result = mapped(s, pid, raw["response"], body.mapping)
+            _record(s, ev, case, result, None, None)
+        else:
+            raise _error("IMPORT_INVALID", "response 객체 또는 error가 필요해요")
+    if not seen:
+        raise _error("IMPORT_INVALID", "가져올 결과가 없어요")
+    s.flush()
+    ev.ended_at = jobs.now()
+    ev.results = evaluations.summary(s, ev)["metrics"]
+    return ev
+
+
+def submit(s: Session, pid: str, cid: str, body: ExternalEvaluationInput) -> EvaluationRow:
+    row = get(s, pid, cid)
+    cfg = ConnectionInput.model_validate(row.config)
+    if row.capability is None:
+        raise _error("EXTERNAL_TEST_REQUIRED", "연결 테스트와 매핑 확인을 먼저 마치세요")
+    _security(s, cfg, body.confirm_external, body.confirm_no_cost)
+    ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, cid, row.config)
+    if len(ev.case_ids) > 100:
+        raise _error("EXTERNAL_LIMIT", "HTTP 실행은 한 번에 100문항까지 지원해요")
+    ev.job_id = jobs.submit(s, pid, "external.evaluate", {"evaluation_id": ev.id}).id
+    return ev
+
+
+@jobs.handler("external.evaluate")
+def run(ctx: jobs.JobContext) -> None:
+    with ctx.db.session() as s:
+        ev = evaluations.get_evaluation(s, ctx.project_id, ctx.params["evaluation_id"])
+        if ev.job_id != ctx.job_id:
+            raise _error("EXTERNAL_RETRY", "외부 평가는 새 실행으로 시작하세요")
+        cfg = ConnectionInput.model_validate(ev.preflight["external_config"])
+        ids = list(ev.case_ids)
+    done = 0
+    try:
+        for cid in ctx.items(ids):
+            with ctx.db.session() as s:
+                case = s.get(EvalCaseRow, cid)
+                ev = evaluations.get_evaluation(s, ctx.project_id, ctx.params["evaluation_id"])
+                if case is None or case.project_id != ctx.project_id or case.split != ev.split:
+                    raise _error("EXTERNAL_CASE", "고정 문항이 바뀌었어요")
+                hosts, key = _security(s, cfg, True, True)
+                t0 = time.monotonic()
+                err = None
+                result = None
+                try:
+                    raw = external.request_json(cfg.url, hosts, cfg.question_field, case.question, key, cfg.timeout_s)
+                    result = mapped(s, ctx.project_id, raw, cfg.mapping)
+                except DomainError as exc:
+                    if exc.code in POLICY:
+                        raise
+                    err = exc.code
+                _record(s, ev, case, result, err, (time.monotonic() - t0) * 1000)
+            done += 1
+            if err or (result or {}).get("answer_status") == "error":
+                ctx.item_failed()
+    except DomainError as exc:
+        raise jobs.PolicyStopped(exc, completed=done > 0) from exc
+    finally:
+        with ctx.db.session() as s:
+            ev = evaluations.get_evaluation(s, ctx.project_id, ctx.params["evaluation_id"])
+            ev.ended_at = jobs.now()
+            ev.results = evaluations.summary(s, ev)["metrics"]

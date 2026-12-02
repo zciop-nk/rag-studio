@@ -1,0 +1,90 @@
+// P16 자동 최적화: 실제 dev 검색 실험, 비용 0원, preview 및 승인.
+import { useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, errorMessage, type DatasetInfo, type MetricResultInfo, type PipelineVersionInfo } from "../api/client";
+import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
+
+type Preview = { candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
+type Candidate = { id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
+type Result = { id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
+type Version = PipelineVersionInfo & { spec: { nodes: { id: string; type: string; params: Record<string, unknown> }[] } };
+const allowed: Record<string, string[]> = { "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
+
+export function OptimizationPage() {
+  const { pid = "" } = useParams();
+  const qc = useQueryClient();
+  const base = `/projects/${pid}`;
+  const ds = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`${base}/datasets`) });
+  const vs = useQuery({ queryKey: ["optimization-versions", pid], queryFn: () => api.get<Version[]>(`${base}/pipelines/default/versions`) });
+  const list = useQuery({ queryKey: ["optimizations", pid], queryFn: () => api.get<Result[]>(`${base}/optimizations`), refetchInterval: (q) => q.state.data?.some((r) => ["queued", "running"].includes(r.status)) ? 1000 : false });
+  const [did, setDid] = useState("");
+  const [vid, setVid] = useState("");
+  const [variable, setVariable] = useState("");
+  const [values, setValues] = useState("2,5,10");
+  const [maxRuns, setMaxRuns] = useState("200");
+  const [seconds, setSeconds] = useState("120");
+  const [quality, setQuality] = useState("0");
+  const [latency, setLatency] = useState("30000");
+  const [confirm, setConfirm] = useState(false);
+  const [selected, setSelected] = useState("");
+  const frozen = (ds.data ?? []).filter((d) => d.frozen && d.splits.dev > 0);
+  const dataset = did || frozen[0]?.id || "";
+  const version = vid || vs.data?.find((v) => v.active)?.id || vs.data?.[0]?.id || "";
+  const nodes = vs.data?.find((v) => v.id === version)?.spec.nodes ?? [];
+  const fields = nodes.flatMap((n) => (allowed[n.type] ?? []).map((p) => ({ value: `${n.id}:${p}`, label: `${n.id} · ${p}` })));
+  const field = fields.some((v) => v.value === variable) ? variable : fields[0]?.value || "";
+  const parsed = values.split(",").map((v) => Number(v.trim()));
+  const valid = !!dataset && !!version && !!field && values.trim() !== "" && parsed.every((v) => Number.isInteger(v) && v >= 0) && Number(maxRuns) > 0 && Number(seconds) > 0;
+  const [nodeId, parameter] = field.split(":");
+  const body = { dataset_id: dataset, version_id: version, strategy: "grid", space: [{ node_id: nodeId, parameter, values: parsed }], max_case_runs: Number(maxRuns), max_seconds: Number(seconds), min_quality: Number(quality), max_p95_ms: Number(latency), max_cost: 0 };
+  const key = JSON.stringify(body);
+  const preview = useMutation({ mutationFn: () => api.post<Preview>(`${base}/optimizations:preview`, body) });
+  const [previewKey, setPreviewKey] = useState("");
+  const submit = useMutation({ mutationFn: () => api.post<Result>(`${base}/optimizations`, body), onSuccess: (r) => { setSelected(r.id); void qc.invalidateQueries({ queryKey: ["optimizations", pid] }); } });
+  const result = list.data?.find((r) => r.id === selected) ?? list.data?.[0];
+  const apply = useMutation({ mutationFn: () => api.post(`${base}/optimizations/${result?.id}:apply`, { candidate_id: result?.recommended, confirm }), onSuccess: () => { setConfirm(false); void qc.invalidateQueries({ queryKey: ["optimizations", pid] }); } });
+  const currentPreview = previewKey === key ? preview.data : undefined;
+  return (
+    <div className="page page--wide">
+      <header className="page__head"><div><h1 className="page__title">자동 최적화</h1><p className="page__sub">잠긴 dev 데이터에서 검색 후보를 비교하고, 승인한 구성만 적용해요.</p></div></header>
+      <Notice tone="neutral">검색 전용 · 유료 생성 없이 0원. 격자와 가지치기를 지원해요. Bayesian은 의존성 검증 전 미지원입니다.</Notice>
+      <Card title="탐색 조건">
+        {!frozen.length && <Notice tone="warn"><Link to={`${base}/datasets`}>평가셋</Link>에서 dev가 있는 버전을 잠그세요.</Notice>}
+        <div className="grid-cols-2">
+          <SelectField id="opt-dataset" label="잠긴 평가셋" value={dataset} onChange={(e) => setDid(e.target.value)} options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · dev ${d.splits.dev}` }))} />
+          <SelectField id="opt-version" label="기준 구성" value={version} onChange={(e) => setVid(e.target.value)} options={(vs.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq} · ${v.note ?? v.id}` }))} />
+          <SelectField id="opt-param" label="탐색 파라미터" value={field} onChange={(e) => setVariable(e.target.value)} options={fields} />
+          <TextField id="opt-values" label="탐색 값 (쉼표 구분)" value={values} onChange={(e) => setValues(e.target.value)} />
+          <TextField id="opt-runs" label="최대 문항 실행 수" type="number" min="1" value={maxRuns} onChange={(e) => setMaxRuns(e.target.value)} />
+          <TextField id="opt-seconds" label="실행 제한(초)" type="number" min="1" max="600" value={seconds} onChange={(e) => setSeconds(e.target.value)} />
+          <TextField id="opt-quality" label="최소 nDCG@5" type="number" min="0" max="1" step="0.01" value={quality} onChange={(e) => setQuality(e.target.value)} />
+          <TextField id="opt-latency" label="최대 p95 지연(ms)" type="number" min="1" value={latency} onChange={(e) => setLatency(e.target.value)} />
+        </div>
+        <div className="row">
+          <Button disabled={!valid || preview.isPending} onClick={() => { setPreviewKey(key); preview.mutate(); }}>실행 전 점검</Button>
+          <Button variant="primary" disabled={!currentPreview || preview.isPending || submit.isPending} onClick={() => submit.mutate()}>탐색 실행</Button>
+        </div>
+        {preview.isError && <Notice tone="err">{errorMessage(preview.error)}</Notice>}
+        {submit.isError && <Notice tone="err">{errorMessage(submit.error)}</Notice>}
+        {currentPreview && <Notice tone={currentPreview.budget_may_stop ? "warn" : "neutral"}>후보 {currentPreview.candidates}개 · dev {currentPreview.dev_cases}문항 · 선별 {currentPreview.screen_cases}문항 후 {currentPreview.survivors}개 후보 · 최대 {currentPreview.planned_case_runs}회 · 예상 {currentPreview.estimated_seconds}초(추정) · 0원. {currentPreview.budget_may_stop && "설정한 실행 한도에서 중단될 수 있어요."}</Notice>}
+      </Card>
+      <Card title="실행 결과">
+        {list.isError && <Notice tone="err">{errorMessage(list.error)}</Notice>}
+        {result ? <>
+          <SelectField id="opt-history" label="탐색 이력" value={result.id} onChange={(e) => { setSelected(e.target.value); setConfirm(false); }} options={(list.data ?? []).map((r) => ({ value: r.id, label: `${r.id} · ${r.status}` }))} />
+          <p>실행 {result.executed_case_runs} / {result.planned_case_runs}회 · {result.status} · <Link to={`${base}/jobs`}>실행 이력·취소</Link></p>
+          {result.error && <Notice tone="warn">{result.error.message}</Notice>}
+          <table className="table"><thead><tr><th>후보</th><th>상태</th><th>평가 문항</th><th>nDCG</th><th>p95(ms)</th><th>판정</th></tr></thead><tbody>
+            {result.candidates.map((c) => <tr key={c.id}><td>{c.changes.map((v) => `${v.node_id}.${v.parameter}=${v.value}`).join(" · ")}</td><td>{c.state}</td><td>{c.executed}/{result.dev_cases}</td><td>{c.metric.value?.toFixed(3) ?? "—"}</td><td>{c.p95_ms?.toFixed(1) ?? "—"}</td><td>{result.recommended === c.id ? "추천" : result.pareto.includes(c.id) ? "Pareto" : c.feasible ? "제약 충족" : "—"}</td></tr>)}
+          </tbody></table>
+          {result.applied_version_id ? <Notice tone="ok">승인한 새 버전이 적용됐어요: {result.applied_version_id}</Notice> : result.recommended && <>
+            <Checkbox id="opt-approve" label="추천 후보를 새 활성 버전으로 적용합니다" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+            <Button variant="primary" disabled={!confirm || apply.isPending} onClick={() => apply.mutate()}>승인·적용</Button>
+          </>}
+          {apply.isError && <Notice tone="err">{errorMessage(apply.error)}</Notice>}
+        </> : <p className="muted">아직 실행 결과가 없어요.</p>}
+      </Card>
+    </div>
+  );
+}
