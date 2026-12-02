@@ -93,7 +93,12 @@ def _producer(spec: PipelineSpec, node_id: str, port: str) -> list[str]:
 
 
 def run_online(
-    spec: PipelineSpec, art: Artifacts, question: str, embedders: EmbedderFactory = get_embedder
+    spec: PipelineSpec,
+    art: Artifacts,
+    question: str,
+    embedders: EmbedderFactory = get_embedder,
+    *,
+    checkpoint: Callable[[], None] | None = None,
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
     """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
@@ -114,13 +119,22 @@ def run_online(
     notes: list[dict[str, Any]] = []
 
     def multi(qs: list[str], search: Callable[[str], list[tuple[str, float]]], k: int) -> list[tuple[str, float]]:
+        ranked: list[list[tuple[str, float]]] = []
+        for q in qs:
+            if checkpoint is not None:
+                checkpoint()
+            ranked.append(search(q))
+            if checkpoint is not None:
+                checkpoint()
         if len(qs) == 1:
-            return search(qs[0])
-        return rrf([[d for d, _ in search(q)] for q in qs])[:k]
+            return ranked[0]
+        return rrf([[d for d, _ in row] for row in ranked])[:k]
 
     for nid in spec.topological_order():
         if nid not in spec.lanes.online:
             continue
+        if checkpoint is not None:
+            checkpoint()
         node = next(n for n in spec.nodes if n.id == nid)
         p: Any = params_of(spec, nid)
         t0 = time.perf_counter()
@@ -184,6 +198,8 @@ def run_online(
                 ],
             )
         )
+    if checkpoint is not None:
+        checkpoint()
     last = stages[-1].candidates if stages else []
     return list(last), stages, notes
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 
 import httpx
 import pytest
@@ -414,3 +416,27 @@ def test_remote_ollama_is_not_local(client: TestClient, monkeypatch: pytest.Monk
     result = client.post("/api/v1/providers/remote:test", json={"model": "qwen"})
     assert result.status_code == 403 and result.json()["error"]["code"] == "LOCAL_PROVIDER_REQUIRED"
     assert rec.calls == []
+
+
+def test_http_read_timeout_on_loopback():
+    """MockTransport가 아닌 실제 로컬 HTTP 연결에서 읽기 제한이 작동한다."""
+    release = Event()
+
+    class SlowHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            release.wait(timeout=5)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+    server.daemon_threads = True
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        cfg = llm.ProviderConfig("ollama", f"http://127.0.0.1:{server.server_port}", "qwen", timeout=0.2)
+        with pytest.raises(llm.LLMError) as err:
+            llm.chat(cfg, [{"role": "user", "content": "q"}])
+        assert err.value.code == "LLM_TIMEOUT"
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)

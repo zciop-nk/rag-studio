@@ -257,7 +257,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
               )}
               <div className="grid-cols-2">
                 <TextField id="ev-k" label="k (상위 몇 개까지 볼지)" inputMode="numeric" value={k} onChange={(e) => setK(e.target.value)} />
-                <TextField id="ev-timeout" label="문항당 제한 시간(초)" inputMode="decimal" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} hint="넘으면 그 문항은 실패(0점)로 셉니다" />
+                <TextField id="ev-timeout" label="문항당 제한 시간(초)" inputMode="decimal" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} hint="검색·답변·판정이 시간을 공유해요. 마감 후 다음 단계를 시작하지 않고 시간 초과는 실패(0점)로 기록해요. 실행 중인 로컬 연산의 강제 종료는 지원하지 않아요." />
               </div>
 
               {mode === "answer" && (

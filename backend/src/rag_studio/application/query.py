@@ -77,7 +77,9 @@ def run_query(
     group_id: str | None = None,
     snapshot_id: str | None = None,
     kind: str = "query",
+    deadline: float | None = None,
 ) -> dict[str, Any]:
+    llm.check_deadline(deadline)
     question = question.strip()
     if not question:
         raise DomainError("VALIDATION_ERROR", "질문을 입력하세요", status_code=422)
@@ -100,10 +102,14 @@ def run_query(
             status_code=409,
             stage="retrieve",
         )
+    llm.check_deadline(deadline)
     art = load_artifacts(files, row)
+    llm.check_deadline(deadline)
     t0 = time.perf_counter()
     try:
-        cands, stages, notes = engine.run_online(spec, art, question, pipelines.embedder_factory)
+        cands, stages, notes = engine.run_online(
+            spec, art, question, pipelines.embedder_factory, checkpoint=lambda: llm.check_deadline(deadline)
+        )
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
     except SpecError as e:
@@ -118,6 +124,7 @@ def run_query(
     cost: float | None = None
     gen_notes: dict[str, Any] = {}
     if mode == "answer" and answer_node is not None:
+        llm.check_deadline(deadline)
         p: Any = params_of(spec, answer_node.id)
         evidence = _evidence(cands, art, notes, p.evidence_k)
         g0 = time.perf_counter()
@@ -138,6 +145,7 @@ def run_query(
                     temperature=p.temperature,
                     transport=TRANSPORT,
                     evaluation_id=group_id if kind == "eval_case" else None,
+                    deadline=deadline,
                 )
                 gen_notes["budget"] = info
                 res = gen.parse_llm_answer(reply.text, evidence)
@@ -179,6 +187,9 @@ def run_query(
             )
         )
 
+    # LLM 오류 trace는 보존하고, 정상 결과의 늦은 반환은 평가에서 실패 처리한다.
+    if ans_status != AnswerStatus.ERROR:
+        llm.check_deadline(deadline)
     locs = {c.id: c for c in s.scalars(select(Chunk).where(Chunk.id.in_(cites)))} if cites else {}
     citations = [
         Citation(

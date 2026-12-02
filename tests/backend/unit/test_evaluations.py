@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from itertools import count
 from pathlib import Path
 
 import httpx
@@ -14,6 +15,7 @@ from rag_studio.application import evaluations as evsvc
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
 from rag_studio.application import query as qsvc
+from rag_studio.runtime import llm
 from rag_studio.settings import Settings
 
 
@@ -131,9 +133,12 @@ def test_full_run_denominators_match_preflight(client: TestClient, app):
         assert c["cause"] != "system_error" and c["diagnosis"]["hypotheses"]
 
 
-def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app):
+def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
     pid, did = setup(client, app)
-    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", limits={"timeout_s": 1e-9})
+    # 1초씩 증가하는 단조 시계로 0.5초 마감을 확실히 넘긴다.
+    ticks = count(100)
+    monkeypatch.setattr(llm, "monotonic", lambda: float(next(ticks)))
+    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", limits={"timeout_s": 0.5})
     rec = sm["metrics"]["recall"]
     assert rec["failed"] == 18 and rec["value"] == 0.0 and rec["excluded"] == 2  # 실패 0점, 답변 불가는 제외
     assert sm["metrics"]["abstention_accuracy"]["failed"] == 20  # 시간 초과는 보류로 세지 않음
@@ -303,3 +308,77 @@ def test_paid_generation_and_judge_settle_in_same_case(
         assert sm["metrics"]["faithfulness_judge"]["scored"] == sm["total"]
         assert len(calls) == 2 * sm["total"]
         assert usage["total_cost_est"] == pytest.approx(0.14 * len(calls))
+
+
+def test_generation_and_judge_share_deadline(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    """생성 뒤 남은 시간만 판정에 할당하고, 판정 timeout도 문항 실패로 기록한다."""
+    pid, did = setup(client, app, answer=False, activate=False)
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ans", "type": "answer.llm", "params": {"provider_id": "ollama", "model": "qwen"}})
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+    timeouts: list[float] = []
+    # 실제 OS 시계의 해상도·스케줄링에 의존하지 않고 생성에 2초가 걸린 상황을 재현한다.
+    clock = [100.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: clock[0])
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        timeouts.append(req.extensions["timeout"]["read"])
+        if len(timeouts) % 2 == 0:
+            clock[0] += 8.0
+            raise httpx.ReadTimeout("판정 시간 초과", request=req)
+        clock[0] += 2.0
+        return httpx.Response(
+            200,
+            json={"message": {"content": "근거에 따른 답변 [1]"}, "prompt_eval_count": 9, "eval_count": 3},
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    sm = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "faithfulness_judge", "abstention_accuracy"],
+        judge={"provider_id": "ollama", "model": "qwen"},
+        limits={"timeout_s": 10},
+    )
+    assert sm["total"] > 0 and sm["executed"] == sm["total"]
+    assert len(timeouts) == 2 * sm["total"]
+    assert timeouts == [10.0, 8.0] * sm["total"]
+    assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]
+    assert sm["metrics"]["abstention_accuracy"]["failed"] == sm["total"]
+    cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
+    assert all(c["failed"] and c["failure_reason"] == "TIMEOUT" for c in cases)
+    assert all(c["latency_ms"] == pytest.approx(10000) for c in cases)
+
+
+def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid, did = setup(client, app)
+    ticks = count(100)
+    monkeypatch.setattr(llm, "monotonic", lambda: float(next(ticks)))
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        raise AssertionError("마감 뒤 호출 금지")
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    sm = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        mode="answer",
+        metrics=["recall", "faithfulness_judge"],
+        judge={"provider_id": "ollama", "model": "qwen"},
+        limits={"timeout_s": 0.5},
+    )
+    assert calls == []
+    assert sm["executed"] == sm["total"]
+    assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]

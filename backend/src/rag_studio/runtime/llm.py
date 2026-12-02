@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -19,6 +20,20 @@ class LLMError(Exception):
     def __init__(self, code: str, message: str, retryable: bool = True) -> None:
         super().__init__(message)
         self.code, self.message, self.retryable = code, message, retryable
+
+
+def remaining_timeout(deadline: float | None, default: float = 60.0) -> float:
+    """문항의 monotonic 절대 마감까지 남은 시간. 마감 후 새 요청을 보내지 않는다."""
+    if deadline is None:
+        return default
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise LLMError("LLM_TIMEOUT", "문항의 제한 시간이 끝났어요")
+    return min(default, remaining)
+
+
+def check_deadline(deadline: float | None) -> None:
+    remaining_timeout(deadline)
 
 
 @dataclass

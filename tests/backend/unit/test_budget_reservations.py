@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from rag_studio.application import budget
 from rag_studio.domain.providers import Provider
 from rag_studio.errors import DomainError
+from rag_studio.runtime import llm
 from rag_studio.storage.db import AppSetting, BudgetReservation, Database, Project, UsageRecord
 
 P = Provider(id="ext", kind="openai_compat", base_url="https://api.example.com", api_key_env="RS_TEST_KEY")
@@ -145,8 +146,6 @@ def test_network_does_not_hold_reservation_lock(db: Database, monkeypatch: pytes
 
 
 def test_missing_key_releases_unsent_reservation(db: Database, monkeypatch: pytest.MonkeyPatch):
-    from rag_studio.runtime import llm
-
     monkeypatch.delenv("RS_TEST_KEY", raising=False)
     with db.session() as s, pytest.raises(llm.LLMError) as err:
         budget.call(s, "a", P, "m", [{"role": "user", "content": "q"}], 600, True)
@@ -155,3 +154,66 @@ def test_missing_key_releases_unsent_reservation(db: Database, monkeypatch: pyte
         assert budget.reserved_total(s) == 0
         assert budget.unresolved_count(s) == 0
         assert s.scalar(select(func.count()).select_from(UsageRecord)) == 0
+
+
+def test_deadline_after_reserve_releases_only_unsent_call(db: Database, monkeypatch: pytest.MonkeyPatch):
+    ticks = iter([0.0, 2.0])
+    monkeypatch.setattr(llm, "monotonic", lambda: next(ticks))
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        raise AssertionError("마감 후 호출 금지")
+
+    with db.session() as s, pytest.raises(llm.LLMError) as err:
+        budget.call(
+            s,
+            "a",
+            P,
+            "m",
+            [{"role": "user", "content": "q"}],
+            600,
+            True,
+            deadline=1.0,
+            transport=httpx.MockTransport(handler),
+        )
+    assert err.value.code == "LLM_TIMEOUT" and calls == []
+    with db.session() as s:
+        row = s.scalars(select(BudgetReservation)).one()
+        assert row.state == "released" and budget.reserved_total(s) == 0
+        assert s.scalar(select(func.count()).select_from(UsageRecord)) == 0
+
+
+def test_late_paid_reply_is_settled_before_timeout(db: Database, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RS_TEST_KEY", "test-only")  # check-secrets: allow
+    now = [0.0]
+    monkeypatch.setattr(llm, "monotonic", lambda: now[0])
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.extensions["timeout"]["read"] == 1.0
+        now[0] = 2.0
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 100},
+            },
+        )
+
+    with db.session() as s, pytest.raises(llm.LLMError) as err:
+        budget.call(
+            s,
+            "a",
+            P,
+            "m",
+            [{"role": "user", "content": "q"}],
+            600,
+            True,
+            deadline=1.0,
+            transport=httpx.MockTransport(handler),
+        )
+    assert err.value.code == "LLM_TIMEOUT"
+    with db.session() as s:
+        row = s.scalars(select(BudgetReservation)).one()
+        assert row.state == "settled" and budget.reserved_total(s) == 0
+        assert budget.month_spend(s) == pytest.approx(1.1)
