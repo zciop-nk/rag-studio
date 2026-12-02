@@ -296,8 +296,7 @@ def run(ctx: jobs.JobContext) -> None:
             # After bounded retries, enqueue the first deterministic unseen combination.
             trial = study.ask()
             key = tuple(
-                trial.suggest_categorical(name, v["values"])
-                for name, v in zip(fields, body["space"], strict=True)
+                trial.suggest_categorical(name, v["values"]) for name, v in zip(fields, body["space"], strict=True)
             )
             for _ in range(16):
                 if key in unseen:
@@ -305,8 +304,7 @@ def run(ctx: jobs.JobContext) -> None:
                 study.tell(trial, state=optuna.trial.TrialState.FAIL)
                 trial = study.ask()
                 key = tuple(
-                    trial.suggest_categorical(name, v["values"])
-                    for name, v in zip(fields, body["space"], strict=True)
+                    trial.suggest_categorical(name, v["values"]) for name, v in zip(fields, body["space"], strict=True)
                 )
             if key not in unseen:
                 study.tell(trial, state=optuna.trial.TrialState.FAIL)
