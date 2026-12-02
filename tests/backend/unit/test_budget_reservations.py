@@ -194,7 +194,10 @@ def test_late_paid_reply_is_settled_before_timeout(db: Database, monkeypatch: py
         now[0] = 2.0
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "ok"}}], "usage": {"prompt_tokens": 100, "completion_tokens": 100}},
+            json={
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 100},
+            },
         )
 
     with db.session() as s, pytest.raises(llm.LLMError) as err:
