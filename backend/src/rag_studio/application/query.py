@@ -75,6 +75,8 @@ def run_query(
     mode: str = "answer",
     confirm_cost: bool = False,
     group_id: str | None = None,
+    snapshot_id: str | None = None,
+    kind: str = "query",
 ) -> dict[str, Any]:
     question = question.strip()
     if not question:
@@ -89,7 +91,7 @@ def run_query(
             status_code=422,
             details={"issues": issues},
         )
-    snap = resolve_snapshot(s, pid, spec, None)
+    snap = resolve_snapshot(s, pid, spec, snapshot_id)
     row = find_index(s, pid, snap.id, spec.config_hash("offline"))
     if row is None:
         raise DomainError(
@@ -190,7 +192,7 @@ def run_query(
     run = Run(
         run_id=run_id,
         project_id=pid,
-        kind=RunKind.QUERY,
+        kind=RunKind(kind),
         target=target,
         config_hash=spec.config_hash(),
         status=status,
@@ -224,7 +226,7 @@ def run_query(
         RunRow(
             id=run_id,
             project_id=pid,
-            kind="query",
+            kind=kind,
             group_id=group_id,
             target=target,
             config_hash=run.config_hash,
