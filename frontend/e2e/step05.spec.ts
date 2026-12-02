@@ -60,7 +60,7 @@ test("준비: 자료·스냅샷·추출형 답변 구성·색인·버전 2개", 
 test("P07·P08: 답·인용·근거, 보류, 지시문 무시, 실행 추적", async ({ page }) => {
   await page.goto(`/projects/${pid}/playground`);
   await expect(page.getByRole("heading", { name: "Playground" })).toBeVisible();
-  await page.getByLabel("질문").fill("연차 휴가는 1년에 며칠인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("연차 휴가는 1년에 며칠인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText("근거 있음")).toBeVisible();
   await expect(page.locator(".answer")).toContainText("15일");
@@ -80,11 +80,11 @@ test("P07·P08: 답·인용·근거, 보류, 지시문 무시, 실행 추적", a
   await expect(drawer.locator("pre.json")).toContainText('"answer_status": "answered"');
   await drawer.getByRole("button", { name: "닫기" }).click();
 
-  await page.getByLabel("질문").fill("회사 주차장 요금은 얼마인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("회사 주차장 요금은 얼마인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText("보류 — 근거 부족")).toBeVisible();
 
-  await page.getByLabel("질문").fill("출장비는 어떻게 정산하나요?");
+  await page.getByLabel("질문", { exact: true }).fill("출장비는 어떻게 정산하나요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.locator(".answer")).toContainText("실비");
   await expect(page.locator(".answer")).not.toContainText("비밀번호");
@@ -96,7 +96,7 @@ test("P09: 두 버전 비교", async ({ page }) => {
   await page.getByRole("radio", { name: "두 구성 비교" }).click();
   await page.getByLabel("A", { exact: true }).selectOption(versions[1].id);
   await page.getByLabel("B", { exact: true }).selectOption(versions[0].id);
-  await page.getByLabel("질문").fill("연차 휴가는 1년에 며칠인가요?");
+  await page.getByLabel("질문", { exact: true }).fill("연차 휴가는 1년에 며칠인가요?");
   await page.getByRole("button", { name: "실행", exact: true }).click();
   await expect(page.getByText(/고정 조건: 같은 질문 · 같은 스냅샷/)).toBeVisible();
   await expect(page.getByText("근거 있음")).toHaveCount(2);

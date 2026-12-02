@@ -234,7 +234,8 @@ def run_online(
             notes.append({"kind": "expansions", "stage": nid, "groups": groups})
         elif node.type == "filter.temporal":
             temporal_question = question if reasoning.has_time(question) else context_questions[qsrc[0]]
-            period = reasoning.temporal(temporal_question, date.fromisoformat(p.reference_date) if p.reference_date else None)
+            reference = date.fromisoformat(p.reference_date) if p.reference_date else None
+            period = reasoning.temporal(temporal_question, reference)
             unresolved = period is None and reasoning.has_time(temporal_question)
             src = _producer(spec, nid, "candidates")[0]
             revisions = {cid: str(art.corpus[cid].meta.get("revision_id", "")) for cid, _ in results[src]}
