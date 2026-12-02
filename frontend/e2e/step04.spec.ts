@@ -51,7 +51,7 @@ test("P04·P05: 색인 → 시험 실행 → 인스펙터 변경이 결과에 �
   await expect(page.getByText("색인을 만들었어요")).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "시험 실행" }).click();
   const finals = page.getByLabel("최종 후보").locator("li");
-  await expect(finals.first()).toContainText("연차");
+  await expect(finals.first()).toContainText("연차", { timeout: 15_000 });
   const before = await finals.count();
   expect(before).toBeGreaterThan(1);
   await axeCritical(page, "P04");

@@ -150,3 +150,9 @@ def leaks(pid: str, did: str, s: DB) -> dict[str, Any]:
 @router.post("/projects/{pid}/datasets/{did}:freeze")
 def freeze(pid: str, did: str, s: DB) -> dict[str, Any]:
     return {"data": svc.freeze(s, pid, did)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate")
+def generate(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    """규칙 기반 빈칸형 질문 초안 생성(LLM 없음). 만든 문항은 draft — 검수해야 평가에 들어간다."""
+    return {"data": svc.generate_questions(s, pid, did, body.get("snapshot_id"), int(body.get("count", 10)))}

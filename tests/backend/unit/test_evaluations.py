@@ -90,7 +90,7 @@ def test_preflight_blockers(client: TestClient, app):
     p2 = pf(
         client, pid, dataset_id=did, version_id=vid, metrics=["recall", "abstention_accuracy", "faithfulness_judge"]
     )
-    assert {"METRIC_NEEDS_ANSWER", "METRIC_UNAVAILABLE"} <= codes(p2)
+    assert {"METRIC_NEEDS_ANSWER", "JUDGE_REQUIRED"} <= codes(p2)
     r = client.post(f"/api/v1/projects/{pid}/evaluations", json={"dataset_id": did})
     assert r.status_code == 409 and r.json()["error"]["code"] == "EVAL_BLOCKED"  # 차단되면 Job 없음
     empty = client.post(f"/api/v1/projects/{pid}/datasets", json={"name": "빈 셋"}).json()["data"]["id"]
