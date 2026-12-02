@@ -23,7 +23,7 @@ const PROJECT_NAV: { group: string; items: { path: string; label: string; step?:
   {
     group: "품질",
     items: [
-      { path: "datasets", label: "평가셋", step: "STEP 06" },
+      { path: "datasets", label: "평가셋" },
       { path: "evaluations", label: "평가", step: "STEP 06" },
       { path: "experiments", label: "실험", step: "STEP 07" },
       { path: "optimize", label: "자동 최적화", step: "STEP 09" },
