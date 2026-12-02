@@ -151,7 +151,9 @@ def test_incomplete_candidates_cannot_be_compared_or_applied(client: TestClient,
     base = f"/api/v1/projects/{pid}/experiments/{exp.json()['data']['id']}"
     a = client.post(f"{base}/candidates", json={"version_id": x["v1"]}).json()["data"]
     b = client.post(f"{base}/candidates", json={"version_id": x["v2"]}).json()["data"]
-    assert client.post(f"/api/v1/jobs/{b['job_id']}:cancel").is_success
+    rows = client.get(base).json()["data"]["candidates"]
+    b_job = next(c["job_id"] for c in rows if c["id"] == b["candidate_id"])
+    assert client.post(f"/api/v1/jobs/{b_job}:cancel").is_success
     drain(app)
     cmp = client.get(f"{base}/compare", params={"a": a["candidate_id"], "b": b["candidate_id"]})
     assert cmp.status_code == 409 and cmp.json()["error"]["code"] == "CANDIDATE_INCOMPLETE"
