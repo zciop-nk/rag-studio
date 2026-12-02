@@ -58,8 +58,11 @@ class OnnxE5Embedder:
     FILE = "onnx/model_quantized.onnx"
 
     def __init__(
-        self, revision: str | None = None, cache_dir: str | None = None,
-        local_dir: Path | None = None, batch_size: int = 32,
+        self,
+        revision: str | None = None,
+        cache_dir: str | None = None,
+        local_dir: Path | None = None,
+        batch_size: int = 32,
     ) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download

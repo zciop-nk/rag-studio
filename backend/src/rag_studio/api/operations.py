@@ -108,8 +108,15 @@ def storage(request: Request) -> dict[str, Any]:
 
     def size(folder: Path) -> int:
         return sum(p.stat().st_size for p in folder.rglob("*") if p.is_file() and not p.is_symlink())
-    return {"data": {"projects": size(root / "projects"), "models": size(root / "models"),
-                     "backups": size(root / "backups"), "disk_free": shutil.disk_usage(root).free}}
+
+    return {
+        "data": {
+            "projects": size(root / "projects"),
+            "models": size(root / "models"),
+            "backups": size(root / "backups"),
+            "disk_free": shutil.disk_usage(root).free,
+        }
+    }
 
 
 @router.post("/storage/cache:clear")

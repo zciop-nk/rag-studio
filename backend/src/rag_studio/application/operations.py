@@ -1,4 +1,5 @@
 """ST04·ST05·ST10: 로컬 상태 실측 및 고정 조건 회귀 검사."""
+
 from __future__ import annotations
 
 import importlib.metadata
@@ -39,8 +40,15 @@ def resources(root: Path) -> dict[str, Any]:
             ram = int(os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"))
     root.mkdir(parents=True, exist_ok=True)
     disk = shutil.disk_usage(root)
-    return {"cpu_threads": os.cpu_count(), "ram_bytes": ram, "gpu": None, "disk_free": disk.free,
-            "concurrent_jobs": 1, "embedding_batch": 32, "memory_limit": None}
+    return {
+        "cpu_threads": os.cpu_count(),
+        "ram_bytes": ram,
+        "gpu": None,
+        "disk_free": disk.free,
+        "concurrent_jobs": 1,
+        "embedding_batch": 32,
+        "memory_limit": None,
+    }
 
 
 def database(db: Database, check: bool = False) -> dict[str, Any]:
@@ -56,8 +64,15 @@ def database(db: Database, check: bool = False) -> dict[str, Any]:
             wal = None
             vector = bool(c.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")).scalar())
             ok = None
-    return {"dialect": db.dialect, "connected": True, "journal_mode": wal, "integrity_ok": ok,
-            "vector_extension": vector, "vector_backend": "numpy", "supported_backends": ["numpy"]}
+    return {
+        "dialect": db.dialect,
+        "connected": True,
+        "journal_mode": wal,
+        "integrity_ok": ok,
+        "vector_extension": vector,
+        "vector_backend": "numpy",
+        "supported_backends": ["numpy"],
+    }
 
 
 def diagnose(db: Database, root: Path, host: str, port: int) -> dict[str, Any]:
@@ -97,9 +112,19 @@ def diagnose(db: Database, root: Path, host: str, port: int) -> dict[str, Any]:
 def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dict[str, Any]:
     a = evaluations.get_evaluation(s, pid, baseline_id)
     b = evaluations.get_evaluation(s, pid, candidate_id)
+
     def condition(e: Any) -> tuple[Any, ...]:
-        return (e.dataset_id, e.split, e.snapshot_id, e.mode, e.k, e.metric_def_version, set(e.case_ids),
-                e.preflight.get("conversation", {}), bool(e.preflight.get("conditions", {}).get("external")))
+        return (
+            e.dataset_id,
+            e.split,
+            e.snapshot_id,
+            e.mode,
+            e.k,
+            e.metric_def_version,
+            set(e.case_ids),
+            e.preflight.get("conversation", {}),
+            bool(e.preflight.get("conditions", {}).get("external")),
+        )
 
     if condition(a) != condition(b) or not a.ended_at or not b.ended_at:
         raise DomainError("REGRESSION_CONDITIONS", "완료된 동일 조건 평가끼리만 비교할 수 있어요", status_code=409)
@@ -114,8 +139,11 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
     worse = []
     compared = 0
     for cid in sorted(before):
-        for key in sorted(set(a.metrics) & set(b.metrics) & {"recall", "hit", "precision", "mrr", "map", "ndcg",
-                                                          "abstention_accuracy", "citation_validity"}):
+        for key in sorted(
+            set(a.metrics)
+            & set(b.metrics)
+            & {"recall", "hit", "precision", "mrr", "map", "ndcg", "abstention_accuracy", "citation_validity"}
+        ):
             old, new = before[cid].values.get(key), after[cid].values.get(key)
             if not old or not new or old.get("value") is None or new.get("value") is None:
                 continue
@@ -124,5 +152,10 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
             compared += 1
             if new["value"] < old["value"]:
                 worse.append({"case_id": cid, "metric": key, "before": old["value"], "after": new["value"]})
-    return {"baseline_id": a.id, "candidate_id": b.id, "compared": compared, "worse": worse,
-            "status": "unmeasured" if not compared else "regression" if worse else "no_regression"}
+    return {
+        "baseline_id": a.id,
+        "candidate_id": b.id,
+        "compared": compared,
+        "worse": worse,
+        "status": "unmeasured" if not compared else "regression" if worse else "no_regression",
+    }

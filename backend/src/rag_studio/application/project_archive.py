@@ -51,7 +51,8 @@ def encode(data: Any) -> bytes:
 
 def tables() -> list[Table]:
     return [
-        t for t in Base.metadata.sorted_tables
+        t
+        for t in Base.metadata.sorted_tables
         if (t.name == "projects" or "project_id" in t.c) and t.name not in EXCLUDED
     ]
 
@@ -63,9 +64,9 @@ def rows_of(s: Session, pid: str) -> dict[str, list[dict[str, Any]]]:
     result = {}
     for t in tables():
         scope = t.c.id if t.name == "projects" else t.c.project_id
-        result[t.name] = [dict(row) for row in s.execute(
-            select(t).where(scope == pid).order_by(*t.primary_key.columns)
-        ).mappings()]
+        result[t.name] = [
+            dict(row) for row in s.execute(select(t).where(scope == pid).order_by(*t.primary_key.columns)).mappings()
+        ]
     return result
 
 
@@ -92,8 +93,11 @@ def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
     if encode(rows_of(s, pid)) != raw:
         raise DomainError("ARCHIVE_CHANGED", "백업 도중 프로젝트가 변경됐어요. 다시 시도하세요", status_code=409)
     manifest = {
-        "format": 1, "project_id": pid, "project_name": rows["projects"][0]["name"],
-        "created_at": datetime.now(UTC).isoformat(), "files": {k: sha(v) for k, v in entries.items()},
+        "format": 1,
+        "project_id": pid,
+        "project_name": rows["projects"][0]["name"],
+        "created_at": datetime.now(UTC).isoformat(),
+        "files": {k: sha(v) for k, v in entries.items()},
     }
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -115,9 +119,10 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
             names = [i.filename for i in infos]
             if len(names) != len(set(names)) or sum(i.file_size for i in infos) > MAX_EXPANDED:
                 raise ValueError("size")
-            if any(n not in ("manifest.json", "rows.json") and not (
-                n.startswith("files/") and SAFE_FILE.fullmatch(n[6:])
-            ) for n in names):
+            if any(
+                n not in ("manifest.json", "rows.json") and not (n.startswith("files/") and SAFE_FILE.fullmatch(n[6:]))
+                for n in names
+            ):
                 raise ValueError("path")
             m = json.loads(z.read("manifest.json"))
             if m["format"] != 1 or set(m["files"]) != set(names) - {"manifest.json"}:
@@ -158,7 +163,14 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
                 raise ValueError("source hash")
         return m, rows, files
     except (
-        zipfile.BadZipFile, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, StorageError
+        zipfile.BadZipFile,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        IndexError,
+        StorageError,
     ) as e:
         raise DomainError("ARCHIVE_INVALID", "파일 형식·해시·프로젝트 참조를 확인하지 못했어요", status_code=422) from e
 
@@ -185,6 +197,7 @@ def _path(path: str, mapping: dict[str, str]) -> str:
     def part(p: str) -> str:
         stem, dot, ext = p.partition(".")
         return mapping.get(stem, stem) + dot + ext
+
     return "/".join(part(p) for p in path.split("/"))
 
 
@@ -233,8 +246,10 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
         local_model = model_library.installed(store.root / "models")
         for idx in rewritten["indexes"]:
             models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
-            if idx["status"] == "ready" and models and (
-                not local_model or any(x.get("revision") != local_model["revision"] for x in models)
+            if (
+                idx["status"] == "ready"
+                and models
+                and (not local_model or any(x.get("revision") != local_model["revision"] for x in models))
             ):
                 idx["status"] = "model_missing"
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -270,8 +285,12 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                 elif rel.startswith("indexes/") and rel.endswith(".json"):
                     obj = json.loads(data)
                     if rel.endswith("corpus.json"):
-                        if any(c["id"] not in chunk_ids or c.get("meta", {}).get("document_id") not in document_ids
-                               or c.get("meta", {}).get("revision_id") not in revision_ids for c in obj):
+                        if any(
+                            c["id"] not in chunk_ids
+                            or c.get("meta", {}).get("document_id") not in document_ids
+                            or c.get("meta", {}).get("revision_id") not in revision_ids
+                            for c in obj
+                        ):
                             raise ValueError("foreign corpus")
                     elif not set(obj["doc_ids"]) <= chunk_ids:
                         raise ValueError("foreign index")
@@ -286,12 +305,14 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                     if "id" in t.c and not isinstance(t.c.id.type, Integer):
                         foreign_ids.update(s.scalars(select(t.c.id)))
                 foreign_ids -= set(mapping)
+
                 def check_refs(v: Any, key: str = "") -> None:
                     if key in TEXT_KEYS:
                         return
-                    if isinstance(v, str) and (v in foreign_ids or (
-                        key in ("storage_key", "partial_ref") and foreign_ids.intersection(v.split("/"))
-                    )):
+                    if isinstance(v, str) and (
+                        v in foreign_ids
+                        or (key in ("storage_key", "partial_ref") and foreign_ids.intersection(v.split("/")))
+                    ):
                         raise ValueError("cross-project reference")
                     if isinstance(v, list):
                         for item in v:
@@ -299,6 +320,7 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                     if isinstance(v, dict):
                         for k, item in v.items():
                             check_refs(item, k)
+
                 check_refs(rewritten)
                 # 이미 존재하는 다른 프로젝트의 ID를 참조하지 않도록 모든 PK를 새로 발급했다.
                 for t in tables():
@@ -319,8 +341,9 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
             shutil.rmtree(dest, ignore_errors=True)
         if isinstance(e, DomainError):
             raise
-        raise DomainError("ARCHIVE_IMPORT_FAILED", "프로젝트를 가져오지 못했어요. 기존 자료는 유지돼요",
-                          status_code=422) from e
+        raise DomainError(
+            "ARCHIVE_IMPORT_FAILED", "프로젝트를 가져오지 못했어요. 기존 자료는 유지돼요", status_code=422
+        ) from e
 
 
 def backup(s: Session, store: LocalFileStore, pid: str) -> dict[str, Any]:
@@ -337,8 +360,14 @@ def backup(s: Session, store: LocalFileStore, pid: str) -> dict[str, Any]:
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
-    return {"id": bid, "project_id": pid, "project_name": manifest["project_name"],
-            "created_at": manifest["created_at"], "size": len(raw), "sha256": sha(raw)}
+    return {
+        "id": bid,
+        "project_id": pid,
+        "project_name": manifest["project_name"],
+        "created_at": manifest["created_at"],
+        "size": len(raw),
+        "sha256": sha(raw),
+    }
 
 
 def backup_path(store: LocalFileStore, bid: str) -> Path:
@@ -356,9 +385,25 @@ def list_backups(store: LocalFileStore) -> list[dict[str, Any]]:
         try:
             raw = p.read_bytes()
             m, _, _ = read(raw)
-            out.append({"id": p.stem, "project_id": m["project_id"], "project_name": m["project_name"],
-                        "created_at": m["created_at"], "size": len(raw), "sha256": sha(raw)})
+            out.append(
+                {
+                    "id": p.stem,
+                    "project_id": m["project_id"],
+                    "project_name": m["project_name"],
+                    "created_at": m["created_at"],
+                    "size": len(raw),
+                    "sha256": sha(raw),
+                }
+            )
         except DomainError:
-            out.append({"id": p.stem, "project_id": None, "project_name": "손상된 백업",
-                        "created_at": None, "size": p.stat().st_size, "sha256": None})
+            out.append(
+                {
+                    "id": p.stem,
+                    "project_id": None,
+                    "project_name": "손상된 백업",
+                    "created_at": None,
+                    "size": p.stat().st_size,
+                    "sha256": None,
+                }
+            )
     return sorted(out, key=lambda x: x["created_at"] or "", reverse=True)

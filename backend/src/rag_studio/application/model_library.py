@@ -1,4 +1,5 @@
 """ST03: Studio 전용 모델 파일, revision·SHA256 및 실제 사용처."""
+
 from __future__ import annotations
 
 import hashlib
@@ -56,25 +57,30 @@ def uses(s: Session) -> list[dict[str, Any]]:
     for idx in s.scalars(select(IndexRow)):
         if _contains(idx.offline_spec) or any(m.get("model_id") == MODEL_ID for m in idx.models):
             by.setdefault(idx.project_id, {"drafts": [], "versions": [], "indexes": []})["indexes"].append(
-                {"id": idx.id, "status": idx.status, "revisions": [
-                    m.get("revision") for m in idx.models if m.get("model_id") == MODEL_ID
-                ]}
+                {
+                    "id": idx.id,
+                    "status": idx.status,
+                    "revisions": [m.get("revision") for m in idx.models if m.get("model_id") == MODEL_ID],
+                }
             )
     return [{"project_id": pid, "name": names.get(pid, pid), **value} for pid, value in sorted(by.items())]
 
 
 def _contains(spec: dict[str, Any]) -> bool:
     return any(
-        n.get("type") == "index.dense" and n.get("params", {}).get("embedder") == MODEL
-        for n in spec.get("nodes", [])
+        n.get("type") == "index.dense" and n.get("params", {}).get("embedder") == MODEL for n in spec.get("nodes", [])
     )
 
 
 def info(s: Session, root: Path) -> dict[str, Any]:
     meta = installed(root)
     return {
-        "id": MODEL, "name": "Multilingual E5 Small (ONNX Q8)", "repository": OnnxE5Embedder.REPO,
-        "status": "installed" if meta else "missing", "artifact": meta, "usage": uses(s),
+        "id": MODEL,
+        "name": "Multilingual E5 Small (ONNX Q8)",
+        "repository": OnnxE5Embedder.REPO,
+        "status": "installed" if meta else "missing",
+        "artifact": meta,
+        "usage": uses(s),
         "test_model": "hash-bigram — 다운로드 없음, 의미 이해 없음",
     }
 
@@ -103,8 +109,12 @@ def download(root: Path) -> dict[str, Any]:
                 shutil.copyfile(cached, target)
                 entries[name] = {"size": target.stat().st_size, "sha256": digest(target)}
             card = model_info.card_data
-            data = {"revision": revision, "license": getattr(card, "license", None), "files": entries,
-                    "size": sum(x["size"] for x in entries.values())}
+            data = {
+                "revision": revision,
+                "license": getattr(card, "license", None),
+                "files": entries,
+                "size": sum(x["size"] for x in entries.values()),
+            }
             (stage / "manifest.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             dest = root / MODEL
             if dest.exists():
@@ -112,8 +122,12 @@ def download(root: Path) -> dict[str, Any]:
             stage.rename(dest)
             return data
     except Exception as e:
-        raise DomainError("MODEL_DOWNLOAD_FAILED", "모델을 설치하지 못했어요. 네트워크·디스크를 확인하세요",
-                          retryable=True, status_code=503) from e
+        raise DomainError(
+            "MODEL_DOWNLOAD_FAILED",
+            "모델을 설치하지 못했어요. 네트워크·디스크를 확인하세요",
+            retryable=True,
+            status_code=503,
+        ) from e
 
 
 def ensure_idle(s: Session) -> None:

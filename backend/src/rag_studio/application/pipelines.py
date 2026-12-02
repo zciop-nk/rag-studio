@@ -73,9 +73,7 @@ def _embedder(name: str) -> Embedder:
         meta = model_library.installed(_model_root, verify=True)
         if meta is None:
             raise ValueError("모델을 설치하거나 해시를 확인하세요")
-        return get_embedder(
-            name, revision=meta["revision"], local_dir=_model_root / name, batch_size=_embedding_batch
-        )
+        return get_embedder(name, revision=meta["revision"], local_dir=_model_root / name, batch_size=_embedding_batch)
     return get_embedder(name)
 
 

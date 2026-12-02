@@ -75,18 +75,24 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
     assert new != pid
     assert imported["archive_sha256"] == project_archive.sha(raw)
     with app.state.db.session() as s:
+
         def hashes(p):
             return sorted(r.sha256 for r in s.scalars(select(DocumentRevision).where(DocumentRevision.project_id == p)))
+
         assert hashes(pid) == hashes(new)
         a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
         b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
         assert a.content_hash == b.content_hash and a.id != b.id
     out = data(client.post(f"/api/v1/projects/{new}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
     assert out["status"] == "ok"
+
     def ranks(result):
         return [[(c["rank"], c["text"], c["score"]) for c in st["candidates"]] for st in result["stages"]]
+
     assert ranks(out) == ranks(original)
-    assert client.get(f"/api/v1/projects/{new}/sources/{data(client.get(base + '/sources'))[0]['id']}").status_code == 404
+    assert (
+        client.get(f"/api/v1/projects/{new}/sources/{data(client.get(base + '/sources'))[0]['id']}").status_code == 404
+    )
     assert data(client.get(f"/api/v1/projects/{new}"))["budget_limit"] == 0
 
 
@@ -130,9 +136,13 @@ def test_models_usage_hash_delete_and_reinstall(client: TestClient, app, monkeyp
     fixture = tmp_path / "fixture.bin"
     fixture.write_bytes(b"STEP12 hash fixture")
     revision = "a" * 40
-    monkeypatch.setattr(model_library, "HfApi", lambda: SimpleNamespace(
-        model_info=lambda *args, **kw: SimpleNamespace(sha=revision, card_data=SimpleNamespace(license="fixture"))
-    ))
+    monkeypatch.setattr(
+        model_library,
+        "HfApi",
+        lambda: SimpleNamespace(
+            model_info=lambda *args, **kw: SimpleNamespace(sha=revision, card_data=SimpleNamespace(license="fixture"))
+        ),
+    )
     monkeypatch.setattr(model_library, "hf_hub_download", lambda *args, **kw: str(fixture))
     assert client.post("/api/v1/models/onnx.e5_small_q8:download", json={"confirm": False}).status_code == 422
     d = data(client.post("/api/v1/models/onnx.e5_small_q8:download", json={"confirm": True}))
@@ -141,9 +151,18 @@ def test_models_usage_hash_delete_and_reinstall(client: TestClient, app, monkeyp
     assert data(client.post("/api/v1/models/onnx.e5_small_q8:verify"))["valid"]
     with app.state.db.session() as s:
         sn = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
-        s.add(IndexRow(id="idx_fixture", project_id=pid, snapshot_id=sn.id, offline_hash="a" * 64,
-                       offline_spec=pipelines.guided_template(), status="ready",
-                       models=[{"model_id": model_library.MODEL_ID, "revision": revision}], chunk_count=1))
+        s.add(
+            IndexRow(
+                id="idx_fixture",
+                project_id=pid,
+                snapshot_id=sn.id,
+                offline_hash="a" * 64,
+                offline_spec=pipelines.guided_template(),
+                status="ready",
+                models=[{"model_id": model_library.MODEL_ID, "revision": revision}],
+                chunk_count=1,
+            )
+        )
     assert data(client.get("/api/v1/models"))["usage"][0]["indexes"][0]["id"] == "idx_fixture"
     root = app.state.settings.data_dir / "models"
     (root / model_library.MODEL / "tokenizer.json").write_bytes(b"bad")
@@ -196,4 +215,9 @@ def test_regression_from_real_evaluations(client: TestClient, app):
     r = data(client.post(base + "/regression", json={"baseline_id": ids[0], "candidate_id": ids[1]}))
     assert {"case_id": case_id, "metric": "recall", "before": 1.0, "after": 0.0} in r["worse"]
     other = data(client.post("/api/v1/projects", json={"name": "다른 프로젝트"}))["id"]
-    assert client.post(f"/api/v1/projects/{other}/regression", json={"baseline_id": ids[0], "candidate_id": ids[1]}).status_code == 404
+    assert (
+        client.post(
+            f"/api/v1/projects/{other}/regression", json={"baseline_id": ids[0], "candidate_id": ids[1]}
+        ).status_code
+        == 404
+    )
