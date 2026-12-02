@@ -402,6 +402,11 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
         if len(roots) != 1:
             issues.append({"node": None, "code": "ROOT_COUNT", "message": f"{root} 노드는 하나씩 필요해요"})
     answers = [n for n in spec.nodes if REGISTRY.get(n.type) and REGISTRY[n.type].output == "answer"]
+    terminal_count = sum(REGISTRY.get(n.type) is not None and REGISTRY[n.type].output == "candidates" for n in outs)
+    if not answers and terminal_count > 1:
+        issues.append(
+            {"node": None, "code": "OUTPUT_MULTIPLE", "message": "최종 후보가 여러 갈래예요 — 결합하거나 하나로 연결하세요"}
+        )
     if len(answers) > 1:
         issues.append({"node": answers[1].id, "code": "ANSWER_MULTIPLE", "message": "답변 노드는 하나만 둘 수 있어요"})
     return issues

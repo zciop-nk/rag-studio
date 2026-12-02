@@ -82,9 +82,12 @@ def test_template_export_import_hash_roundtrip_and_copy(client, app):
     assert draft(client, new)["config_hash"] == t["config_hash"]
     for path in ("sources", "snapshots", "datasets", "evaluations", "indexes"):
         assert data(client.get(f"/api/v1/projects/{new}/{path}")) == []
-    assert client.post(f"/api/v1/projects/{new}/templates", json={
-        "name": "타 프로젝트 버전", "version_id": v["id"]
-    }).status_code == 404
+    assert (
+        client.post(
+            f"/api/v1/projects/{new}/templates", json={"name": "타 프로젝트 버전", "version_id": v["id"]}
+        ).status_code
+        == 404
+    )
     assert draft(client, pid)["spec"]["nodes"][0]["params"]["snapshot_id"] == sid
     # 새 프로젝트에서도 실제 색인·질의가 가능하다.
     other = f"/api/v1/projects/{new}"
@@ -140,6 +143,11 @@ def test_graph_rejects_cycles_ports_and_duplicates(client):
     multiple["lanes"]["online"].append("q2")
     multiple["edges"] += [["q", "q2"], ["q2", "bm25"]]
     assert "PORT_MULTIPLE" in {i["code"] for i in validate_spec(PipelineSpec.model_validate(multiple))}
+    ambiguous = copy.deepcopy(spec)
+    ambiguous["nodes"] = [n for n in ambiguous["nodes"] if n["id"] != "fuse"]
+    ambiguous["edges"] = [e for e in ambiguous["edges"] if "fuse" not in e]
+    ambiguous["lanes"]["online"].remove("fuse")
+    assert "OUTPUT_MULTIPLE" in {i["code"] for i in validate_spec(PipelineSpec.model_validate(ambiguous))}
     dup = copy.deepcopy(spec)
     dup["edges"].append(dup["edges"][0])
     assert client.put(base + "/draft", json=dup).status_code == 422
@@ -149,7 +157,9 @@ def test_graph_rejects_cycles_ports_and_duplicates(client):
 def test_portable_strips_document_and_provider_references():
     spec = pipelines.guided_template("hash")
     spec["nodes"][0]["params"]["snapshot_id"] = "snap_original"
-    spec["nodes"].append({"id": "answer", "type": "answer.llm", "params": {"provider_id": "private", "model": "private-model"}})
+    spec["nodes"].append(
+        {"id": "answer", "type": "answer.llm", "params": {"provider_id": "private", "model": "private-model"}}
+    )
     spec["lanes"]["online"].append("answer")
     spec["edges"] += [["q", "answer"], ["fuse", "answer"]]
     clean, warnings = templates.portable(spec)
