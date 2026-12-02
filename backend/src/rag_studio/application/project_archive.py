@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
-
 import hashlib
 import io
 import json
@@ -11,6 +9,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any

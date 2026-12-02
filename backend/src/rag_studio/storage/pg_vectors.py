@@ -38,8 +38,10 @@ def populate(s: Session, store: FileStore, pid: str, index_id: str, models: list
         ]
         if rows:
             s.execute(
-                text("INSERT INTO rag_vectors(project_id,index_id,node_id,chunk_id,ordinal,embedding) "
-                     "VALUES(:p,:i,:n,:c,:o,CAST(:v AS vector))"),
+                text(
+                    "INSERT INTO rag_vectors(project_id,index_id,node_id,chunk_id,ordinal,embedding) "
+                    "VALUES(:p,:i,:n,:c,:o,CAST(:v AS vector))"
+                ),
                 rows,
             )
 
@@ -64,9 +66,11 @@ class RemoteIndex(VectorIndex):
         q = vector(embedder.embed([query], kind="query")[0])
         with self.db.session() as s:
             rows = s.execute(
-                text("SELECT chunk_id, -(embedding <#> CAST(:q AS vector)) AS score "
-                     "FROM rag_vectors WHERE project_id=:p AND index_id=:i AND node_id=:n "
-                     "ORDER BY embedding <#> CAST(:q AS vector), ordinal"),
+                text(
+                    "SELECT chunk_id, -(embedding <#> CAST(:q AS vector)) AS score "
+                    "FROM rag_vectors WHERE project_id=:p AND index_id=:i AND node_id=:n "
+                    "ORDER BY embedding <#> CAST(:q AS vector), ordinal"
+                ),
                 {"p": self.pid, "i": self.index_id, "n": self.node, "q": q},
             ).all()
         if len(rows) != len(self.ids) or {r[0] for r in rows} != set(self.ids):

@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import json
 import os
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,19 +39,23 @@ def measure(db: Database, files: FileStore | None) -> list[dict[str, Any]]:
         except Exception:
             pass
         if isinstance(files, BlobFileStore):
-            try:
+            with suppress(Exception):
                 blob_size = files.usage_bytes()
-            except Exception:
-                pass
     measured_at = datetime.now(UTC).isoformat()
     return [
-        {"metric": key, "used": used, "limit": limit, "unit": unit,
-         "source": source if used is not None else None, "measured_at": measured_at if used is not None else None,
-         "warning": warning(used, limit)}
+        {
+            "metric": key,
+            "used": used,
+            "limit": limit,
+            "unit": unit,
+            "source": source if used is not None else None,
+            "measured_at": measured_at if used is not None else None,
+            "warning": warning(used, limit),
+        }
         for key, used, limit, unit, source in (
             ("active_cpu", None, None, "seconds", "Vercel"),
             ("blob_storage", blob_size, 1_000_000_000 if db.remote else None, "bytes", "Blob 목록 합계(추정)"),
-            ("database", database_size, 1_000_000_000 if db.remote else None, "bytes", "pg_database_size(추정)"),
+            ("database", database_size, None, "bytes", "pg_database_size(추정)"),
         )
     ]
 
@@ -79,12 +84,12 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
     # Do not back up reusable owner sessions or login counters.
     stamp = datetime.now(UTC).strftime("%Y-%m-%d")
     rel = f"backups/{stamp}.json.gz"
-    with db.engine.connect().execution_options(isolation_level="REPEATABLE READ") as c:
-        with c.begin():
-            rows = {
-                t.name: [dict(r) for r in c.execute(select(t).order_by(*t.primary_key.columns)).mappings()]
-                for t in Base.metadata.sorted_tables if t.name not in OMIT
-            }
+    with db.engine.connect().execution_options(isolation_level="REPEATABLE READ") as c, c.begin():
+        rows = {
+            t.name: [dict(r) for r in c.execute(select(t).order_by(*t.primary_key.columns)).mappings()]
+            for t in Base.metadata.sorted_tables
+            if t.name not in OMIT
+        }
     rows["app_settings"] = [r for r in rows.get("app_settings", []) if not str(r.get("section", "")).startswith("up_")]
     data = gzip.compress(encode({"format": 1, "date": stamp, "tables": rows}), mtime=0)
     if len(data) > MAX_BACKUP:
@@ -92,8 +97,14 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
     store.put(OPS, rel, data)
     if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
         raise ValueError("백업 해시 불일치")
-    meta = {"date": stamp, "path": rel, "sha256": sha(data), "size": len(data),
-            "kind": "logical_metadata", "restore_verified": False}
+    meta = {
+        "date": stamp,
+        "path": rel,
+        "sha256": sha(data),
+        "size": len(data),
+        "kind": "logical_metadata",
+        "restore_verified": False,
+    }
     store.put(OPS, "backups/latest.json", encode(meta))
     files = sorted(x for x in store.list(OPS, "backups/") if x.endswith(".json.gz"))
     for old in files[:-3]:

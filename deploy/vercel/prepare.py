@@ -18,10 +18,16 @@ def prepare(target: Path) -> None:
     for name in ("vercel.json", "package.json"):
         shutil.copy2(src / name, target / name)
     shutil.copytree(src / "api", target / "api", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(ROOT / "backend" / "src" / "rag_studio", target / "rag_studio",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    shutil.copytree(ROOT / "frontend", target / "frontend",
-                    ignore=shutil.ignore_patterns("node_modules", "dist", "test-results", "playwright-report", ".env*"))
+    shutil.copytree(
+        ROOT / "backend" / "src" / "rag_studio",
+        target / "rag_studio",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    shutil.copytree(
+        ROOT / "frontend",
+        target / "frontend",
+        ignore=shutil.ignore_patterns("node_modules", "dist", "test-results", "playwright-report", ".env*"),
+    )
     shutil.copytree(ROOT / "design", target / "design")
     shutil.copy2(ROOT / "docs" / "glossary.yaml", target / "rag_studio" / "glossary.yaml")
     locked = subprocess.check_output(

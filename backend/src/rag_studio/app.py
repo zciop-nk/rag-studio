@@ -128,8 +128,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message = "찾을 수 없어요" if exc.status_code == 404 else str(exc.detail)
         return _error(request, exc.status_code, code, message)
 
-    from .api import deployment as deployment_api
     from .api import datasets as datasets_api
+    from .api import deployment as deployment_api
     from .api import evaluations as evaluations_api
     from .api import experiments as experiments_api
     from .api import exports as exports_api

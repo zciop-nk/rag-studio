@@ -1,7 +1,7 @@
 """소유자 세션·실패 잠금·접근 기록."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0016"
 down_revision = "0015"

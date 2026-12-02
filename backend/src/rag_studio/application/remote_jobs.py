@@ -28,8 +28,8 @@ def _finish(s: Session, job: Job, ev: EvaluationRow) -> None:
     report = evaluations.summary(s, ev)
     ev.results, ev.ended_at = report["metrics"], jobs.now()
     job.ended_at = jobs.now()
-    job.status = "failed" if job.failed_items >= max(job.progress_total, 1) else (
-        "partial" if job.failed_items else "succeeded"
+    job.status = (
+        "failed" if job.failed_items >= max(job.progress_total, 1) else ("partial" if job.failed_items else "succeeded")
     )
     s.add(JobEvent(job_id=job.id, project_id=job.project_id, type="status", message=job.status))
 
@@ -51,8 +51,12 @@ def advance(db: Database, files: FileStore, jid: str) -> dict[str, Any]:
         # Remote execution currently supports deterministic retrieval only; do not retry paid calls after a crash.
         if ev.mode != "retrieve" or any(m in evaluations.JUDGE_METRICS for m in ev.metrics):
             job.status, job.ended_at = "failed", jobs.now()
-            job.error = {"code": "REMOTE_LOCAL_REQUIRED", "message": "원격에서는 검색 평가만 지원해요",
-                         "retryable": False, "stage": "evaluation"}
+            job.error = {
+                "code": "REMOTE_LOCAL_REQUIRED",
+                "message": "원격에서는 검색 평가만 지원해요",
+                "retryable": False,
+                "stage": "evaluation",
+            }
             return {"job_id": jid, "status": job.status}
         existing = list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == ev.id)))
         done = {r.case_id for r in existing}
@@ -85,9 +89,15 @@ def advance(db: Database, files: FileStore, jid: str) -> dict[str, Any]:
             done_keys=[cid for cid in ev.case_ids if cid in done],
         )
         s.merge(checkpoint)
-        s.add(JobEvent(job_id=job.id, project_id=job.project_id, type="progress",
-                       message=f"{len(done)} / {len(ev.case_ids)}",
-                       data={"done": len(done), "total": len(ev.case_ids)}))
+        s.add(
+            JobEvent(
+                job_id=job.id,
+                project_id=job.project_id,
+                type="progress",
+                message=f"{len(done)} / {len(ev.case_ids)}",
+                data={"done": len(done), "total": len(ev.case_ids)},
+            )
+        )
         if len(done) == len(ev.case_ids):
             _finish(s, job, ev)
         return {"job_id": jid, "status": job.status, "done": len(done), "total": len(ev.case_ids)}

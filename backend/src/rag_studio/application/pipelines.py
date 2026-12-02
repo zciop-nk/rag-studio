@@ -338,8 +338,9 @@ def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
     if isinstance(files, BlobFileStore) and files.db is not None:
         from ..storage.pg_vectors import RemoteIndex
 
-        art.dense = {nid: RemoteIndex.from_index(idx, files.db, row.project_id, row.id, nid)
-                     for nid, idx in art.dense.items()}
+        art.dense = {
+            nid: RemoteIndex.from_index(idx, files.db, row.project_id, row.id, nid) for nid, idx in art.dense.items()
+        }
     return art
 
 

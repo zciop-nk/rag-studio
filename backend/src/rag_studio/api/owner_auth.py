@@ -84,7 +84,7 @@ def install(app: FastAPI) -> None:
     @app.middleware("http")
     async def gate(request: Request, call_next):  # type: ignore[no-untyped-def]
         path = request.url.path
-        if app.state.settings.mode != Mode.VERCEL or not path.startswith(ROOT):
+        if app.state.settings.mode != Mode.VERCEL or not (path == "/api" or path.startswith("/api/")):
             return await call_next(request)
         # 크론은 라우트에서 독립적인 CRON_SECRET을 검사한다.
         if path == ROOT + "/backups:cron":
@@ -106,7 +106,7 @@ def install(app: FastAPI) -> None:
                 csrf = request.headers.get("x-csrf-token", "")
                 if not origin_ok(request) or not csrf or not hmac.compare_digest(digest(csrf), row.csrf_digest):
                     return fail(403, "CSRF", "요청을 다시 확인해 주세요")
-                if mobile(request) and path != ROOT + "/auth/logout":
+                if (mobile(request) or row.device == "휴대폰") and path != ROOT + "/auth/logout":
                     return fail(403, "MOBILE_READ_ONLY", "휴대폰에서는 결과와 이력만 읽을 수 있어요")
             request.state.owner_sid = row.id
             if now() - aware(row.last_seen) > timedelta(minutes=5):
@@ -121,8 +121,14 @@ def install(app: FastAPI) -> None:
             with app.state.db.session() as s:
                 row = s.get(OwnerSession, digest(request.cookies[COOKIE]))
                 valid = bool(row and row.revoked_at is None and aware(row.expires_at) > now())
-        return {"data": {"mode": app.state.settings.mode.value, "authenticated": valid,
-                         "configured": configured() if remote else True, "read_only": remote and mobile(request)}}
+        return {
+            "data": {
+                "mode": app.state.settings.mode.value,
+                "authenticated": valid,
+                "configured": configured() if remote else True,
+                "read_only": remote and mobile(request),
+            }
+        }
 
     @app.post(ROOT + "/auth/session")
     def login(body: Login, request: Request):
@@ -153,8 +159,14 @@ def install(app: FastAPI) -> None:
                 old.revoked_at = current
             token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             duration = timedelta(days=30) if body.remember else timedelta(hours=8)
-            s.add(OwnerSession(id=digest(token), csrf_digest=digest(csrf),
-                               device="휴대폰" if mobile(request) else "데스크톱", expires_at=current + duration))
+            s.add(
+                OwnerSession(
+                    id=digest(token),
+                    csrf_digest=digest(csrf),
+                    device="휴대폰" if mobile(request) else "데스크톱",
+                    expires_at=current + duration,
+                )
+            )
             s.add(AuthEvent(kind="login_success"))
         response = JSONResponse({"data": {"authenticated": True}}, headers={"Cache-Control": "no-store"})
         age = int(duration.total_seconds()) if body.remember else None
@@ -167,21 +179,35 @@ def install(app: FastAPI) -> None:
         if app.state.settings.mode != Mode.VERCEL:
             return {"data": []}
         with app.state.db.session() as s:
-            return {"data": [{"id": x.id, "device": x.device, "created_at": x.created_at,
-                              "last_seen": x.last_seen, "expires_at": x.expires_at,
-                              "current": x.id == request.state.owner_sid}
-                             for x in s.scalars(select(OwnerSession).where(
-                                 OwnerSession.revoked_at.is_(None), OwnerSession.expires_at > now()
-                             ).order_by(OwnerSession.last_seen.desc()))]}
+            return {
+                "data": [
+                    {
+                        "id": x.id,
+                        "device": x.device,
+                        "created_at": x.created_at,
+                        "last_seen": x.last_seen,
+                        "expires_at": x.expires_at,
+                        "current": x.id == request.state.owner_sid,
+                    }
+                    for x in s.scalars(
+                        select(OwnerSession)
+                        .where(OwnerSession.revoked_at.is_(None), OwnerSession.expires_at > now())
+                        .order_by(OwnerSession.last_seen.desc())
+                    )
+                ]
+            }
 
     @app.get(ROOT + "/auth/events")
     def events() -> dict[str, Any]:
         if app.state.settings.mode != Mode.VERCEL:
             return {"data": []}
         with app.state.db.session() as s:
-            return {"data": [{"kind": x.kind, "created_at": x.created_at} for x in s.scalars(
-                select(AuthEvent).order_by(AuthEvent.id.desc()).limit(50)
-            )]}
+            return {
+                "data": [
+                    {"kind": x.kind, "created_at": x.created_at}
+                    for x in s.scalars(select(AuthEvent).order_by(AuthEvent.id.desc()).limit(50))
+                ]
+            }
 
     @app.delete(ROOT + "/auth/sessions/{sid}")
     def revoke(sid: str):
