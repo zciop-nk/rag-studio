@@ -86,7 +86,7 @@ test("P12: 실행 전 점검(분모·차단 사유) → 실행 · P13: 분모가
   await drawer.getByLabel("split", { exact: true }).selectOption("test");
   await expect(drawer.getByText(/test split은 최종 평가예요/)).toBeVisible();
   await expect(drawer.getByRole("button", { name: "평가 실행" })).toBeDisabled();
-  await drawer.getByLabel("split", { exact: true }).selectOption({ label: "전체(검수 완료)" });
+  await drawer.getByLabel("split", { exact: true }).selectOption({ label: "전체(검수 완료 · test 제외)" });
 
   await drawer.getByRole("radio", { name: "답변까지" }).click();
   await expect(drawer.getByRole("button", { name: /보류 정확도/ })).toHaveAttribute("aria-pressed", "true");

@@ -32,7 +32,7 @@ from ..storage.models_data import (
     RunRow,
     Snapshot,
 )
-from . import budget, datasets, jobs, query
+from . import budget, datasets, final_test, jobs, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
 ANSWER_METRICS = ("abstention_accuracy", "citation_validity")
@@ -61,7 +61,9 @@ def _version(s: Session, pid: str, version_id: str | None) -> PipelineVersion | 
 
 def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
     return [
-        c for c in datasets.cases_of(s, did) if c.review_status == "reviewed" and (split is None or c.split == split)
+        c
+        for c in datasets.cases_of(s, did)
+        if c.review_status == "reviewed" and (c.split != "test" if split is None else c.split == split)
     ]
 
 
@@ -103,8 +105,18 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     cases = _cases(s, d.id, split)
     if not cases:
         blockers.append(_block("NO_CASES", "검수 완료된 문항이 없어요 — 평가셋에서 검수를 먼저 마치세요"))
-    if split == "test" and not body.get("confirm_final"):
-        blockers.append(_block("FINAL_CONFIRM_REQUIRED", "test split은 최종 평가예요 — 한 번 더 확인하고 실행하세요"))
+    if split == "test":
+        if body.get("confirm_final") is not True:
+            blockers.append(
+                _block("FINAL_CONFIRM_REQUIRED", "test split은 최종 평가예요 — 한 번 더 확인하고 실행하세요")
+            )
+        if not d.frozen:
+            blockers.append(_block("FINAL_DATASET_UNFROZEN", "최종 평가에는 잠긴 평가셋 버전이 필요해요"))
+        state = final_test.status(s, d, cases)["state"]
+        if state in ("used", "exposed"):
+            blockers.append(_block("FINAL_TEST_USED", "이미 접수·평가된 test 질문이에요 — 새로운 test 세트를 만드세요"))
+    elif final_test.used_question_hashes(s, pid, final_test.hashes(cases)):
+        blockers.append(_block("FINAL_TEST_USED", "최종 평가에 예약된 질문이 포함되어 있어요 — 다른 문항을 사용하세요"))
 
     v = _version(s, pid, body.get("version_id"))
     target = snap_id = index_id = config_hash = None
@@ -181,6 +193,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "judge": judge_cfg,
         },
         "case_ids": [c.id for c in cases],
+        "question_hashes": sorted(final_test.hashes(cases)),
         "eligible_counts": counts,
         "est_time_s": round(len(cases) * _seconds_per_case(s, pid), 1),
         "est_time_is_estimate": True,
@@ -236,6 +249,7 @@ def _cost_check(
 
 
 def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, str]:
+    final_test.lock(s)
     pf = preflight(s, pid, body)
     if pf["blockers"]:
         raise DomainError(
@@ -264,6 +278,8 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, s
     )
     s.add(ev)
     s.flush()
+    if ev.split == "test":
+        final_test.reserve(s, ev, set(pf["question_hashes"]))
     job = jobs.submit(
         s, pid, "evaluation.run", {"evaluation_id": ev.id, "confirm_cost": body.get("confirm_cost") is True}
     )
@@ -499,6 +515,8 @@ def _run(ctx: jobs.JobContext) -> None:
     with ctx.db.session() as s:
         ev = s.get(EvaluationRow, eid)
         assert ev is not None
+        if ev.split == "test" and ev.job_id != ctx.job_id:
+            raise DomainError("FINAL_TEST_USED", "최종 평가는 다시 실행할 수 없어요", status_code=409)
         ev.job_id = ctx.job_id
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
@@ -584,6 +602,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "executed": len(rows),
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
+        "final": ev.split == "test",
         "cost": {
             **budget.evaluation_cost(s, ev.id),
             "max_cost": ev.limits.get("max_cost"),
@@ -606,7 +625,10 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
                     EvaluationRow.id != ev.id,
                 )
             )
-            if e.split == ev.split and e.k == ev.k and e.metric_def_version == ev.metric_def_version
+            if e.split == ev.split
+            and e.k == ev.k
+            and e.metric_def_version == ev.metric_def_version
+            and set(e.case_ids) == set(ev.case_ids)
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,

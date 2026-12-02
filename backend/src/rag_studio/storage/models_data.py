@@ -275,6 +275,26 @@ class EvaluationRow(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class EvaluationGate(Base):
+    """평가 접수 직렬화: test 사용 이력 검사와 예약을 같은 트랜잭션에 둔다."""
+
+    __tablename__ = "evaluation_gate"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class FinalTestUse(Base):
+    """프로젝트 안의 평가셋 및 정규화 질문별 최종 사용 예약. 자동 해제하지 않는다."""
+
+    __tablename__ = "final_test_uses"
+
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    evaluation_id: Mapped[str] = mapped_column(String(40), ForeignKey("evaluations.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CaseResultRow(Base):
     """평가 문항 결과(CaseResult). 평가·문항 쌍마다 하나(재시도 시 이어서 실행)."""
 

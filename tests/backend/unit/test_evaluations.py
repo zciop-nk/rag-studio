@@ -21,9 +21,13 @@ from rag_studio.settings import Settings
 
 @pytest.fixture
 def app(tmp_path: Path, migrated_url: str):
-    return create_app(
+    instance = create_app(
         Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
     )
+    try:
+        yield instance
+    finally:
+        instance.state.db.engine.dispose()
 
 
 @pytest.fixture
@@ -35,7 +39,9 @@ def drain(app) -> None:
     jobs.run_pending(app.state.db, app.state.files)
 
 
-def setup(client: TestClient, app, answer: bool = True, activate: bool = True) -> tuple[str, str]:
+def setup(
+    client: TestClient, app, answer: bool = True, activate: bool = True, split_cases: bool = True
+) -> tuple[str, str]:
     """샘플 프로젝트 + 해시 임베딩 템플릿(+추출형 답변) 색인·버전 적용 + 샘플 평가셋(전부 검수 완료)."""
     pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
     drain(app)
@@ -56,7 +62,8 @@ def setup(client: TestClient, app, answer: bool = True, activate: bool = True) -
     client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample")
     for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]:
         client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
-    client.post(f"/api/v1/projects/{pid}/datasets/{did}:split")
+    if split_cases:
+        client.post(f"/api/v1/projects/{pid}/datasets/{did}:split")
     return pid, did
 
 
@@ -90,7 +97,11 @@ def test_preflight_blockers(client: TestClient, app):
     vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
     assert pf(client, pid, dataset_id=did, version_id=vid)["blockers"] == []
     assert "FINAL_CONFIRM_REQUIRED" in codes(pf(client, pid, dataset_id=did, version_id=vid, split="test"))
-    assert pf(client, pid, dataset_id=did, version_id=vid, split="test", confirm_final=True)["blockers"] == []
+    assert "FINAL_DATASET_UNFROZEN" in codes(
+        pf(client, pid, dataset_id=did, version_id=vid, split="test", confirm_final=True)
+    )
+    frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    assert pf(client, pid, dataset_id=frozen, version_id=vid, split="test", confirm_final=True)["blockers"] == []
     p2 = pf(
         client, pid, dataset_id=did, version_id=vid, metrics=["recall", "abstention_accuracy", "faithfulness_judge"]
     )
@@ -106,7 +117,7 @@ def test_preflight_blockers(client: TestClient, app):
 
 
 def test_full_run_denominators_match_preflight(client: TestClient, app):
-    pid, did = setup(client, app)
+    pid, did = setup(client, app, split_cases=False)
     p = pf(client, pid, dataset_id=did, mode="answer", k=5)
     assert p["blockers"] == [] and p["est_time_is_estimate"] is True and p["est_cost"] == 0.0
     cnt = p["eligible_counts"]
@@ -134,7 +145,7 @@ def test_full_run_denominators_match_preflight(client: TestClient, app):
 
 
 def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
-    pid, did = setup(client, app)
+    pid, did = setup(client, app, split_cases=False)
     # 1초씩 증가하는 단조 시계로 0.5초 마감을 확실히 넘긴다.
     ticks = count(100)
     monkeypatch.setattr(llm, "monotonic", lambda: float(next(ticks)))
@@ -171,7 +182,7 @@ def test_diagnosis_confirm_and_reports(client: TestClient, app):
     md = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/report.md")
     assert md.status_code == 200 and "평가 리포트" in md.text and "| recall |" in md.text
     csv_text = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases.csv").text
-    assert len(csv_text.strip().splitlines()) == 21
+    assert len(csv_text.strip().splitlines()) == sm["total"] + 1
     sm3 = run_eval(client, app, pid, dataset_id=did, k=1)
     assert sm["id"] in sm3["comparable_with"]  # 같은 평가셋·split·k·지표 정의 → 비교 가능
     other = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
@@ -186,7 +197,7 @@ def test_interpretation_without_data_does_not_break():
 
 
 def test_paid_llm_preflight_blocks_without_calls(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
-    pid, did = setup(client, app, answer=False, activate=False)
+    pid, did = setup(client, app, answer=False, activate=False, split_cases=False)
     spec = plsvc.guided_template(embedder="hash")
     spec["nodes"].append(
         {"id": "ans", "type": "answer.llm", "params": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100}}
@@ -382,3 +393,46 @@ def test_expired_case_does_not_start_llm(client: TestClient, app, monkeypatch: p
     assert calls == []
     assert sm["executed"] == sm["total"]
     assert sm["metrics"]["faithfulness_judge"]["failed"] == sm["total"]
+
+
+def test_final_test_lock_and_copy_protection(client: TestClient, app):
+    pid, did = setup(client, app)
+    base = f"/api/v1/projects/{pid}"
+    frozen = client.post(f"{base}/datasets/{did}:freeze").json()["data"]
+    fid, nxt = frozen["frozen"]["id"], frozen["next"]["id"]
+    ntest = frozen["frozen"]["splits"]["test"]
+    assert ntest > 0
+    assert pf(client, pid, dataset_id=fid)["eligible_counts"]["total"] == 20 - ntest
+    assert "FINAL_CONFIRM_REQUIRED" in codes(pf(client, pid, dataset_id=fid, split="test", confirm_final="true"))
+    assert pf(client, pid, dataset_id=fid, split="test", confirm_final=True)["blockers"] == []
+    sm = run_eval(client, app, pid, dataset_id=fid, split="test", confirm_final=True)
+    assert sm["final"] is True and sm["executed"] == ntest
+    assert client.get(f"{base}/datasets/{fid}").json()["data"]["final_test"]["evaluation_id"] == sm["id"]
+    assert "FINAL_TEST_USED" in codes(pf(client, pid, dataset_id=fid, split="test", confirm_final=True))
+    assert client.post(f"/api/v1/jobs/{sm['job_id']}:retry").status_code == 409
+    assert (
+        client.post(f"{base}/evaluations", json={"dataset_id": fid, "split": "test", "confirm_final": True}).status_code
+        == 409
+    )
+    copied = client.post(f"{base}/datasets/{nxt}:freeze").json()["data"]["frozen"]["id"]
+    original_questions = client.get(f"{base}/datasets/{fid}/cases").json()["data"]
+    copied_questions = client.get(f"{base}/datasets/{copied}/cases").json()["data"]
+    assert {c["question"]: c["split"] for c in original_questions} == {
+        c["question"]: c["split"] for c in copied_questions
+    }
+    assert "FINAL_TEST_USED" in codes(pf(client, pid, dataset_id=copied, split="test", confirm_final=True))
+    assert client.get(f"{base}/datasets/{copied}").json()["data"]["final_test"]["state"] == "exposed"
+
+
+def test_final_reservation_consumed_even_if_queued_cancelled(client: TestClient, app):
+    pid, did = setup(client, app)
+    base = f"/api/v1/projects/{pid}"
+    fid = client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    body = {"dataset_id": fid, "split": "test", "confirm_final": True}
+    first = client.post(f"{base}/evaluations", json=body)
+    assert first.status_code == 202
+    jid = first.json()["data"]["job_id"]
+    assert client.post(f"{base}/evaluations", json=body).status_code == 409
+    assert client.post(f"/api/v1/jobs/{jid}:cancel").is_success
+    assert client.post(f"/api/v1/jobs/{jid}:retry").status_code == 409
+    assert "FINAL_TEST_USED" in codes(pf(client, pid, **body))

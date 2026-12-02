@@ -22,7 +22,7 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import qgen
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
-from . import jobs, similarity
+from . import final_test, jobs, similarity
 from .projects import get_project
 from .sources import read_text
 
@@ -86,6 +86,7 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "case_count": len(cs),
         "review": count,
         "splits": splits,
+        "final_test": final_test.status(s, d, cs),
         "generated": sum(1 for c in cs if c.origin == "generated"),
         "no_gold": sum(1 for c in cs if c.answerable and not c.gold_locators and c.review_status != "excluded"),
     }
@@ -311,7 +312,13 @@ def _groups(cases: list[EvalCaseRow]) -> dict[str, str]:
             parent[max(ra, rb)] = min(ra, rb)
 
     by_group: dict[str, str] = {}
+    by_question: dict[str, str] = {}
     for c in cases:
+        qhash = final_test.fingerprint(c.question)
+        if qhash in by_question:
+            union(c.id, by_question[qhash])
+        else:
+            by_question[qhash] = c.id
         if c.group_id:
             if c.group_id in by_group:
                 union(c.id, by_group[c.group_id])
@@ -323,7 +330,15 @@ def _groups(cases: list[EvalCaseRow]) -> dict[str, str]:
         for b in ids[i + 1 :]:
             if similarity.estimate_jaccard(sigs[a], sigs[b]) >= SIMILAR_SPLIT:
                 union(a, b)
-    return {c.id: find(c.id) for c in cases}
+    # 새 버전 복사에서 case_id가 바뀌어도 같은 질문 그룹은 같은 키를 가진다.
+    members: dict[str, set[str]] = {}
+    for c in cases:
+        members.setdefault(find(c.id), set()).add(final_test.fingerprint(c.question))
+    stable = {
+        root: hashlib.sha256(":".join(sorted(question_hashes)).encode()).hexdigest()
+        for root, question_hashes in members.items()
+    }
+    return {c.id: stable[find(c.id)] for c in cases}
 
 
 def assign_splits(s: Session, d: Dataset, ratios: tuple[float, float, float] = (0.6, 0.2, 0.2)) -> dict[str, int]:

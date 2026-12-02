@@ -181,6 +181,10 @@ export function DatasetsPage() {
           </div>
 
           {ds?.frozen && <Notice tone="neutral">잠긴 버전이에요. 고치려면 평가셋 목록에서 다음 버전을 고르세요.</Notice>}
+          {ds?.final_test?.state === "used" && <Notice tone="warn">최종 평가 접수 이력이 있어요. 같은 test는 다시 사용할 수 없어요. {ds.final_test.evaluation_id && <Link to={`/projects/${pid}/evaluations/${ds.final_test.evaluation_id}`}>최종 평가 보기</Link>}</Notice>}
+          {ds?.final_test?.state === "exposed" && <Notice tone="warn">이전 평가에 사용된 질문이 test에 포함되어 있어요. 새로운 test 세트를 만드세요.</Notice>}
+          {ds?.final_test?.state === "ready" && <Notice tone="neutral">최종 평가에 한 번만 사용할 수 있는 test예요.</Notice>}
+          {ds?.final_test?.state === "unfrozen" && <Notice tone="neutral">최종 평가 전 평가셋 버전을 잠그세요. 일반 평가에서는 test를 제외해요.</Notice>}
 
           <Card
             title="질문"
