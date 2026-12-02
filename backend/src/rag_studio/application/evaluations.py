@@ -107,7 +107,9 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         blockers.append(_block("NO_CASES", "검수 완료된 문항이 없어요 — 평가셋에서 검수를 먼저 마치세요"))
     if split == "test":
         if body.get("confirm_final") is not True:
-            blockers.append(_block("FINAL_CONFIRM_REQUIRED", "test split은 최종 평가예요 — 한 번 더 확인하고 실행하세요"))
+            blockers.append(
+                _block("FINAL_CONFIRM_REQUIRED", "test split은 최종 평가예요 — 한 번 더 확인하고 실행하세요")
+            )
         if not d.frozen:
             blockers.append(_block("FINAL_DATASET_UNFROZEN", "최종 평가에는 잠긴 평가셋 버전이 필요해요"))
         state = final_test.status(s, d, cases)["state"]
