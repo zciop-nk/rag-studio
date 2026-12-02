@@ -625,7 +625,10 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
                     EvaluationRow.id != ev.id,
                 )
             )
-            if e.split == ev.split and e.k == ev.k and e.metric_def_version == ev.metric_def_version
+            if e.split == ev.split
+            and e.k == ev.k
+            and e.metric_def_version == ev.metric_def_version
+            and set(e.case_ids) == set(ev.case_ids)
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,

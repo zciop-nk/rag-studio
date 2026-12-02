@@ -178,7 +178,7 @@ def test_diagnosis_confirm_and_reports(client: TestClient, app):
     md = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/report.md")
     assert md.status_code == 200 and "평가 리포트" in md.text and "| recall |" in md.text
     csv_text = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases.csv").text
-    assert len(csv_text.strip().splitlines()) == 21
+    assert len(csv_text.strip().splitlines()) == sm["total"] + 1
     sm3 = run_eval(client, app, pid, dataset_id=did, k=1)
     assert sm["id"] in sm3["comparable_with"]  # 같은 평가셋·split·k·지표 정의 → 비교 가능
     other = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
