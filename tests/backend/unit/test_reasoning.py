@@ -221,7 +221,5 @@ def test_temporal_inherits_latest_selected_turn():
     raw["lanes"]["online"].append("time")
     pipeline = PipelineSpec.model_validate(raw)
     art = engine.build_offline(pipeline, [engine.ChunkRecord("a", "연차휴가")])
-    _, _, notes = engine.run_online(
-        pipeline, art, "그럼 며칠?", history=["2023년 연차휴가", "그럼 2024년은?"]
-    )
+    _, _, notes = engine.run_online(pipeline, art, "그럼 며칠?", history=["2023년 연차휴가", "그럼 2024년은?"])
     assert next(n["period"] for n in notes if n["kind"] == "temporal") == ["2024-01-01", "2024-12-31"]

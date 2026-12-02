@@ -8,7 +8,7 @@ import { api, ApiError, errorMessage, type JobInfo } from "../api/client";
 import { Badge, Button, Card, EmptyState, Notice, SelectField, Spinner } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { Inspector } from "../features/builder/Inspector";
-import { layout, type Draft, type DryRun, type NodeTypeInfo, type Spec, type VersionInfo } from "../features/builder/types";
+import { layout, toggleReasoning, type ReasoningKind, type Draft, type DryRun, type NodeTypeInfo, type Spec, type VersionInfo } from "../features/builder/types";
 
 export function BuilderPage() {
   const { pid = "" } = useParams();
@@ -172,6 +172,22 @@ function BuilderEditor({ pid, draft, types, onSaved }: { pid: string; draft: Dra
           ))}
         </aside>
       </div>
+
+      <Card title="맥락·추론 구성 (실험적)">
+        <p className="muted">가이드 구성에 필요한 노드만 추가하세요. 적응형·Multi-hop 검색은 BM25 노드의 ‘노드 바꾸기’에서 선택해요. 실제 데이터의 성능 향상은 아직 검증되지 않았어요.</p>
+        <div className="row wrap">
+          {([["query.context", "대화 맥락"], ["query.decompose", "질문 분해"], ["filter.temporal", "시간 필터"]] as [ReasoningKind, string][]).map(([kind, label]) => {
+            const existing = spec.nodes.find((n) => n.type === kind);
+            const next = toggleReasoning(spec, kind, types);
+            return <Button key={kind} size="sm" disabled={!next} onClick={() => {
+              if (!next) return;
+              setSpec(next);
+              setSelected(existing ? next.nodes.find((n) => n.type === "query.input")?.id ?? null : next.nodes.find((n) => n.type === kind)?.id ?? null);
+            }}>{label} {existing ? "제거" : "추가"}</Button>;
+          })}
+        </div>
+        <p className="field__hint">연결이 모호한 구성에서는 추가·제거를 제한해요. 시간 필터의 유효기간은 노드 설정에서 입력하세요.</p>
+      </Card>
 
       <Card title="시험 실행 (dry-run)" actions={<span className="muted mono">config {(validation.data?.config_hash ?? draft.config_hash).slice(0, 8)}</span>}>
         <form

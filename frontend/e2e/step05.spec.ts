@@ -105,13 +105,16 @@ test("P09: 두 버전 비교", async ({ page }) => {
 });
 
 test("STEP10: 이전 질문 동의·재작성·초기화", async ({ page }) => {
-  const base = `/api/v1/projects/${pid}`;
-  const spec = (await (await page.request.get(`${base}/pipelines/default/draft`)).json()).data.spec;
-  spec.nodes.push({ id: "ctx", type: "query.context", params: { max_turns: 2 } });
-  spec.edges = spec.edges.map(([a, b]: string[]) => [a === "q" ? "ctx" : a, b]);
-  spec.edges.push(["q", "ctx"]);
-  spec.lanes.online.push("ctx");
-  expect((await page.request.put(`${base}/pipelines/default/draft`, { data: spec })).ok()).toBeTruthy();
+  await page.goto(`/projects/${pid}/builder`);
+  await page.getByRole("button", { name: "대화 맥락 추가" }).click();
+  await expect(page.getByRole("button", { name: "대화 맥락 제거" })).toBeVisible();
+  await page.getByRole("button", { name: "질문 분해 추가" }).click();
+  await page.getByRole("button", { name: "질문 분해 제거" }).click();
+  await page.getByRole("button", { name: "시간 필터 추가" }).click();
+  await page.getByRole("button", { name: "시간 필터 제거" }).click();
+  await page.getByRole("button", { name: "초안 저장" }).click();
+  await expect(page.getByRole("button", { name: "초안 저장" })).toBeDisabled();
+  await expect(page.getByText(/검증 통과/)).toBeVisible();
   await page.goto(`/projects/${pid}/playground`);
   const question = page.getByLabel("질문", { exact: true });
   const execute = page.getByRole("button", { name: "실행", exact: true });
