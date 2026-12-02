@@ -515,9 +515,8 @@ def _run(ctx: jobs.JobContext) -> None:
     with ctx.db.session() as s:
         ev = s.get(EvaluationRow, eid)
         assert ev is not None
-        if ev.split == "test" and ev.job_id != ctx.job_id:
-            raise DomainError("FINAL_TEST_USED", "최종 평가는 다시 실행할 수 없어요", status_code=409)
-        ev.job_id = ctx.job_id
+        if ev.project_id != ctx.project_id or ev.job_id != ctx.job_id:
+            raise DomainError("JOB_RETRY_SUPERSEDED", "현재 평가에 연결된 작업만 실행할 수 있어요", status_code=409)
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]

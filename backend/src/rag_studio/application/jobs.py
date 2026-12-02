@@ -24,6 +24,7 @@ from ..errors import DomainError, NotFoundError
 from ..storage.db import Database
 from ..storage.files import FileStore
 from ..storage.models_data import EvaluationRow, Job, JobCheckpointRow, JobEvent
+from . import final_test
 
 log = logging.getLogger("rag_studio.jobs")
 TERMINAL = {"succeeded", "partial", "failed", "cancelled", "interrupted"}
@@ -154,7 +155,10 @@ def cancel(s: Session, job_id: str) -> Job:
 
 
 def retry(s: Session, job_id: str) -> Job:
+    # 접수/재시도 동시 요청은 같은 DB 잠금으로 직렬화한다.
+    final_test.lock(s)
     old = get_job(s, job_id)
+    ev = None
     if old.status not in TERMINAL:
         raise DomainError(
             "JOB_STILL_RUNNING", "아직 끝나지 않은 작업이에요 — 끝나거나 취소한 뒤 다시 실행하세요", status_code=409
@@ -163,15 +167,22 @@ def retry(s: Session, job_id: str) -> Job:
         raise DomainError("JOB_NOT_RETRYABLE", "새 실행으로 시작하세요 — 기존 결과는 보존돼요", status_code=409)
     if old.kind == "evaluation.run":
         ev = s.get(EvaluationRow, old.params.get("evaluation_id"))
-        if ev is not None and ev.project_id == old.project_id and ev.split == "test":
+        if ev is None or ev.project_id != old.project_id:
+            raise NotFoundError("평가")
+        if ev.split == "test":
             raise DomainError(
                 "FINAL_TEST_USED", "최종 평가는 재시도하지 않아요 — 새 test 세트를 사용하세요", status_code=409
             )
+        if ev.job_id != old.id:
+            raise DomainError("JOB_RETRY_SUPERSEDED", "이미 새 재시도 작업이 접수됐어요", status_code=409)
     if old.error and not old.error.get("retryable", True):
         raise DomainError(
             "JOB_NOT_RETRYABLE", f"다시 실행해도 같은 이유로 실패해요: {old.error.get('message', '')}", status_code=409
         )
-    return submit(s, old.project_id, old.kind, dict(old.params), retry_of=old.id)
+    new = submit(s, old.project_id, old.kind, dict(old.params), retry_of=old.id)
+    if ev is not None:
+        ev.job_id = new.id
+    return new
 
 
 def mark_interrupted(db: Database) -> int:

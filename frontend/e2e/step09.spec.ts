@@ -105,3 +105,24 @@ test("P17: 미허용 연결 차단 → JSONL 결과 입력 → P13 N/A 표시", 
   await expect(page.getByText("N/A", { exact: true }).first()).toBeVisible();
   await verifyScreen(page, "P13-external");
 });
+
+test("P17: native 대회 지표 계산과 이력 재조회", async ({ page }) => {
+  await page.goto(`/projects/${pid}/connections`);
+  await page.getByLabel("데이터 릴리스").fill("synthetic-fixture");
+  await page.getByLabel("도메인 1", { exact: true }).fill("fixture-a");
+  await page.getByLabel("qrels 1 (qid 0 docid rel)").fill("q1 0 d1 1");
+  await page.getByLabel("TREC run 1 (qid Q0 docid rank score tag)").fill("q1 Q0 d1 1 2 fixture");
+  await page.getByRole("button", { name: "도메인 추가" }).click();
+  await page.getByLabel("도메인 2", { exact: true }).fill("fixture-b");
+  await page.getByLabel("qrels 2 (qid 0 docid rel)").fill("q2 0 d1 1");
+  await page.getByLabel("TREC run 2 (qid Q0 docid rank score tag)").fill("q2 Q0 x 1 2 fixture\nq2 Q0 d1 2 1 fixture");
+  await page.getByRole("button", { name: "로컬 공식 지표 계산" }).click();
+  await expect(page.getByText("입력 도메인 macro nDCG@10: 0.8155", { exact: true })).toBeVisible();
+  await expect(page.getByText("0.6309", { exact: true })).toBeVisible();
+  await verifyScreen(page, "P17-official-scorer");
+  await page.reload();
+  await expect(page.getByText("입력 도메인 macro nDCG@10: 0.8155", { exact: true })).toBeVisible();
+  const rows = (await (await page.request.get(`/api/v1/projects/${pid}/official-scores`)).json()).data;
+  expect(rows).toHaveLength(1);
+  expect(rows[0].organizer_verified).toBe(false);
+});
