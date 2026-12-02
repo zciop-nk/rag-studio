@@ -1,0 +1,318 @@
+"""실험(P15, Optimizer): 조건 고정 → 후보(구성 버전) 평가 → 쌍 부트스트랩 비교 → Pareto → 사용자 승인 후 활성화.
+
+조건 고정: 평가셋은 잠긴 버전만(문항이 바뀌지 않게), 스냅샷·split·k·지표·지표 정의·제한 시간은 실험을 만들 때 고정한다.
+후보 버전이 다른 스냅샷을 쓰면 추가를 거부한다(CONDITION_MISMATCH). 자동 활성화는 없다 — 활성화는 확인을 받아서만 한다.
+"""
+
+from __future__ import annotations
+
+import string
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..errors import DomainError, NotFoundError
+from ..runtime import metrics as M
+from ..runtime import stats
+from ..storage.models_data import (
+    CaseResultRow,
+    EvalCaseRow,
+    EvaluationRow,
+    ExperimentCandidateRow,
+    ExperimentRow,
+    Job,
+    PipelineVersion,
+)
+from . import datasets, evaluations, jobs, pipelines
+from .projects import get_project
+
+TERMINAL = {"succeeded", "failed", "partial", "cancelled", "interrupted"}
+
+
+def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
+    get_project(s, pid)
+    name = str(body.get("name", "")).strip()
+    if not name or len(name) > 100:
+        raise DomainError("VALIDATION_ERROR", "실험 이름은 1~100자예요", status_code=422)
+    d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
+    if not d.frozen:
+        raise DomainError(
+            "DATASET_NOT_FROZEN",
+            "실험은 잠긴 평가셋 버전으로만 해요 — 후보마다 같은 문항으로 비교하려면 평가셋에서 먼저 잠그세요",
+            status_code=409,
+        )
+    split = body.get("split") or None
+    if split == "test" and not body.get("confirm_final"):
+        raise DomainError(
+            "FINAL_CONFIRM_REQUIRED", "test split은 최종 후보에서 한 번만 써요 — 확인 후 만드세요", status_code=409
+        )
+    snap = pipelines.latest_snapshot(s, pid) if not body.get("snapshot_id") else None
+    snapshot_id = str(body.get("snapshot_id") or (snap.id if snap else ""))
+    mode = body.get("mode", "retrieve")
+    default = list(M.RETRIEVAL_METRICS) + (list(evaluations.ANSWER_METRICS) if mode == "answer" else [])
+    metrics = list(body.get("metrics") or default)
+    primary = str(body.get("primary_metric") or ("ndcg" if "ndcg" in metrics else metrics[0]))
+    if primary not in metrics:
+        raise DomainError("VALIDATION_ERROR", "주 지표는 평가 항목 중 하나여야 해요", status_code=422)
+    e = ExperimentRow(
+        id=jobs.new_id("exp"),
+        project_id=pid,
+        name=name,
+        dataset_id=d.id,
+        split=split,
+        snapshot_id=snapshot_id,
+        mode=mode,
+        k=int(body.get("k", 5)),
+        metrics=metrics,
+        metric_def_version=M.METRIC_DEF_VERSION,
+        limits={"timeout_s": float((body.get("limits") or {}).get("timeout_s", 30))},
+        seed=int(body.get("seed", 42)),
+        primary_metric=primary,
+    )
+    s.add(e)
+    s.flush()
+    return e
+
+
+def get(s: Session, pid: str, eid: str) -> ExperimentRow:
+    e = s.get(ExperimentRow, eid)
+    if e is None or e.project_id != pid:
+        raise NotFoundError("실험")
+    return e
+
+
+def candidates_of(s: Session, eid: str) -> list[ExperimentCandidateRow]:
+    return list(
+        s.scalars(
+            select(ExperimentCandidateRow)
+            .where(ExperimentCandidateRow.experiment_id == eid)
+            .order_by(ExperimentCandidateRow.created_at, ExperimentCandidateRow.id)
+        )
+    )
+
+
+def _eval_body(e: ExperimentRow, version_id: str, confirm_cost: bool) -> dict[str, Any]:
+    return {
+        "dataset_id": e.dataset_id,
+        "version_id": version_id,
+        "split": e.split,
+        "confirm_final": True,  # 실험을 만들 때 이미 확인했다
+        "mode": e.mode,
+        "k": e.k,
+        "metrics": e.metrics,
+        "limits": e.limits,
+        "confirm_cost": confirm_cost,
+    }
+
+
+def add_candidate(
+    s: Session, pid: str, eid: str, version_id: str, *, confirm_cost: bool = False, rerun_of: str | None = None
+) -> ExperimentCandidateRow:
+    e = get(s, pid, eid)
+    v = s.get(PipelineVersion, version_id)
+    if v is None or v.project_id != pid:
+        raise NotFoundError("파이프라인 버전")
+    existing = candidates_of(s, eid)
+    if rerun_of is None and any(c.version_id == version_id for c in existing):
+        raise DomainError(
+            "CANDIDATE_EXISTS",
+            "이미 들어 있는 버전이에요 — 같은 후보를 다시 실행하려면 ‘다시 실행’을 쓰세요",
+            status_code=409,
+        )
+    pf = evaluations.preflight(s, pid, _eval_body(e, version_id, confirm_cost))
+    got = pf["conditions"].get("snapshot_id")
+    if got != e.snapshot_id:
+        raise DomainError(
+            "CONDITION_MISMATCH",
+            f"이 버전은 다른 스냅샷({got or '없음'})을 써서 실험 조건(스냅샷 {e.snapshot_id})과 달라 비교할 수 없어요",
+            status_code=409,
+            details={"expected_snapshot": e.snapshot_id, "got_snapshot": got},
+        )
+    ev, _job = evaluations.create(s, pid, _eval_body(e, version_id, confirm_cost))
+    if rerun_of:
+        label = next(c.label for c in existing if c.id == rerun_of)
+    else:
+        used = {c.label for c in existing}
+        label = next(ch for ch in string.ascii_uppercase if ch not in used)
+    c = ExperimentCandidateRow(
+        id=jobs.new_id("cand"),
+        project_id=pid,
+        experiment_id=e.id,
+        label=label,
+        version_id=version_id,
+        evaluation_id=ev.id,
+        rerun_of=rerun_of,
+    )
+    s.add(c)
+    s.flush()
+    return c
+
+
+def rerun(s: Session, pid: str, eid: str, cand_id: str, confirm_cost: bool = False) -> ExperimentCandidateRow:
+    c = s.get(ExperimentCandidateRow, cand_id)
+    if c is None or c.experiment_id != eid or c.project_id != pid:
+        raise NotFoundError("후보")
+    return add_candidate(s, pid, eid, c.version_id, confirm_cost=confirm_cost, rerun_of=c.id)
+
+
+def _latest_per_label(cands: list[ExperimentCandidateRow]) -> list[ExperimentCandidateRow]:
+    by: dict[str, ExperimentCandidateRow] = {}
+    for c in cands:
+        by[c.label] = c  # created_at 순 → 마지막(최신 실행)이 남는다
+    return sorted(by.values(), key=lambda c: c.label)
+
+
+def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
+    e = get(s, pid, eid)
+    rows = []
+    points: dict[str, dict[str, float]] = {}
+    for c in _latest_per_label(candidates_of(s, eid)):
+        ev = s.get(EvaluationRow, c.evaluation_id)
+        assert ev is not None
+        sm = evaluations.summary(s, ev)
+        job = s.get(Job, ev.job_id) if ev.job_id else None
+        status = job.status if job else "unknown"
+        prim = sm["metrics"].get(e.primary_metric, {})
+        p50 = sm["latency_ms"]["p50"]
+        if status in TERMINAL and prim.get("value") is not None:
+            points[c.label] = {"quality": prim["value"], "latency": p50}  # type: ignore[dict-item]
+        v = s.get(PipelineVersion, c.version_id)
+        rows.append(
+            {
+                "id": c.id,
+                "label": c.label,
+                "version_id": c.version_id,
+                "version_seq": v.seq if v else None,
+                "evaluation_id": ev.id,
+                "job_id": ev.job_id,
+                "status": status,
+                "error": job.error if job else None,
+                "executed": sm["executed"],
+                "total": sm["total"],
+                "metrics": sm["metrics"],
+                "latency_ms": sm["latency_ms"],
+                "failures": sum(f["count"] for f in sm["failures"].values()),
+                "runs": sum(1 for x in candidates_of(s, eid) if x.label == c.label),
+            }
+        )
+    pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
+    act = pipelines.get_pipeline(s, pid).active_version_id
+    return {
+        "id": e.id,
+        "name": e.name,
+        "fixed": {
+            "dataset_id": e.dataset_id,
+            "dataset_version": datasets.get_dataset(s, pid, e.dataset_id).version,
+            "split": e.split,
+            "snapshot_id": e.snapshot_id,
+            "mode": e.mode,
+            "k": e.k,
+            "metrics": e.metrics,
+            "metric_def_version": e.metric_def_version,
+            "limits": e.limits,
+            "seed": e.seed,
+        },
+        "primary_metric": e.primary_metric,
+        "candidates": rows,
+        "pareto": pareto,
+        "active_version_id": act,
+        "created_at": e.created_at,
+    }
+
+
+def _scores(s: Session, ev_id: str, metric: str) -> dict[str, float]:
+    """문항별 점수: 정상·실패(0점)만. 제외·미지원은 비교에서 뺀다."""
+    out: dict[str, float] = {}
+    for r in s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == ev_id)):
+        v = r.values.get(metric)
+        if v and v.get("status") in ("scored", "failed"):
+            out[r.case_id] = float(v.get("value") or 0.0)
+    return out
+
+
+def compare(s: Session, pid: str, eid: str, a_id: str, b_id: str, metric: str | None = None) -> dict[str, Any]:
+    e = get(s, pid, eid)
+    cands = {c.id: c for c in candidates_of(s, eid)}
+    if a_id not in cands or b_id not in cands:
+        raise NotFoundError("후보")
+    metric = metric or e.primary_metric
+    if metric not in e.metrics:
+        raise DomainError("VALIDATION_ERROR", f"이 실험에 없는 지표예요: {metric}", status_code=422)
+    a, b = cands[a_id], cands[b_id]
+    for c in (a, b):
+        ev = s.get(EvaluationRow, c.evaluation_id)
+        job = s.get(Job, ev.job_id) if ev and ev.job_id else None
+        if job is None or job.status not in TERMINAL:
+            raise DomainError(
+                "CANDIDATE_NOT_READY",
+                f"후보 {c.label}의 평가가 아직 끝나지 않았어요 — 끝난 뒤 비교하세요(일부 문항으로 구간을 내지 않아요)",
+                status_code=409,
+            )
+    sa, sb = _scores(s, a.evaluation_id, metric), _scores(s, b.evaluation_id, metric)
+    common = [cid for cid in sa if cid in sb]
+    qs = {c.id: c for c in s.scalars(select(EvalCaseRow).where(EvalCaseRow.id.in_(common)))}
+    common.sort(key=lambda cid: qs[cid].seq if cid in qs else 0)
+    res = stats.paired_bootstrap([sa[c] for c in common], [sb[c] for c in common], seed=e.seed)
+    per_case = [
+        {
+            "case_id": cid,
+            "seq": qs[cid].seq if cid in qs else None,
+            "question": qs[cid].question if cid in qs else None,
+            "a": sa[cid],
+            "b": sb[cid],
+            "change": "improved" if sb[cid] > sa[cid] else "worsened" if sb[cid] < sa[cid] else "same",
+        }
+        for cid in common
+    ]
+    return {
+        "metric": metric,
+        "a": {"id": a.id, "label": a.label},
+        "b": {"id": b.id, "label": b.label},
+        "n": res.n,
+        "only_in_one": len(set(sa) ^ set(sb)),
+        "mean_a": res.mean_a,
+        "mean_b": res.mean_b,
+        "diff": res.diff,
+        "ci95": [res.ci_low, res.ci_high],
+        "p_value": res.p_value,
+        "significant": res.significant,
+        "verdict": res.verdict(),
+        "small_sample": res.small_sample,
+        "resamples": res.resamples,
+        "seed": res.seed,
+        "counts": {k: sum(1 for x in per_case if x["change"] == k) for k in ("improved", "worsened", "same")},
+        "cases": per_case,
+    }
+
+
+def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dict[str, Any]:
+    """사용자 승인 후에만 활성화. 이전 활성 버전을 돌려줘 바로 복원할 수 있게 한다."""
+    get(s, pid, eid)
+    c = s.get(ExperimentCandidateRow, cand_id)
+    if c is None or c.experiment_id != eid:
+        raise NotFoundError("후보")
+    if not confirm:
+        raise DomainError("CONFIRM_REQUIRED", "활성 버전을 바꾸려면 확인이 필요해요", status_code=409)
+    p = pipelines.get_pipeline(s, pid)
+    previous = p.active_version_id
+    pipelines.activate(s, pid, "default", c.version_id)
+    return {"active_version_id": c.version_id, "previous_version_id": previous}
+
+
+def list_experiments(s: Session, pid: str) -> list[dict[str, Any]]:
+    get_project(s, pid)
+    rows = s.scalars(
+        select(ExperimentRow).where(ExperimentRow.project_id == pid).order_by(ExperimentRow.created_at.desc())
+    )
+    return [
+        {
+            "id": e.id,
+            "name": e.name,
+            "dataset_id": e.dataset_id,
+            "split": e.split,
+            "created_at": e.created_at,
+            "candidates": len(_latest_per_label(candidates_of(s, e.id))),
+        }
+        for e in rows
+    ]

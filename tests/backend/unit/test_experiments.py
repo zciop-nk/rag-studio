@@ -1,0 +1,143 @@
+"""STEP 07 실험: 조건 고정(잠긴 평가셋·스냅샷) · 조건 불일치 차단 · 재실행 재현성 · 쌍 부트스트랩 비교 · Pareto · 승인 후 활성화·복원."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs
+from rag_studio.application import pipelines as plsvc
+from rag_studio.settings import Settings
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def drain(app) -> None:
+    jobs.run_pending(app.state.db, app.state.files)
+
+
+def save_version(client: TestClient, pid: str, spec: dict, note: str) -> str:
+    client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec)
+    return client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={"note": note}).json()["data"]["id"]
+
+
+def setup(client: TestClient, app) -> dict:
+    pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
+    drain(app)
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={})
+    drain(app)
+    base = plsvc.guided_template(embedder="hash")
+    client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=base)
+    client.post(f"/api/v1/projects/{pid}/indexes", json={})
+    drain(app)
+    v1 = save_version(client, pid, base, "기본")
+    narrow = copy.deepcopy(base)  # 검색 단계만 바꾼 후보(구축 레인 같음 → 같은 색인)
+    for n in narrow["nodes"]:
+        if n["id"] in ("bm25", "dense"):
+            n["params"]["k"] = 2
+        if n["id"] == "fuse":
+            n["params"]["top"] = 2
+    v2 = save_version(client, pid, narrow, "좁게")
+    client.post(f"/api/v1/projects/{pid}/pipelines/default/versions/{v1}:activate")
+    did = client.post(f"/api/v1/projects/{pid}/datasets", json={"name": "기준"}).json()["data"]["id"]
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample")
+    for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]:
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
+    return {"pid": pid, "did": did, "v1": v1, "v2": v2, "base": base}
+
+
+def test_experiment_end_to_end(client: TestClient, app):
+    x = setup(client, app)
+    pid, did = x["pid"], x["did"]
+    r = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "검색 폭", "dataset_id": did})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "DATASET_NOT_FROZEN"  # 조건 고정: 잠긴 평가셋만
+    frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    exp = client.post(
+        f"/api/v1/projects/{pid}/experiments", json={"name": "검색 폭", "dataset_id": frozen, "k": 3}
+    ).json()["data"]
+    eid = exp["id"]
+    assert exp["fixed"]["dataset_version"] == 1 and exp["fixed"]["k"] == 3 and exp["primary_metric"] == "ndcg"
+    base = f"/api/v1/projects/{pid}/experiments/{eid}"
+    a = client.post(f"{base}/candidates", json={"version_id": x["v1"]}).json()["data"]
+    b = client.post(f"{base}/candidates", json={"version_id": x["v2"]}).json()["data"]
+    assert (a["label"], b["label"]) == ("A", "B")
+    early = client.get(f"{base}/compare", params={"a": a["candidate_id"], "b": b["candidate_id"]})
+    assert early.status_code == 409 and early.json()["error"]["code"] == "CANDIDATE_NOT_READY"
+    dup = client.post(f"{base}/candidates", json={"version_id": x["v1"]})
+    assert dup.status_code == 409 and dup.json()["error"]["code"] == "CANDIDATE_EXISTS"
+    drain(app)
+
+    sm = client.get(base).json()["data"]
+    rows = {c["label"]: c for c in sm["candidates"]}
+    assert all(c["status"] == "succeeded" and c["executed"] == 20 for c in rows.values())
+    assert rows["A"]["metrics"]["recall"]["eligible"] == 18  # 분모가 함께 온다
+    assert sm["pareto"] and set(sm["pareto"]) <= {"A", "B"}
+
+    # 재실행 재현성: 같은 조건으로 다시 실행하면 결정적 지표가 같다
+    before = rows["A"]["metrics"]
+    client.post(f"{base}/candidates/{a['candidate_id']}:rerun", json={})
+    drain(app)
+    again = {c["label"]: c for c in client.get(base).json()["data"]["candidates"]}
+    assert again["A"]["runs"] == 2 and again["A"]["evaluation_id"] != rows["A"]["evaluation_id"]
+    for m in ("recall", "hit", "precision", "mrr", "map", "ndcg"):
+        assert again["A"]["metrics"][m]["value"] == before[m]["value"], m
+
+    # 두 후보 차이에는 항상 95% 구간(seed 고정)
+    cmp1 = client.get(f"{base}/compare", params={"a": again["A"]["id"], "b": again["B"]["id"]}).json()["data"]
+    cmp2 = client.get(f"{base}/compare", params={"a": again["A"]["id"], "b": again["B"]["id"]}).json()["data"]
+    assert cmp1 == cmp2
+    assert cmp1["n"] == 18 and len(cmp1["ci95"]) == 2 and cmp1["ci95"][0] <= cmp1["diff"] <= cmp1["ci95"][1]
+    assert sum(cmp1["counts"].values()) == 18 and cmp1["small_sample"] is True  # 18문항 < 30 → 작은 표본 경고
+    assert cmp1["verdict"]
+    assert (
+        client.get(
+            f"{base}/compare", params={"a": a["candidate_id"], "b": b["candidate_id"], "metric": "x"}
+        ).status_code
+        == 422
+    )
+
+    # 승인 후에만 활성화, 이전 버전 즉시 복원
+    nope = client.post(f"{base}/candidates/{b['candidate_id']}:activate", json={})
+    assert nope.status_code == 409 and nope.json()["error"]["code"] == "CONFIRM_REQUIRED"
+    act = client.post(f"{base}/candidates/{b['candidate_id']}:activate", json={"confirm": True}).json()["data"]
+    assert act == {"active_version_id": x["v2"], "previous_version_id": x["v1"]}
+    client.post(f"/api/v1/projects/{pid}/pipelines/default/versions/{act['previous_version_id']}:activate")
+    assert client.get(base).json()["data"]["active_version_id"] == x["v1"]
+
+
+def test_condition_mismatch_and_isolation(client: TestClient, app):
+    x = setup(client, app)
+    pid, did = x["pid"], x["did"]
+    frozen = client.post(f"/api/v1/projects/{pid}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    exp = client.post(f"/api/v1/projects/{pid}/experiments", json={"name": "e", "dataset_id": frozen}).json()["data"]
+    # 다른 스냅샷을 고정한 버전 → 조건 불일치로 거부
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": 150}})
+    drain(app)
+    snaps = client.get(f"/api/v1/projects/{pid}/snapshots").json()["data"]
+    other = next(s["id"] for s in snaps if s["id"] != exp["fixed"]["snapshot_id"])
+    pinned = copy.deepcopy(x["base"])
+    next(n for n in pinned["nodes"] if n["id"] == "src")["params"]["snapshot_id"] = other
+    v3 = save_version(client, pid, pinned, "다른 스냅샷")
+    r = client.post(f"/api/v1/projects/{pid}/experiments/{exp['id']}/candidates", json={"version_id": v3})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CONDITION_MISMATCH"
+    assert client.get(f"/api/v1/projects/{pid}/experiments/{exp['id']}").json()["data"]["candidates"] == []
+    test_split = client.post(
+        f"/api/v1/projects/{pid}/experiments", json={"name": "t", "dataset_id": frozen, "split": "test"}
+    )
+    assert test_split.json()["error"]["code"] == "FINAL_CONFIRM_REQUIRED"
+    b = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{b}/experiments/{exp['id']}").status_code == 404
