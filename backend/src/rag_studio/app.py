@@ -101,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return _error(request, exc.status_code, code, message)
 
     from .api import datasets as datasets_api
+    from .api import evaluations as evaluations_api
     from .api import pipelines as pipelines_api
     from .api import projects as projects_api
     from .api import query as query_api
@@ -115,6 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(pipelines_api.router)
     app.include_router(query_api.router)
     app.include_router(datasets_api.router)
+    app.include_router(evaluations_api.router)
 
     @app.get(f"{API}/health")
     def health() -> dict[str, Any]:

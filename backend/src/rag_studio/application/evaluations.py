@@ -1,0 +1,677 @@
+"""평가 실행(P12·P13·P14, Benchmark Engine).
+
+- 실행 전 점검(preflight): 분모·색인·예상 시간·비용·차단 사유. 차단 사유가 있으면 실행하지 않는다.
+- 평가 Job(evaluation.run): 문항 단위로 실행·체크포인트·취소. 재시도하면 이미 끝난 문항은 건너뛴다.
+- 문항 결과(CaseResult): 후보 위치, 지표 값(scored·failed·unsupported·excluded), 실패 원인(runtime.diagnose).
+- 리포트: 분모가 붙은 지표, 유형별 성능(합계 = 전체), 실패 분류, 규칙 기반 해석 문장(LLM 없음), Markdown·CSV.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
+from ..errors import DomainError, NotFoundError
+from ..runtime import diagnose
+from ..runtime import metrics as M
+from ..runtime.nodes import params_of
+from ..storage.models_data import CaseResultRow, Chunk, EvalCaseRow, EvaluationRow, Pipeline, PipelineVersion, RunRow
+from . import budget, datasets, jobs, query
+from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
+
+ANSWER_METRICS = ("abstention_accuracy", "citation_validity")
+METRIC_CATALOG: list[dict[str, Any]] = [
+    *({"id": m, "family": "retrieval", "available": True} for m in M.RETRIEVAL_METRICS),
+    {"id": "abstention_accuracy", "family": "answer", "available": True},
+    {"id": "citation_validity", "family": "answer", "available": True},
+    {"id": "faithfulness_judge", "family": "judge", "available": False, "reason": "LLM 판정은 06c에서 제공(추정)"},
+]
+DEFAULT_SECONDS_PER_CASE = 0.3
+
+
+# ---------------------------------------------------------------- 실행 전 점검
+
+
+def _version(s: Session, pid: str, version_id: str | None) -> PipelineVersion | None:
+    if version_id:
+        v = s.get(PipelineVersion, version_id)
+        if v is None or v.project_id != pid:
+            raise NotFoundError("파이프라인 버전")
+        return v
+    p: Pipeline = get_pipeline(s, pid)
+    return s.get(PipelineVersion, p.active_version_id) if p.active_version_id else None
+
+
+def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
+    return [
+        c for c in datasets.cases_of(s, did) if c.review_status == "reviewed" and (split is None or c.split == split)
+    ]
+
+
+def _block(code: str, message: str) -> dict[str, str]:
+    return {"code": code, "message": message}
+
+
+def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
+    """{conditions, eligible_counts, est_time_s, est_cost, blockers[]}. 여기서 본 분모 = 결과 분모."""
+    d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
+    split = body.get("split") or None
+    if split is not None and split not in datasets.SPLITS:
+        raise DomainError("VALIDATION_ERROR", "split은 train·dev·test 중 하나예요", status_code=422)
+    mode = body.get("mode", "retrieve")
+    if mode not in ("retrieve", "answer"):
+        raise DomainError("VALIDATION_ERROR", "mode는 retrieve 또는 answer예요", status_code=422)
+    k = int(body.get("k", 5))
+    if not 1 <= k <= 100:
+        raise DomainError("VALIDATION_ERROR", "k는 1~100이에요", status_code=422)
+    known = {m["id"]: m for m in METRIC_CATALOG}
+    default = list(M.RETRIEVAL_METRICS) + (list(ANSWER_METRICS) if mode == "answer" else [])
+    wanted = list(body.get("metrics") or default)
+    limits = {"timeout_s": float((body.get("limits") or {}).get("timeout_s", 30)), "max_cost": None}
+    raw_cost = (body.get("limits") or {}).get("max_cost")
+    limits["max_cost"] = None if raw_cost is None else float(raw_cost)
+    if limits["timeout_s"] <= 0:
+        raise DomainError("VALIDATION_ERROR", "시간 한도는 0보다 커야 해요", status_code=422)
+    blockers: list[dict[str, str]] = []
+    for m in wanted:
+        if m not in known:
+            raise DomainError("VALIDATION_ERROR", f"알 수 없는 지표: {m}", status_code=422)
+        if not known[m]["available"]:
+            blockers.append(_block("METRIC_UNAVAILABLE", f"{m}: {known[m]['reason']}"))
+        if known[m]["family"] == "answer" and mode != "answer":
+            blockers.append(_block("METRIC_NEEDS_ANSWER", f"{m}은 답변 생성(mode=answer)에서만 계산돼요"))
+
+    cases = _cases(s, d.id, split)
+    if not cases:
+        blockers.append(_block("NO_CASES", "검수 완료된 문항이 없어요 — 평가셋에서 검수를 먼저 마치세요"))
+    if split == "test" and not body.get("confirm_final"):
+        blockers.append(_block("FINAL_CONFIRM_REQUIRED", "test split은 최종 평가예요 — 한 번 더 확인하고 실행하세요"))
+
+    v = _version(s, pid, body.get("version_id"))
+    target = snap_id = index_id = config_hash = None
+    est_cost: float | None = 0.0
+    snap_revs: set[str] = set()
+    if v is None:
+        blockers.append(_block("VERSION_REQUIRED", "저장된 구성 버전이 없어요 — Builder에서 버전을 저장·적용하세요"))
+    else:
+        spec = parse_spec(v.spec)
+        target, config_hash = v.id, spec.config_hash()
+        try:
+            snap = resolve_snapshot(s, pid, spec, None)
+        except DomainError as e:
+            snap = None
+            blockers.append(_block(e.code, e.message))
+        row = find_index(s, pid, snap.id, spec.config_hash("offline")) if snap else None
+        if snap is not None:
+            snap_revs, snap_id = set(snap.revision_ids), snap.id
+        if snap is not None and (row is None or row.status != "ready"):
+            blockers.append(_block("INDEX_REQUIRED", "이 버전에 맞는 최신 색인이 없어요 — Builder에서 색인을 만드세요"))
+        elif row is not None:
+            index_id = row.id
+        ans = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
+        if mode == "answer" and ans is None:
+            blockers.append(
+                _block("ANSWER_NODE_MISSING", "구성에 답변 노드가 없어요 — 검색만 평가(mode=retrieve)하세요")
+            )
+        if mode == "answer" and ans is not None and ans.type == "answer.llm" and cases:
+            est_cost = _cost_check(s, pid, params_of(spec, ans.id), len(cases), body, limits, blockers)
+
+    retr_eligible = sum(1 for c in cases if c.answerable and c.gold_locators)
+    counts = {
+        "total": len(cases),
+        "retrieval_eligible": retr_eligible,
+        "retrieval_excluded": len(cases) - retr_eligible,
+        "unanswerable": sum(1 for c in cases if not c.answerable),
+        "no_gold": sum(1 for c in cases if c.answerable and not c.gold_locators),
+        "answer_eligible": len(cases) if mode == "answer" else 0,
+        "gold_remap_needed": sum(
+            1 for c in cases if any(g["revision_id"] not in snap_revs for g in c.gold_locators) and snap_revs
+        ),
+    }
+    return {
+        "conditions": {
+            "dataset_id": d.id,
+            "dataset_version": d.version,
+            "split": split,
+            "target": target,
+            "config_hash": config_hash,
+            "snapshot_id": snap_id,
+            "index_id": index_id,
+            "mode": mode,
+            "k": k,
+            "metrics": wanted,
+            "metric_def_version": M.METRIC_DEF_VERSION,
+            "limits": limits,
+        },
+        "case_ids": [c.id for c in cases],
+        "eligible_counts": counts,
+        "est_time_s": round(len(cases) * _seconds_per_case(s, pid), 1),
+        "est_time_is_estimate": True,
+        "est_cost": est_cost,
+        "est_cost_is_estimate": True,
+        "blockers": blockers,
+    }
+
+
+def _seconds_per_case(s: Session, pid: str) -> float:
+    rows = s.scalars(select(RunRow).where(RunRow.project_id == pid).order_by(RunRow.created_at.desc()).limit(20))
+    lat = [r.payload.get("run", {}).get("latency_ms") for r in rows]
+    vals = [x for x in lat if isinstance(x, int | float)]
+    return (sum(vals) / len(vals) / 1000) if vals else DEFAULT_SECONDS_PER_CASE
+
+
+def _cost_check(
+    s: Session, pid: str, p: Any, n: int, body: dict[str, Any], limits: dict[str, Any], blockers: list[dict[str, str]]
+) -> float | None:
+    """유료 LLM: 네트워크 호출 없이 게이트를 미리 돌려 본다(문항 수 × 1회 추정)."""
+    try:
+        prov = budget.provider(s, p.provider_id)
+        info = budget.gate(s, pid, prov, p.model, "x" * 3000, p.max_tokens, True)  # 근거 포함 프롬프트 추정
+    except DomainError as e:
+        blockers.append(_block(e.code, e.message))
+        return None
+    if not info.get("paid"):
+        return 0.0
+    total = round(float(info["estimate"]) * n, 2)
+    if total > float(info["remaining"]):
+        blockers.append(
+            _block("BUDGET_EXCEEDED", f"예상 {total:,.0f}원(추정)이 남은 한도 {info['remaining']:,.0f}원보다 커요")
+        )
+    if limits["max_cost"] is not None and total > limits["max_cost"]:
+        blockers.append(_block("COST_LIMIT", f"예상 {total:,.0f}원(추정)이 이 평가의 비용 한도를 넘어요"))
+    if not body.get("confirm_cost"):
+        blockers.append(
+            _block(
+                "COST_CONFIRM_REQUIRED", f"유료 API를 {n}회 불러 약 {total:,.0f}원(추정)이 들어요 — 확인 후 실행하세요"
+            )
+        )
+    return total
+
+
+# ---------------------------------------------------------------- 실행
+
+
+def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, str]:
+    pf = preflight(s, pid, body)
+    if pf["blockers"]:
+        raise DomainError(
+            "EVAL_BLOCKED",
+            "실행 전 점검을 통과하지 못했어요: " + " · ".join(b["message"] for b in pf["blockers"]),
+            status_code=409,
+            details={"blockers": pf["blockers"]},
+        )
+    c = pf["conditions"]
+    ev = EvaluationRow(
+        id=jobs.new_id("eval"),
+        project_id=pid,
+        dataset_id=c["dataset_id"],
+        split=c["split"],
+        target=c["target"],
+        config_hash=c["config_hash"],
+        snapshot_id=c["snapshot_id"],
+        index_id=c["index_id"],
+        mode=c["mode"],
+        k=c["k"],
+        metrics=c["metrics"],
+        metric_def_version=c["metric_def_version"],
+        limits=c["limits"],
+        preflight={k: v for k, v in pf.items() if k != "case_ids"},
+        case_ids=pf["case_ids"],
+    )
+    s.add(ev)
+    s.flush()
+    job = jobs.submit(
+        s, pid, "evaluation.run", {"evaluation_id": ev.id, "confirm_cost": bool(body.get("confirm_cost"))}
+    )
+    ev.job_id = job.id
+    return ev, job.id
+
+
+def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
+    if not chunk_ids:
+        return {}
+    rows = s.scalars(select(Chunk).where(Chunk.id.in_(chunk_ids)))
+    return {
+        r.id: Locator(
+            document_id=r.document_id,
+            revision_id=r.revision_id,
+            page=r.page,
+            char_start=r.char_start,
+            char_end=r.char_end,
+        )
+        for r in rows
+    }
+
+
+def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confirm_cost: bool) -> CaseResultRow:
+    """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
+    gold = [Locator.model_validate(g) for g in case.gold_locators]
+    t0 = time.perf_counter()
+    out: dict[str, Any] | None = None
+    sys_err: str | None = None
+    try:
+        out = query.run_query(
+            s,
+            files,
+            ev.project_id,
+            case.question,
+            version_id=ev.target,
+            mode=ev.mode,
+            confirm_cost=confirm_cost,
+            group_id=ev.id,
+            snapshot_id=ev.snapshot_id,
+            kind="eval_case",
+        )
+    except DomainError as e:
+        sys_err = e.code
+    except Exception as e:  # noqa: BLE001 — 문항 하나의 실패는 0점으로 남기고 계속
+        sys_err = f"INTERNAL:{type(e).__name__}"
+    latency = (time.perf_counter() - t0) * 1000
+    if sys_err is None and latency > ev.limits.get("timeout_s", 30) * 1000:
+        sys_err = "TIMEOUT"
+
+    stages: list[diagnose.StageView] = []
+    final: list[dict[str, Any]] = []
+    evidence: list[Locator] = []
+    citations: list[Locator] = []
+    answer_status = None
+    err_code = None
+    run_id = None
+    if out is not None and sys_err is None:
+        run = out["run"]
+        run_id = run["run_id"]
+        ids = [c["chunk_id"] for st in run["stages"] for c in st["candidates"]]
+        locs = _locators(s, ids)
+        retr = [st for st in run["stages"] if ":answer." not in st["name"]]
+        gen = [st for st in run["stages"] if ":answer." in st["name"]]
+        stages = [
+            diagnose.StageView(st["name"], [locs[c["chunk_id"]] for c in st["candidates"] if c["chunk_id"] in locs])
+            for st in retr
+        ]
+        if retr:
+            final = [
+                {"chunk_id": c["chunk_id"], "rank": c["rank"], "locator": locs[c["chunk_id"]].model_dump()}
+                for c in retr[-1]["candidates"]
+                if c["chunk_id"] in locs
+            ]
+        if gen:
+            evidence = [locs[c["chunk_id"]] for c in gen[0]["candidates"] if c["chunk_id"] in locs]
+        citations = [Locator.model_validate(c["locator"]) for c in run.get("citations", [])]
+        answer_status = run.get("answer_status")
+        err_code = (run.get("error") or {}).get("code")
+
+    snap_revs = set(_snapshot_revs(s, ev))
+    trace = diagnose.CaseTrace(
+        answerable=case.answerable,
+        gold=gold,
+        stages=stages,
+        k=ev.k,
+        gold_in_snapshot=all(g.revision_id in snap_revs for g in gold),
+        system_error=sys_err,
+        answer_status=answer_status if ev.mode == "answer" else None,
+        answer_error_code=err_code,
+        citations=citations,
+        evidence=evidence,
+    )
+    dg = diagnose.classify(trace)
+    cand_locs = [Locator.model_validate(f["locator"]) for f in final]
+    ci = M.CaseInput(
+        case.id, case.answerable, gold, None if sys_err else cand_locs, failed=bool(sys_err), failure_reason=sys_err
+    )
+    values: dict[str, Any] = {m: v.model_dump(mode="json") for m, v in M.case_values(ci, ev.k).items()}
+    if ev.mode == "answer":
+        if sys_err or answer_status in (None, "error"):
+            abst = MetricValue.failed("실행·생성 오류")
+        else:
+            ok = (answer_status == "abstained") if not case.answerable else (answer_status == "answered")
+            abst = MetricValue(status=MetricStatus.SCORED, value=1.0 if ok else 0.0)
+        ev_ids = {(e.revision_id, e.char_start, e.char_end) for e in evidence}
+        valid = all((c.revision_id, c.char_start, c.char_end) in ev_ids for c in citations)
+        cite = (
+            MetricValue(status=MetricStatus.SCORED, value=1.0 if valid else 0.0)
+            if answer_status == "answered"
+            else MetricValue(status=MetricStatus.EXCLUDED, reason="답 없음")
+        )
+        values["abstention_accuracy"] = abst.model_dump(mode="json")
+        values["citation_validity"] = cite.model_dump(mode="json")
+    row = CaseResultRow(
+        id=jobs.new_id("cr"),
+        project_id=ev.project_id,
+        evaluation_id=ev.id,
+        case_id=case.id,
+        seq=case.seq,
+        run_id=run_id,
+        failed=bool(sys_err),
+        failure_reason=sys_err,
+        candidates=final,
+        answer_status=answer_status,
+        values=values,
+        cause=dg["cause"],
+        diagnosis={"verdicts": dg["verdicts"], "hypotheses": dg["hypotheses"]},
+        latency_ms=round(latency, 3),
+    )
+    s.add(row)
+    return row
+
+
+def _snapshot_revs(s: Session, ev: EvaluationRow) -> list[str]:
+    from ..storage.models_data import Snapshot
+
+    snap = s.get(Snapshot, ev.snapshot_id)
+    return list(snap.revision_ids) if snap else []
+
+
+@jobs.handler("evaluation.run")
+def _run(ctx: jobs.JobContext) -> None:
+    eid = ctx.params["evaluation_id"]
+    with ctx.db.session() as s:
+        ev = s.get(EvaluationRow, eid)
+        assert ev is not None
+        done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
+        todo = [c for c in ev.case_ids if c not in done]
+    if done:
+        ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
+    for cid in ctx.items(todo):
+        with ctx.db.session() as s:
+            ev = s.get(EvaluationRow, eid)
+            case = s.get(EvalCaseRow, cid)
+            assert ev is not None
+            if case is None:
+                ctx.item_failed()
+                continue
+            row = run_case(s, ctx.files, ev, case, bool(ctx.params.get("confirm_cost")))
+            failed = row.failed
+        if failed:
+            ctx.item_failed()
+    with ctx.db.session() as s:
+        ev = s.get(EvaluationRow, eid)
+        assert ev is not None
+        ev.results = summary(s, ev)["metrics"]
+        ev.ended_at = jobs.now()
+    ctx.event("log", "평가 완료")
+
+
+# ---------------------------------------------------------------- 조회·리포트
+
+
+def get_evaluation(s: Session, pid: str, eid: str) -> EvaluationRow:
+    ev = s.get(EvaluationRow, eid)
+    if ev is None or ev.project_id != pid:
+        raise NotFoundError("평가")
+    return ev
+
+
+def results_of(s: Session, eid: str) -> list[CaseResultRow]:
+    return list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == eid).order_by(CaseResultRow.seq)))
+
+
+def _agg(rows: list[CaseResultRow], metric: str, k: int | None) -> MetricResult:
+    vals = [MetricValue.model_validate(r.values[metric]) for r in rows if metric in r.values]
+    return MetricResult.aggregate(metric, vals, k=k)
+
+
+def _cause(r: CaseResultRow) -> str | None:
+    return r.confirmed_cause or r.cause
+
+
+def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
+    rows = results_of(s, ev.id)
+    metrics = {m: _agg(rows, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json") for m in ev.metrics}
+    causes: dict[str, dict[str, int]] = {}
+    for r in rows:
+        c = _cause(r)
+        if c:
+            e = causes.setdefault(c, {"count": 0, "confirmed": 0})
+            e["count"] += 1
+            e["confirmed"] += 1 if r.confirmed_cause else 0
+    lat = [r.latency_ms for r in rows if r.latency_ms is not None]
+    by_type = breakdown(s, ev, rows)
+    return {
+        "id": ev.id,
+        "conditions": ev.preflight.get("conditions"),
+        "preflight_counts": ev.preflight.get("eligible_counts"),
+        "job_id": ev.job_id,
+        "executed": len(rows),
+        "total": len(ev.case_ids),
+        "partial": len(rows) < len(ev.case_ids),
+        "metrics": metrics,
+        "failures": {
+            c: {**v, "label": diagnose.CAUSE_LABEL[c]}
+            for c, v in sorted(causes.items(), key=lambda kv: -kv[1]["count"])
+        },
+        "latency_ms": {"p50": M.percentile(lat, 0.5), "p95": M.percentile(lat, 0.95)},
+        "by_type": by_type,
+        "interpretation": interpret(metrics, by_type, causes, len(rows), len(ev.case_ids)),
+        "comparable_with": [
+            e.id
+            for e in s.scalars(
+                select(EvaluationRow).where(
+                    EvaluationRow.project_id == ev.project_id,
+                    EvaluationRow.dataset_id == ev.dataset_id,
+                    EvaluationRow.id != ev.id,
+                )
+            )
+            if e.split == ev.split and e.k == ev.k and e.metric_def_version == ev.metric_def_version
+        ],
+        "created_at": ev.created_at,
+        "ended_at": ev.ended_at,
+    }
+
+
+def breakdown(s: Session, ev: EvaluationRow, rows: list[CaseResultRow] | None = None) -> list[dict[str, Any]]:
+    """질문 유형별 지표. 유형별 n의 합 = 전체 n."""
+    rows = results_of(s, ev.id) if rows is None else rows
+    qtype = {c.id: (c.qtype or "미지정") for c in s.scalars(select(EvalCaseRow).where(EvalCaseRow.id.in_(ev.case_ids)))}
+    groups: dict[str, list[CaseResultRow]] = {}
+    for r in rows:
+        groups.setdefault(qtype.get(r.case_id, "미지정"), []).append(r)
+    return [
+        {
+            "type": t,
+            "n": len(rs),
+            "metrics": {
+                m: _agg(rs, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json") for m in ev.metrics
+            },
+        }
+        for t, rs in sorted(groups.items())
+    ]
+
+
+def interpret(
+    metrics: dict[str, Any], by_type: list[dict[str, Any]], causes: dict[str, dict[str, int]], executed: int, total: int
+) -> dict[str, Any]:
+    """규칙 기반 해석 문장(LLM 없음). 데이터가 없어도 깨지지 않는다."""
+    lines: list[str] = []
+    actions: list[str] = []
+    if executed < total:
+        lines.append(f"{total}문항 중 {executed}문항만 실행됐어요.")
+    rec = metrics.get("recall")
+    if rec is None or rec.get("value") is None:
+        lines.append("평가 가능한 문항(답변 가능 + 정답 근거 있음)이 없어 검색 지표를 계산하지 못했어요.")
+        actions.append("평가셋에서 정답 근거를 지정하고 검수를 마치세요")
+    else:
+        lines.append(
+            f"정답 근거를 상위 {rec['k']}개 안에서 찾은 비율(Recall)은 {rec['value']:.2f}예요"
+            f"(평가 {rec['eligible']}문항, 실패 {rec['failed']}건 0점 포함)."
+        )
+        typed = [
+            (t["type"], t["metrics"]["recall"]["value"])
+            for t in by_type
+            if "recall" in t["metrics"] and t["metrics"]["recall"]["value"] is not None
+        ]
+        if len(typed) > 1:
+            worst = min(typed, key=lambda x: x[1])
+            lines.append(f"가장 약한 질문 유형은 '{worst[0]}'(Recall {worst[1]:.2f})예요.")
+    if causes:
+        top, v = max(causes.items(), key=lambda kv: kv[1]["count"])
+        lines.append(f"가장 많은 실패 원인은 '{diagnose.CAUSE_LABEL[top]}'({v['count']}건)예요.")
+        actions.append(NEXT_ACTION[top])
+    elif executed:
+        lines.append("분류된 실패가 없어요.")
+    return {"sentences": lines, "next_actions": actions}
+
+
+NEXT_ACTION = {
+    "retrieval_miss": "하이브리드 검색(BM25+dense)이나 질의 확장 실험을 만들어 보세요",
+    "rank_low": "top-k를 늘리거나 재순위 노드를 추가하는 실험을 만들어 보세요",
+    "filter_drop": "메타데이터 필터 조건이 정답 문서를 빼지 않는지 확인하세요",
+    "rerank_drop": "재순위 top을 늘리거나 재순위 방식을 바꿔 비교하세요",
+    "abstain_wrong": "근거 수(evidence_k)나 추출형 답변 기준(min_overlap)을 조정해 보세요",
+    "generation_error": "답변 노드 설정과 인용 형식을 확인하세요",
+    "system_error": "Job 기록에서 오류를 확인하고 다시 실행하세요",
+    "no_data": "자료가 바뀐 문항의 정답 근거를 다시 지정하세요",
+}
+
+
+def case_detail(s: Session, pid: str, eid: str, crid: str) -> dict[str, Any]:
+    ev = get_evaluation(s, pid, eid)
+    r = s.get(CaseResultRow, crid)
+    if r is None or r.evaluation_id != ev.id:
+        raise NotFoundError("문항 결과")
+    case = s.get(EvalCaseRow, r.case_id)
+    run = query.get_run(s, pid, r.run_id) if r.run_id else None
+    fails = [x.id for x in results_of(s, ev.id) if _cause(x)]
+    i = fails.index(r.id) if r.id in fails else -1
+    return {
+        **case_result_out(r),
+        "question": case.question if case else None,
+        "answerable": case.answerable if case else None,
+        "gold_locators": case.gold_locators if case else [],
+        "reference_answer": case.reference_answer if case else None,
+        "answer": (run or {}).get("run", {}).get("answer"),
+        "trace": (run or {}).get("run", {}).get("stages", []),
+        "prev_failure": fails[i - 1] if i > 0 else None,
+        "next_failure": fails[i + 1] if 0 <= i < len(fails) - 1 else None,
+    }
+
+
+def case_result_out(r: CaseResultRow) -> dict[str, Any]:
+    return {
+        "id": r.id,
+        "case_id": r.case_id,
+        "seq": r.seq,
+        "run_id": r.run_id,
+        "failed": r.failed,
+        "failure_reason": r.failure_reason,
+        "answer_status": r.answer_status,
+        "candidates": r.candidates,
+        "values": r.values,
+        "cause": r.cause,
+        "cause_label": diagnose.CAUSE_LABEL.get(r.cause or "", None),
+        "confirmed_cause": r.confirmed_cause,
+        "diagnosis": r.diagnosis,
+        "note": r.note,
+        "latency_ms": r.latency_ms,
+    }
+
+
+def set_diagnosis(s: Session, pid: str, eid: str, crid: str, body: dict[str, Any]) -> CaseResultRow:
+    ev = get_evaluation(s, pid, eid)
+    r = s.get(CaseResultRow, crid)
+    if r is None or r.evaluation_id != ev.id:
+        raise NotFoundError("문항 결과")
+    if "confirmed_cause" in body:
+        c = body["confirmed_cause"]
+        if c is not None and c not in diagnose.CAUSE_LABEL:
+            raise DomainError(
+                "VALIDATION_ERROR", f"원인은 {', '.join(diagnose.CAUSE_LABEL)} 중 하나예요", status_code=422
+            )
+        r.confirmed_cause = c
+    if "note" in body:
+        r.note = (str(body["note"]).strip() or None) if body["note"] is not None else None
+    return r
+
+
+def report_md(s: Session, ev: EvaluationRow) -> str:
+    sm = summary(s, ev)
+    c = sm["conditions"] or {}
+    out = [
+        f"# 평가 리포트 {ev.id}",
+        "",
+        f"- 대상 버전: {c.get('target')} · 구성 해시 {str(c.get('config_hash'))[:12]}",
+        f"- 평가셋: {c.get('dataset_id')} v{c.get('dataset_version')} · split {c.get('split') or '전체'}",
+        f"- 스냅샷: {c.get('snapshot_id')} · k={ev.k} · 지표 정의 v{ev.metric_def_version}",
+        f"- 실행: {sm['executed']} / {sm['total']}문항",
+        "",
+        "## 해석",
+        *[f"- {x}" for x in sm["interpretation"]["sentences"]],
+        "",
+        "## 지표 (미측정 —, 미지원 N/A, 실패 0점)",
+        "",
+        "| 지표 | 값 | 평가 | 정상 | 실패(0점) | N/A | 제외 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for m, r in sm["metrics"].items():
+        val = "—" if r["value"] is None else f"{r['value']:.3f}"
+        out.append(
+            f"| {m} | {val} | {r['eligible']} | {r['scored']} | {r['failed']} | {r['unsupported']} | {r['excluded']} |"
+        )
+    out += ["", "## 실패 원인", ""]
+    if sm["failures"]:
+        out += [f"- {v['label']}: {v['count']}건(확정 {v['confirmed']})" for v in sm["failures"].values()]
+    else:
+        out.append("- 없음")
+    out += ["", "## 질문 유형별 Recall", ""]
+    for t in sm["by_type"]:
+        r = t["metrics"].get("recall")
+        val = "—" if not r or r["value"] is None else f"{r['value']:.3f}"
+        out.append(f"- {t['type']}: {val} (n={t['n']})")
+    return "\n".join(out) + "\n"
+
+
+def cases_csv(s: Session, ev: EvaluationRow) -> str:
+    q = {c.id: c for c in s.scalars(select(EvalCaseRow).where(EvalCaseRow.id.in_(ev.case_ids)))}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    cols = [m for m in ev.metrics]
+    w.writerow(["seq", "question", "type", "status", "cause", "confirmed_cause", "latency_ms", *cols])
+    for r in results_of(s, ev.id):
+        c = q.get(r.case_id)
+        vals = []
+        for m in cols:
+            v = r.values.get(m) or {}
+            st = v.get("status")
+            vals.append(
+                "N/A" if st == "unsupported" else "" if st == "excluded" else v.get("value") if "value" in v else ""
+            )
+        w.writerow(
+            [
+                r.seq,
+                c.question if c else "",
+                (c.qtype if c else None) or "",
+                "failed" if r.failed else "ok",
+                r.cause or "",
+                r.confirmed_cause or "",
+                r.latency_ms,
+                *vals,
+            ]
+        )
+    return buf.getvalue()
+
+
+def list_evaluations(s: Session, pid: str) -> list[dict[str, Any]]:
+    rows = s.scalars(
+        select(EvaluationRow).where(EvaluationRow.project_id == pid).order_by(EvaluationRow.created_at.desc())
+    )
+    return [
+        {
+            "id": e.id,
+            "dataset_id": e.dataset_id,
+            "split": e.split,
+            "target": e.target,
+            "mode": e.mode,
+            "k": e.k,
+            "job_id": e.job_id,
+            "executed": len(results_of(s, e.id)),
+            "total": len(e.case_ids),
+            "created_at": e.created_at,
+            "ended_at": e.ended_at,
+        }
+        for e in rows
+    ]

@@ -247,3 +247,54 @@ class EvalCaseRow(Base):
     exclude_reason: Mapped[str | None] = mapped_column(String(400), nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EvaluationRow(Base):
+    """평가 실행(EvaluationRun, P12·P13). 조건을 고정 저장하고 결과(MetricResult)는 끝날 때 채운다."""
+
+    __tablename__ = "evaluations"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    dataset_id: Mapped[str] = mapped_column(String(40), ForeignKey("datasets.id"), index=True)
+    split: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    target: Mapped[str] = mapped_column(String(80))  # pipeline_version_id
+    config_hash: Mapped[str] = mapped_column(String(64))
+    snapshot_id: Mapped[str] = mapped_column(String(40))
+    index_id: Mapped[str] = mapped_column(String(40))
+    mode: Mapped[str] = mapped_column(String(16))  # retrieve | answer
+    k: Mapped[int] = mapped_column(Integer)
+    metrics: Mapped[list[str]] = mapped_column(JSON, default=list)
+    metric_def_version: Mapped[str] = mapped_column(String(16))
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    preflight: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    case_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+    job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    results: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CaseResultRow(Base):
+    """평가 문항 결과(CaseResult). 평가·문항 쌍마다 하나(재시도 시 이어서 실행)."""
+
+    __tablename__ = "case_results"
+    __table_args__ = (UniqueConstraint("evaluation_id", "case_id", name="uq_case_result"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
+    evaluation_id: Mapped[str] = mapped_column(String(40), ForeignKey("evaluations.id"), index=True)
+    case_id: Mapped[str] = mapped_column(String(40))
+    seq: Mapped[int] = mapped_column(Integer)
+    run_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    failed: Mapped[bool] = mapped_column(default=False)  # 실행 실패(오류·시간 초과) → 0점
+    failure_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    candidates: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    answer_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    values: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    cause: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    diagnosis: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    confirmed_cause: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

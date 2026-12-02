@@ -1,0 +1,87 @@
+"""/api/v1/projects/{pid}/evaluations (P12·P13·P14)."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends
+from fastapi.responses import PlainTextResponse
+from sqlalchemy.orm import Session
+
+from ..application import evaluations as svc
+from ..application.projects import get_project
+from ..errors import DomainError
+from .deps import db_session
+
+router = APIRouter(prefix="/api/v1", tags=["evaluations"])
+DB = Annotated[Session, Depends(db_session)]
+BODY = Annotated[dict[str, Any], Body()]
+
+
+@router.get("/evaluation-metrics")
+def metric_catalog() -> dict[str, Any]:
+    return {"data": svc.METRIC_CATALOG}
+
+
+@router.post("/projects/{pid}/evaluations:preflight")
+def preflight(pid: str, s: DB, body: BODY) -> dict[str, Any]:
+    get_project(s, pid)
+    pf = svc.preflight(s, pid, body)
+    return {"data": {k: v for k, v in pf.items() if k != "case_ids"}}
+
+
+@router.post("/projects/{pid}/evaluations", status_code=202)
+def create(pid: str, s: DB, body: BODY) -> dict[str, Any]:
+    get_project(s, pid)
+    ev, job_id = svc.create(s, pid, body)
+    return {"data": {"evaluation_id": ev.id, "job_id": job_id}}
+
+
+@router.get("/projects/{pid}/evaluations")
+def list_evaluations(pid: str, s: DB) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": svc.list_evaluations(s, pid)}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}")
+def get_evaluation(pid: str, eid: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.summary(s, svc.get_evaluation(s, pid, eid))}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/breakdown")
+def breakdown(pid: str, eid: str, s: DB, by: str = "type") -> dict[str, Any]:
+    if by != "type":
+        raise DomainError("VALIDATION_ERROR", "by=type만 지원해요", status_code=422)
+    return {"data": svc.breakdown(s, svc.get_evaluation(s, pid, eid))}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/cases")
+def cases(pid: str, eid: str, s: DB, cause: str | None = None, failed_only: bool = False) -> dict[str, Any]:
+    ev = svc.get_evaluation(s, pid, eid)
+    rows = svc.results_of(s, ev.id)
+    if failed_only:
+        rows = [r for r in rows if (r.confirmed_cause or r.cause)]
+    if cause:
+        rows = [r for r in rows if (r.confirmed_cause or r.cause) == cause]
+    return {"data": [svc.case_result_out(r) for r in rows]}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/cases/{crid}")
+def case_detail(pid: str, eid: str, crid: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.case_detail(s, pid, eid, crid)}
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/cases/{crid}/diagnosis")
+def diagnosis(pid: str, eid: str, crid: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": svc.case_result_out(svc.set_diagnosis(s, pid, eid, crid, body))}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/report.md", response_class=PlainTextResponse)
+def report_md(pid: str, eid: str, s: DB) -> PlainTextResponse:
+    md = svc.report_md(s, svc.get_evaluation(s, pid, eid))
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/cases.csv", response_class=PlainTextResponse)
+def cases_csv(pid: str, eid: str, s: DB) -> PlainTextResponse:
+    return PlainTextResponse(svc.cases_csv(s, svc.get_evaluation(s, pid, eid)), media_type="text/csv; charset=utf-8")

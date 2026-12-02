@@ -1,0 +1,206 @@
+"""STEP 06b 평가 실행: 실행 전 점검 분모 = 결과 분모(P12 완료 기준) · 실패 0점(시간 초과) vs 제외 · 실패 분류 · 유형별 합계 = 전체 ·
+원인 확정 · 재시도 이어서 실행 · 리포트 · 격리."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import evaluations as evsvc
+from rag_studio.application import jobs
+from rag_studio.application import pipelines as plsvc
+from rag_studio.settings import Settings
+
+
+@pytest.fixture
+def app(tmp_path: Path, migrated_url: str):
+    return create_app(
+        Settings(data_dir=tmp_path / "d", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+
+
+@pytest.fixture
+def client(app) -> TestClient:
+    return TestClient(app)
+
+
+def drain(app) -> None:
+    jobs.run_pending(app.state.db, app.state.files)
+
+
+def setup(client: TestClient, app, answer: bool = True, activate: bool = True) -> tuple[str, str]:
+    """샘플 프로젝트 + 해시 임베딩 템플릿(+추출형 답변) 색인·버전 적용 + 샘플 평가셋(전부 검수 완료)."""
+    pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
+    drain(app)
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={})
+    drain(app)
+    spec = plsvc.guided_template(embedder="hash")
+    if answer:
+        spec["nodes"].append({"id": "ans", "type": "answer.extractive", "params": {}})
+        spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+        spec["lanes"]["online"].append("ans")
+    client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec)
+    client.post(f"/api/v1/projects/{pid}/indexes", json={})
+    drain(app)
+    if activate:
+        vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+        client.post(f"/api/v1/projects/{pid}/pipelines/default/versions/{vid}:activate")
+    did = client.post(f"/api/v1/projects/{pid}/datasets", json={"name": "기준"}).json()["data"]["id"]
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:import-sample")
+    for c in client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"]:
+        client.patch(f"/api/v1/projects/{pid}/cases/{c['id']}", json={"review_status": "reviewed"})
+    client.post(f"/api/v1/projects/{pid}/datasets/{did}:split")
+    return pid, did
+
+
+def pf(client: TestClient, pid: str, **body):
+    r = client.post(f"/api/v1/projects/{pid}/evaluations:preflight", json=body).json()
+    assert "data" in r, r
+    return r["data"]
+
+
+def codes(p: dict) -> set[str]:
+    return {b["code"] for b in p["blockers"]}
+
+
+def run_eval(client: TestClient, app, pid: str, **body) -> dict:
+    r = client.post(f"/api/v1/projects/{pid}/evaluations", json=body)
+    assert r.status_code == 202, r.json()
+    drain(app)
+    eid = r.json()["data"]["evaluation_id"]
+    return client.get(f"/api/v1/projects/{pid}/evaluations/{eid}").json()["data"]
+
+
+def test_preflight_blockers(client: TestClient, app):
+    bare = client.post("/api/v1/projects", json={"name": "빈"}).json()["data"]["id"]
+    client.put(f"/api/v1/projects/{bare}/pipelines/default/draft", json=plsvc.guided_template(embedder="hash"))
+    bv = client.post(f"/api/v1/projects/{bare}/pipelines/default/versions", json={}).json()["data"]["id"]
+    bd = client.post(f"/api/v1/projects/{bare}/datasets", json={"name": "x"}).json()["data"]["id"]
+    assert {"SNAPSHOT_REQUIRED", "NO_CASES"} <= codes(pf(client, bare, dataset_id=bd, version_id=bv))
+    pid, did = setup(client, app, activate=False)
+    p = pf(client, pid, dataset_id=did)
+    assert "VERSION_REQUIRED" in codes(p)
+    vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+    assert pf(client, pid, dataset_id=did, version_id=vid)["blockers"] == []
+    assert "FINAL_CONFIRM_REQUIRED" in codes(pf(client, pid, dataset_id=did, version_id=vid, split="test"))
+    assert pf(client, pid, dataset_id=did, version_id=vid, split="test", confirm_final=True)["blockers"] == []
+    p2 = pf(
+        client, pid, dataset_id=did, version_id=vid, metrics=["recall", "abstention_accuracy", "faithfulness_judge"]
+    )
+    assert {"METRIC_NEEDS_ANSWER", "METRIC_UNAVAILABLE"} <= codes(p2)
+    r = client.post(f"/api/v1/projects/{pid}/evaluations", json={"dataset_id": did})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "EVAL_BLOCKED"  # 차단되면 Job 없음
+    empty = client.post(f"/api/v1/projects/{pid}/datasets", json={"name": "빈 셋"}).json()["data"]["id"]
+    assert "NO_CASES" in codes(pf(client, pid, dataset_id=empty, version_id=vid))
+    # 색인 오래됨: 새 스냅샷이 생기면 이 버전의 색인이 없어 실행 차단
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": 150}})
+    drain(app)
+    assert "INDEX_REQUIRED" in codes(pf(client, pid, dataset_id=did, version_id=vid))
+
+
+def test_full_run_denominators_match_preflight(client: TestClient, app):
+    pid, did = setup(client, app)
+    p = pf(client, pid, dataset_id=did, mode="answer", k=5)
+    assert p["blockers"] == [] and p["est_time_is_estimate"] is True and p["est_cost"] == 0.0
+    cnt = p["eligible_counts"]
+    assert cnt["total"] == 20 and cnt["unanswerable"] == 2 and cnt["retrieval_eligible"] == 18
+    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", k=5)
+    assert sm["executed"] == sm["total"] == 20 and sm["partial"] is False
+    rec = sm["metrics"]["recall"]
+    assert rec["n"] == cnt["total"] and rec["eligible"] == cnt["retrieval_eligible"]  # 점검 분모 = 결과 분모
+    assert rec["excluded"] == cnt["retrieval_excluded"] and rec["failed"] == 0 and rec["k"] == 5
+    assert 0.0 <= rec["value"] <= 1.0
+    ab = sm["metrics"]["abstention_accuracy"]
+    assert ab["n"] == 20 and ab["eligible"] == 20
+    assert sum(t["n"] for t in sm["by_type"]) == 20  # 유형별 합계 = 전체
+    assert sum(t["metrics"]["recall"]["eligible"] for t in sm["by_type"]) == rec["eligible"]
+    assert sm["interpretation"]["sentences"] and "Recall" in sm["interpretation"]["sentences"][0]
+    job = client.get(f"/api/v1/jobs/{sm['job_id']}").json()["data"]
+    assert job["status"] == "succeeded"
+    runs = client.get(f"/api/v1/projects/{pid}/runs").json()["data"]
+    assert sum(1 for r in runs if r["group_id"] == sm["id"]) == 20  # 문항마다 Run·Trace가 남는다
+    cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
+    failed = [c for c in cases if c["cause"]]
+    assert sum(v["count"] for v in sm["failures"].values()) == len(failed)
+    for c in failed:
+        assert c["cause"] != "system_error" and c["diagnosis"]["hypotheses"]
+
+
+def test_timeout_is_zero_not_excluded_and_not_abstain(client: TestClient, app):
+    pid, did = setup(client, app)
+    sm = run_eval(client, app, pid, dataset_id=did, mode="answer", limits={"timeout_s": 1e-9})
+    rec = sm["metrics"]["recall"]
+    assert rec["failed"] == 18 and rec["value"] == 0.0 and rec["excluded"] == 2  # 실패 0점, 답변 불가는 제외
+    assert sm["metrics"]["abstention_accuracy"]["failed"] == 20  # 시간 초과는 보류로 세지 않음
+    assert set(sm["failures"]) == {"system_error"} and sm["failures"]["system_error"]["count"] == 20
+    job = client.get(f"/api/v1/jobs/{sm['job_id']}").json()["data"]
+    assert job["status"] == "failed" and job["error"]["code"] == "ITEMS_FAILED"
+    # 재시도: 이미 끝난 문항은 건너뛴다(중복 결과 없음)
+    client.post(f"/api/v1/jobs/{sm['job_id']}:retry")
+    drain(app)
+    again = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}").json()["data"]
+    assert again["executed"] == 20
+
+
+def test_diagnosis_confirm_and_reports(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    sm = run_eval(client, app, pid, dataset_id=did, k=1)
+    assert "abstention_accuracy" not in sm["metrics"]
+    cases = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases").json()["data"]
+    one = cases[0]
+    base = f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases/{one['id']}"
+    d = client.get(base).json()["data"]
+    assert d["question"] and d["trace"] and "gold_locators" in d
+    assert client.post(f"{base}/diagnosis", json={"confirmed_cause": "엉뚱함"}).status_code == 422
+    r = client.post(f"{base}/diagnosis", json={"confirmed_cause": "rank_low", "note": "k가 작음"}).json()["data"]
+    assert r["confirmed_cause"] == "rank_low" and r["note"] == "k가 작음"
+    sm2 = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}").json()["data"]
+    assert sm2["failures"]["rank_low"]["confirmed"] >= 1
+    filt = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases", params={"cause": "rank_low"}).json()
+    assert one["id"] in [c["id"] for c in filt["data"]]
+    md = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/report.md")
+    assert md.status_code == 200 and "평가 리포트" in md.text and "| recall |" in md.text
+    csv_text = client.get(f"/api/v1/projects/{pid}/evaluations/{sm['id']}/cases.csv").text
+    assert len(csv_text.strip().splitlines()) == 21
+    sm3 = run_eval(client, app, pid, dataset_id=did, k=1)
+    assert sm["id"] in sm3["comparable_with"]  # 같은 평가셋·split·k·지표 정의 → 비교 가능
+    other = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{other}/evaluations/{sm['id']}").status_code == 404
+    assert client.get(f"/api/v1/projects/{other}/evaluations/{sm['id']}/cases/{one['id']}").status_code == 404
+
+
+def test_interpretation_without_data_does_not_break():
+    out = evsvc.interpret({}, [], {}, 0, 0)
+    assert out["sentences"] == ["평가 가능한 문항(답변 가능 + 정답 근거 있음)이 없어 검색 지표를 계산하지 못했어요."]
+    assert evsvc.interpret({"recall": {"value": None}}, [], {}, 3, 5)["sentences"][0] == "5문항 중 3문항만 실행됐어요."
+
+
+def test_paid_llm_preflight_blocks_without_calls(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid, did = setup(client, app, answer=False, activate=False)
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append(
+        {"id": "ans", "type": "answer.llm", "params": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100}}
+    )
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    client.put(f"/api/v1/projects/{pid}/pipelines/default/draft", json=spec)
+    vid = client.post(f"/api/v1/projects/{pid}/pipelines/default/versions", json={}).json()["data"]["id"]
+    monkeypatch.setenv("RS_EXT_KEY", "sk-test-not-real")  # check-secrets: allow
+    ext = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    client.patch("/api/v1/settings/providers", json={"items": [ext]})
+    body = {"dataset_id": did, "version_id": vid, "mode": "answer"}
+    assert "EXTERNAL_BLOCKED" in codes(pf(client, pid, **body))
+    client.patch("/api/v1/settings/security", json={"external_transfer": "ask"})
+    assert "BUDGET_ZERO" in codes(pf(client, pid, **body))  # 유료 지표 + 0원 한도 차단
+    client.patch("/api/v1/settings/budget", json={"app_limit": 5000})
+    client.patch(f"/api/v1/projects/{pid}", json={"budget_limit": 3000})
+    assert "PRICE_UNKNOWN" in codes(pf(client, pid, **body))
+    price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
+    client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]})
+    p = pf(client, pid, **body)
+    assert codes(p) == {"COST_CONFIRM_REQUIRED"} and p["est_cost"] == pytest.approx(20 * 2.4)  # 20문항 × 1회 추정
+    assert "COST_LIMIT" in codes(pf(client, pid, **body, confirm_cost=True, limits={"max_cost": 10}))
+    assert pf(client, pid, **body, confirm_cost=True)["blockers"] == []
