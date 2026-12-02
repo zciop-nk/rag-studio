@@ -18,6 +18,10 @@ type CostAsk = { message: string; estimate?: number; remaining?: number };
 
 export function PlaygroundPage() {
   const { pid = "" } = useParams();
+  return <ProjectPlayground key={pid} pid={pid} />;
+}
+
+function ProjectPlayground({ pid }: { pid: string }) {
   const [question, setQuestion] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [useHistory, setUseHistory] = useState(false);
@@ -106,8 +110,8 @@ export function PlaygroundPage() {
               <SelectField id="pg-b" label="B" value={compareIds[1]} onChange={(e) => setCompareIds([compareIds[0], e.target.value])} options={[{ value: "", label: "버전 선택" }, ...versionOptions.slice(1)]} />
             </>
           )}
-          <Checkbox id="pg-history" label="이전 질문 맥락 사용" checked={useHistory} onChange={(e) => setUseHistory(e.target.checked)} />
-          <Button size="sm" disabled={!history.length} onClick={() => setHistory([])}>대화 이력 초기화</Button>
+          <Checkbox id="pg-history" label="이전 질문 맥락 사용" checked={useHistory} disabled={run.isPending || cmp.isPending || !!costAsk} onChange={(e) => setUseHistory(e.target.checked)} />
+          <Button size="sm" disabled={!history.length || run.isPending || cmp.isPending || !!costAsk} onClick={() => setHistory([])}>대화 이력 초기화</Button>
           <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
         </div>
         {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드가 있을 때만 사용해요. 이전 답변은 사용하지 않아요.</p>}

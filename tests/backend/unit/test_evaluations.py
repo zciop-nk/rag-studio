@@ -485,3 +485,25 @@ def test_concurrent_eval_retry_only_one_successor(client: TestClient, app):
     assert sm["job_id"] != jid
     assert sm["executed"] == sm["total"] > 0
     assert client.post(f"/api/v1/jobs/{jid}:retry").status_code == 409
+
+
+def test_conversation_group_evaluation_has_turn_denominators(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    base = f"/api/v1/projects/{pid}"
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    for c in cases[:2]:
+        response = client.patch(f"{base}/cases/{c['id']}", json={"group_id": "conversation-a"})
+        assert response.is_success, response.text
+    for c in cases[2:4]:
+        response = client.patch(f"{base}/cases/{c['id']}", json={"group_id": "conversation-b"})
+        assert response.is_success, response.text
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ctx", "type": "query.context", "params": {"max_turns": 2}})
+    spec["edges"] = [["ctx", b] if a == "q" else [a, b] for a, b in spec["edges"]]
+    spec["edges"].append(["q", "ctx"])
+    spec["lanes"]["online"].append("ctx")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    version = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    sm = run_eval(client, app, pid, dataset_id=did, version_id=version)
+    assert [(t["turn"], t["n"]) for t in sm["by_turn"]] == [(1, 2), (2, 2)]
+    assert sm["executed"] == sm["total"] == len(cases)
