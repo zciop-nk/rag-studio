@@ -309,7 +309,13 @@ def test_ai_questions_grounding_and_review(client: TestClient, app, monkeypatch)
 
     monkeypatch.setattr(llm, "chat", fake_chat)
     req = {"purpose": "규정 검증", "provider_id": "ollama", "model": "fixture", "count": 2, "types": ["fact"]}
-    r = client.post(f"{base}/datasets/{did}:generate-ai", json=req)
+    path = f"{base}/datasets/{did}:generate-ai"
+    assert client.post(path, json=req).status_code == 409
+    assert calls == []
+    pre = client.post(path + "-preflight", json=req)
+    assert pre.is_success, pre.text
+    req["plan_hash"] = pre.json()["data"]["plan_hash"]
+    r = client.post(path, json=req)
     assert r.is_success, r.text
     out = r.json()["data"]
     assert out["added"] == 1 and out["rejected"] == 1
@@ -318,5 +324,98 @@ def test_ai_questions_grounding_and_review(client: TestClient, app, monkeypatch)
     assert len(cases) == 1 and cases[0]["review_status"] == "draft"
     assert cases[0]["origin"] == "generated"
     assert text_at(client, pid, cases[0]["gold_locators"][0]) == cases[0]["reference_answer"]
-    r = client.post(f"{base}/datasets/{did}:generate-ai", json=req | {"provider_id": "unknown"})
+    r = client.post(path + "-preflight", json=req | {"provider_id": "unknown"})
     assert r.status_code == 422 and len(calls) == 1
+
+
+def test_official_dev_preserved_and_answer_only(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    rows = [{"id": f"DEV{i:02d}", "question": f"문항 {i}의 정답?", "answer": f"답 {i}"} for i in range(1, 11)]
+    r = client.post(f"{base}:import-questions", json={"format": "json", "text": json.dumps(rows), "preview": True})
+    assert r.is_success, r.text
+    assert client.get(f"{base}/cases").json()["data"] == []
+    normalized = r.json()["data"]["rows"]
+    assert client.post(f"{base}:commit-questions", json={"rows": normalized, "official_split": "dev"}).is_success
+    cases = client.get(f"{base}/cases").json()["data"]
+    assert [c["external_id"] for c in cases] == [row["id"] for row in rows]
+    assert all(c["source_split"] == "dev" for c in cases)
+    project = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/cases", json={"question": "자체 질문"}).status_code == 422
+    assert client.patch(f"{project}/cases/{cases[0]['id']}", json={"question": "변조"}).status_code == 422
+    for c in cases[:-1]:
+        r = client.patch(f"{project}/cases/{c['id']}", json={"answer_only": True, "review_status": "reviewed"})
+        assert r.is_success, r.text
+    assert client.post(f"{base}:freeze").status_code == 422
+    assert client.patch(
+        f"{project}/cases/{cases[-1]['id']}", json={"answer_only": True, "review_status": "reviewed"}
+    ).is_success
+    r = client.post(f"{base}:freeze")
+    assert r.is_success, r.text
+    assert r.json()["data"]["frozen"]["splits"] == {"train": 0, "dev": 10, "test": 0}
+    nxt = r.json()["data"]["next"]["id"]
+    cloned = client.get(f"{project}/datasets/{nxt}/cases").json()["data"]
+    assert [c["external_id"] for c in cloned] == [row["id"] for row in rows]
+
+
+def test_official_duplicate_ids_rejected(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    rows = [{"id": "1", "question": "첫 질문"}, {"id": "1", "question": "둘째 질문"}]
+    r = client.post(f"{base}:commit-questions", json={"rows": rows, "official_split": "dev"})
+    assert r.status_code == 422
+    assert client.get(f"{base}/cases").json()["data"] == []
+
+
+def test_ai_enrich_preserves_original_and_grounding(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+    rows = [
+        {"id": "DEV01", "question": "기존 질문 원문", "answer": "주최 측 정답"},
+        {"id": "TEST01", "question": "최종 검증 질문", "split": "test"},
+    ]
+    assert client.post(f"{path}:commit-questions", json={"rows": rows, "official_split": "dev"}).is_success
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        assert len(payload["targets"]) == 1
+        target = payload["targets"][0]
+        assert target["question"] == "기존 질문 원문"
+        chunk = payload["sources"][0]
+        row = {
+            **target,
+            "reference_answer": "AI 정답 후보",
+            "type": "fact",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": chunk["text"][:20]}],
+        }
+        return llm.LLMReply(json.dumps([row], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {
+        "purpose": "규정 검증",
+        "provider_id": "ollama",
+        "model": "fixture",
+        "mode": "enrich",
+        "types": ["fact"],
+    }
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    req["plan_hash"] = pre.json()["data"]["plan_hash"]
+    r = client.post(f"{path}:generate-ai", json=req)
+    assert r.is_success, r.text
+    assert r.json()["data"]["added"] == 1
+    cases = client.get(f"{path}/cases").json()["data"]
+    assert len(cases) == 2
+    assert cases[0]["question"] == "기존 질문 원문"
+    assert cases[0]["reference_answer"] == "주최 측 정답"
+    assert cases[0]["gold_locators"] and cases[0]["review_status"] == "draft"
+    assert not cases[1]["gold_locators"]
+    history = client.get(path).json()["data"]["generation_history"]
+    assert history[-1]["mode"] == "enrich"
+    assert history[-1]["model"] == "fixture"

@@ -24,11 +24,15 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
         elif fmt == "csv":
             raw = list(csv.DictReader(io.StringIO(text)))
         elif fmt == "text":
-            raw = [
-                re.sub(r"^\s*(?:\d+[.)]|[-*•])\s+", "", line).strip()
-                for line in text.splitlines()
-                if line.strip()
-            ]
+            raw = []
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                numbered = re.match(r"^\s*(\d+)[.)]\s+(.+)$", line)
+                if numbered:
+                    raw.append({"question": numbered.group(2), "external_id": numbered.group(1)})
+                else:
+                    raw.append({"question": re.sub(r"^\s*[-*•]\s+", "", line).strip()})
         else:
             raise ValueError("형식 미지원")
         if not isinstance(raw, list) or len(raw) > 2000:

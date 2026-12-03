@@ -102,6 +102,7 @@ def list_datasets(s: Session, pid: str) -> list[dict[str, Any]]:
 
 def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
     """이 버전을 잠그고(split 고정), 편집용 다음 버전을 복사해 만든다."""
+    final_test.lock(s)
     d = get_dataset(s, pid, did)
     editable(d)
     reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
@@ -462,12 +463,15 @@ def import_rows(
     d = get_dataset(s, pid, did)
     editable(d)
     if official_split is not None:
+        final_test.lock(s)
+        s.refresh(d)
+        editable(d)
         if official_split not in SPLITS:
             raise DomainError("OFFICIAL_SPLIT", "공식 split을 지정하세요", status_code=422)
         if cases_of(s, did) or d.split_policy == "official":
             raise DomainError("OFFICIAL_EMPTY_REQUIRED", "빈 평가셋에서 공식 문항을 가져오세요", status_code=409)
         ids = [str(r.get("external_id") or f"row-{i}") for i, r in enumerate(rows, 1)]
-        if len(ids) != len(set(ids)) or any(not r.get("question") for r in rows):
+        if not rows or len(ids) != len(set(ids)) or any(not r.get("question") for r in rows):
             raise DomainError("OFFICIAL_INVALID", "공식 문항의 중복 ID 또는 빈 질문을 확인하세요", status_code=422)
         d.split_policy = "official"
         for r, external_id in zip(rows, ids, strict=True):

@@ -97,6 +97,16 @@ def assessment_plan(pid: str, s: DB, body: AssessmentInput) -> dict[str, Any]:
     return {"data": build_plan(body)}
 
 
+def _design_purpose(body: RecommendationInput) -> str:
+    # 공식 기준은 설계 신호로만 사용하며 공식 점수/준수 여부는 확정하지 않는다.
+    return "\n".join(
+        part for part in (
+            body.purpose,
+            body.assessment.official_criteria if body.assessment else "",
+        ) if part
+    )
+
+
 @router.post("/projects/{pid}/recommendations")
 def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
     rec = learning.recommend(
@@ -104,7 +114,7 @@ def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any
         pid,
         body.snapshot_id,
         body.profile,
-        body.purpose,
+        _design_purpose(body),
         body.task,
         body.priority,
         k=body.assessment.k if body.assessment else 5,

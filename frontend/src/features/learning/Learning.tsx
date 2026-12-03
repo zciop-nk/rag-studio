@@ -135,7 +135,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const [brief, setBrief] = useState({ purpose: "", task: "auto", priority: "balanced", assessment: DEFAULT_ASSESSMENT });
   const [extractNote, setExtractNote] = useState("");
   const saved = useQuery({ queryKey: ["rag-brief", pid], enabled: open, queryFn: () => api.get<typeof brief | null>(`/projects/${pid}/rag-brief`) });
-  const persist = useMutation({ mutationFn: (value: typeof brief) => api.put<typeof brief>(`/projects/${pid}/rag-brief`, value), onSuccess: (value) => { setBrief(value); setChoice(null); setCompare(false); saved.refetch(); } });
+  const persist = useMutation({ mutationFn: (value: typeof brief) => api.put<typeof brief>(`/projects/${pid}/rag-brief`, value), onSuccess: (value) => { setPurpose(value.purpose); setTask(value.task); setPriority(value.priority); setAssessment(value.assessment ?? DEFAULT_ASSESSMENT); setBrief({...value, assessment:value.assessment ?? DEFAULT_ASSESSMENT}); setChoice(null); setCompare(false); saved.refetch(); } });
   const extract = useMutation({
     mutationFn: (file: File) => {
       const form = new FormData();

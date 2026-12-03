@@ -169,6 +169,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     brief = (get_project(s, pid).settings or {}).get("rag_brief") or {}
     assessment = brief.get("assessment") or {}
     criteria = str(assessment.get("official_criteria") or "")[:6000]
+    rules = str(assessment.get("rules") or "")[:6000]
     messages = [
         {
             "role": "system",
@@ -191,6 +192,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
                 {
                     "purpose": req.purpose,
                     "criteria": criteria,
+                    "rules_excerpt": rules,
                     "mode": req.mode,
                     "types": types,
                     "quota": quotas,
@@ -408,7 +410,9 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         "rejected": rejected,
         "requested": len(plan.targets) if plan.targets else req.count,
         "by_type": actual,
-        "missing_by_type": {t: max(0, n - actual.get(t, 0)) for t, n in plan.quotas.items()},
+        "missing_by_type": (
+            {t: max(0, n - actual.get(t, 0)) for t, n in plan.quotas.items()} if req.mode == "generate" else {}
+        ),
         "sampled_chunks": len(plan.sample),
         "total_chunks": len(plan.rows),
         "covered_chunks": len(plan.prior | {c.id for c in plan.sample}),

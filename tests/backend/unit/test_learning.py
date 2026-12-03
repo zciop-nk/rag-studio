@@ -301,3 +301,21 @@ def test_assessment_search_conditions_reach_actual_experiment(client: TestClient
     assert exp["fixed"]["k"] == 3 and exp["primary_metric"] == "recall"
     assert len(exp["candidates"]) == 3
     assert all(c["status"] == "succeeded" for c in exp["candidates"])
+
+
+def test_saved_brief_and_recommendation_k_contract(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    req = {"purpose": "개정 시행일 비교", "assessment": {"mode": "mixed", "k": 50, "primary_metric": "recall"}}
+    saved = client.put(f"{base}/rag-brief", json=req)
+    assert saved.is_success, saved.text
+    assert client.get(f"{base}/rag-brief").json()["data"] == saved.json()["data"]
+    r = client.post(f"{base}/recommendations", json=req)
+    assert r.is_success, r.text
+    rec = r.json()["data"]
+    for candidate in rec["candidates"]:
+        for node in candidate["spec"]["nodes"]:
+            if node["type"] in ("retrieve.bm25", "retrieve.sparse"):
+                assert node["params"]["k"] >= 50
+            if node["type"] in ("fuse.rrf", "rerank.lexical"):
+                assert node["params"]["top"] >= 50

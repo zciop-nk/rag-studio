@@ -339,12 +339,12 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
     >
       <SelectField id="official-split" label="문항 출처" value={officialSplit} onChange={(e) => setOfficialSplit(e.target.value)} options={[{value:"",label:"자체 평가셋 (자동 split)"},{value:"dev",label:"공식 DEV (원본 split 보존)"},{value:"train",label:"공식 Train"},{value:"test",label:"공식 Test (최종 검증 전용)"}]} />
       <label htmlFor="question-source-file">질문 원본 파일 (선택, 5MB)</label>
-      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setPreviewRows(null); setResult(null); e.target.value = ""; }} />
+      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending || preview.isPending} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setPreviewRows(null); setResult(null); e.target.value = ""; }} />
       {file && <div className="row"><p className="field__hint">{file.name}</p><Button disabled={run.isPending} onClick={() => { setFile(null); setPreviewRows(null); }}>파일 선택 해제</Button></div>}
       <Segmented<"text" | "csv" | "jsonl" | "json">
         label="형식"
         value={format}
-        onChange={(v) => { setFormat(v); setPreviewRows(null); }}
+        onChange={(v) => { if (!preview.isPending && !run.isPending) { setFormat(v); setPreviewRows(null); } }}
         options={[
           { value: "text", label: "일반 질문" },
           { value: "csv", label: "CSV" },
@@ -362,7 +362,7 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
           rows={8}
           value={text}
           onChange={(e) => { setText(e.target.value); setPreviewRows(null); }}
-          disabled={!!file || run.isPending}
+          disabled={!!file || run.isPending || preview.isPending}
           placeholder={format === "text" ? "1. 질문 하나\n2. 질문 둘 (한 줄에 한 문항)" : format === "csv" ? "question,answerable,type,gold_doc,gold_quote" : '{"question": "...", "gold_quotes": [{"doc": "...", "quote": "..."}]}'}
         />
       </div>
@@ -371,8 +371,8 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
         <p className="field__hint">원문과 대조해 제목·보기·줄바꿈을 수정하세요. 공식 ID와 원래 split을 확인한 뒤 가져오세요.</p>
         {previewRows.map((row, i) => <div className="field" key={i}>
           <label htmlFor={`preview-q-${i}`}>{row.external_id ?? `원본 행 ${i + 1}`} · {row.source_split ?? (officialSplit || "자동 split")}</label>
-          <textarea id={`preview-q-${i}`} className="input" rows={2} value={row.question} onChange={(e) => setPreviewRows((old) => old?.map((r, j) => i === j ? { ...r, question: e.target.value } : r) ?? null)} />
-          <div className="row"><Button size="sm" onClick={() => setPreviewRows((old) => old?.filter((_, j) => j !== i) ?? null)}>제외</Button>{i > 0 && <Button size="sm" onClick={() => setPreviewRows((old) => old ? old.map((r, j) => j === i - 1 ? { ...r, question: r.question + "\n" + row.question } : r).filter((_, j) => j !== i) : null)}>앞 문항에 병합</Button>}</div>
+          <textarea id={`preview-q-${i}`} className="input" rows={2} value={row.question} readOnly={!!officialSplit && !!row.external_id} disabled={run.isPending} onChange={(e) => setPreviewRows((old) => old?.map((r, j) => i === j ? { ...r, question: e.target.value } : r) ?? null)} />
+          <div className="row"><Button size="sm" disabled={run.isPending || (!!officialSplit && !!row.external_id)} onClick={() => setPreviewRows((old) => old?.filter((_, j) => j !== i) ?? null)}>제외</Button>{i > 0 && <Button size="sm" disabled={run.isPending || (!!officialSplit && (!!row.external_id || !!previewRows[i-1].external_id))} onClick={() => setPreviewRows((old) => old ? old.map((r, j) => j === i - 1 ? { ...r, question: r.question + "\n" + row.question } : r).filter((_, j) => j !== i) : null)}>앞 문항에 병합</Button>}</div>
         </div>)}
       </Card>}
       {error && <Notice tone="err">{error}</Notice>}
