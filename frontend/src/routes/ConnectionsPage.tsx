@@ -35,8 +35,8 @@ export function ConnectionsPage() {
   const [fileError, setFileError] = useState("");
   const [readingFile, setReadingFile] = useState(false);
   const packet = useMutation({ mutationFn: async (datasetId: string) => {
-    const cases = await api.get<{ id: string; question: string; review_status: string }[]>(`${base}/datasets/${datasetId}/cases?split=dev&status=reviewed`);
-    const lines = cases.filter((c) => c.review_status === "reviewed").map((c) => JSON.stringify({ case_id: c.id, question: c.question }));
+    const cases = await api.get<{ id: string; question: string; review_status: string; external_id?: string | null }[]>(`${base}/datasets/${datasetId}/cases?split=dev&status=reviewed`);
+    const lines = cases.filter((c) => c.review_status === "reviewed").map((c) => JSON.stringify({ case_id: c.id, question: c.question, ...(c.external_id ? { external_id: c.external_id } : {}) }));
     if (!lines.length) throw new Error("검수된 dev 문항이 없어요.");
     const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" }));
     const link = document.createElement("a");

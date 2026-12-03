@@ -138,13 +138,13 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     cases = datasets.cases_of(s, did)
     targets = (
         [
-        c
-        for c in cases
-        if c.review_status == "draft"
-        and c.answerable
-        and not c.gold_locators
-        and c.source_split != "test"
-        and c.split != "test"
+            c
+            for c in cases
+            if c.review_status == "draft"
+            and c.answerable
+            and not c.gold_locators
+            and c.source_split != "test"
+            and c.split != "test"
         ][: min(req.count, 8)]
         if req.mode == "enrich"
         else []
@@ -278,7 +278,13 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         raise DomainError("AI_PLAN_CHANGED", "호출 조건을 다시 확인하고 실행하세요", status_code=409)
     try:
         reply, cost, info = budget.call(
-            s, pid, plan.provider, req.model, plan.messages, MAX_TOKENS, req.confirm_cost,
+            s,
+            pid,
+            plan.provider,
+            req.model,
+            plan.messages,
+            MAX_TOKENS,
+            req.confirm_cost,
             deadline=monotonic() + 60,
         )
     except llm.LLMError as exc:
@@ -347,8 +353,13 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
             case = datasets.get_case(s, pid, draft.case_id or "")
             s.refresh(case)
             if (
-                case.dataset_id != did or case.review_status != "draft" or case.question != draft.question
-                or case.gold_locators or not case.answerable or case.source_split == "test" or case.split == "test"
+                case.dataset_id != did
+                or case.review_status != "draft"
+                or case.question != draft.question
+                or case.gold_locators
+                or not case.answerable
+                or case.source_split == "test"
+                or case.split == "test"
             ):
                 rejected += 1
                 continue
@@ -358,9 +369,15 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         else:
             gid = group_ids.setdefault(draft.turn_group, jobs.new_id("grp")) if draft.turn_group else None
             case = datasets.add_case(
-                s, pid, did,
-                {"question": draft.question, "reference_answer": draft.reference_answer,
-                 "qtype": draft.type, "group_id": gid},
+                s,
+                pid,
+                did,
+                {
+                    "question": draft.question,
+                    "reference_answer": draft.reference_answer,
+                    "qtype": draft.type,
+                    "group_id": gid,
+                },
                 origin="generated",
             )
         for loc in gold:

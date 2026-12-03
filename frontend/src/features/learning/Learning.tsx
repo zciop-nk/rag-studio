@@ -134,6 +134,8 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const [assessment, setAssessment] = useState<Assessment>(DEFAULT_ASSESSMENT);
   const [brief, setBrief] = useState({ purpose: "", task: "auto", priority: "balanced", assessment: DEFAULT_ASSESSMENT });
   const [extractNote, setExtractNote] = useState("");
+  const saved = useQuery({ queryKey: ["rag-brief", pid], enabled: open, queryFn: () => api.get<typeof brief | null>(`/projects/${pid}/rag-brief`) });
+  const persist = useMutation({ mutationFn: (value: typeof brief) => api.put<typeof brief>(`/projects/${pid}/rag-brief`, value), onSuccess: (value) => { setBrief(value); setChoice(null); setCompare(false); saved.refetch(); } });
   const extract = useMutation({
     mutationFn: (file: File) => {
       const form = new FormData();
@@ -192,7 +194,9 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         <textarea id="rag-purpose" className="input" rows={4} maxLength={3000} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="예: 프린터 매뉴얼에서 모델별 오류 해결 절차를 찾고 후속 질문에도 근거를 제공한다." />
         <SelectField id="rag-task" label="주요 과업" value={task} onChange={(e) => setTask(e.target.value)} options={[{value:"auto",label:"목적에서 추정"}, {value:"technical",label:"기술지원·매뉴얼"}, {value:"temporal",label:"규정·시행일·버전 비교"}, {value:"conversation",label:"대화형 검색"}, {value:"complex",label:"복합 질문·근거 연결"}, {value:"semantic",label:"의미 검색·문서 탐색"}, {value:"general",label:"일반 문서 검색"}]} />
         <SelectField id="rag-priority" label="우선 목표" value={priority} onChange={(e) => setPriority(e.target.value)} options={[{value:"balanced",label:"균형"}, {value:"quality",label:"검색 품질"}, {value:"latency",label:"응답 속도"}]} />
-        <Button disabled={create.isPending || extract.isPending || rec.isFetching || !edited || !Number.isInteger(assessment.k) || assessment.k < 1 || assessment.k > 100} onClick={() => { setBrief({purpose, task, priority, assessment}); setChoice(null); setCompare(false); }}>목적 분석 및 설계 추천</Button>
+        <Button disabled={create.isPending || extract.isPending || persist.isPending || rec.isFetching || !edited || !Number.isInteger(assessment.k) || assessment.k < 1 || assessment.k > 100} onClick={() => persist.mutate({purpose, task, priority, assessment})}>목적 분석 및 설계 추천</Button>
+        {saved.data && <Button disabled={persist.isPending || create.isPending} onClick={() => { const b = saved.data!; setPurpose(b.purpose); setTask(b.task); setPriority(b.priority); setAssessment(b.assessment ?? DEFAULT_ASSESSMENT); setBrief({...b, assessment:b.assessment ?? DEFAULT_ASSESSMENT}); setChoice(null); setCompare(false); }}>저장된 프로젝트 목적 불러오기</Button>}
+        {persist.isError && <Notice tone="err">{errorMessage(persist.error)}</Notice>}
         {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
       </Card>
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />

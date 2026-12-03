@@ -29,7 +29,7 @@ export const ORIGIN_LABEL = { human: "사람 작성", generated: "자동 생성"
 export function reviewBadge(c: EvalCaseItem): { tone: Tone; label: string } {
   if (c.review_status === "excluded") return { tone: "neutral", label: "제외" };
   if (c.review_status === "reviewed") return { tone: "ok", label: "검수 완료" };
-  if (c.answerable && c.gold_locators.length === 0) return { tone: "warn", label: "근거 없음" };
+  if (c.answerable && c.gold_locators.length === 0 && !c.answer_only) return { tone: "warn", label: "근거 없음" };
   return { tone: "progress", label: c.origin === "generated" ? "자동 생성 · 미검수" : "미검수" };
 }
 
@@ -140,7 +140,7 @@ export function DatasetsPage() {
             <Link className="btn btn--secondary btn--md" to={`/projects/${pid}/evaluations?new=1&ds=${did}`}>
               이 평가셋으로 평가
             </Link>
-            <Button variant="primary" onClick={() => addCase.mutate()} disabled={ds.frozen || addCase.isPending}>
+            <Button variant="primary" onClick={() => addCase.mutate()} disabled={ds.frozen || ds.split_policy === "official" || addCase.isPending}>
               ＋ 질문 추가
             </Button>
           </div>
@@ -183,6 +183,8 @@ export function DatasetsPage() {
             )}
           </div>
 
+          {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
+          {ds?.split_policy === "official" && <Notice tone="neutral">공식 평가셋 · 원본 ID·순서·split 유지. 자체 문항은 별도 평가셋에 추가하세요.</Notice>}
           {ds?.frozen && <Notice tone="neutral">잠긴 버전이에요. 고치려면 평가셋 목록에서 다음 버전을 고르세요.</Notice>}
           {ds?.final_test?.state === "used" && <Notice tone="warn">최종 평가 접수 이력이 있어요. 같은 test는 다시 사용할 수 없어요. {ds.final_test.evaluation_id && <Link to={`/projects/${pid}/evaluations/${ds.final_test.evaluation_id}`}>최종 평가 보기</Link>}</Notice>}
           {ds?.final_test?.state === "exposed" && <Notice tone="warn">이전 평가에 사용된 질문이 test에 포함되어 있어요. 새로운 test 세트를 만드세요.</Notice>}
@@ -204,11 +206,11 @@ export function DatasetsPage() {
                     { value: "excluded", label: `제외 ${counts.excluded}` },
                   ]}
                 />
-                <Button size="sm" onClick={() => generate.mutate()} disabled={!ds || ds.frozen || generate.isPending}>
+                <Button size="sm" onClick={() => generate.mutate()} disabled={!ds || ds.frozen || ds.split_policy === "official" || generate.isPending}>
                   빈칸형 자동 생성
                 </Button>
                 <Button size="sm" onClick={() => setAiOpen(true)} disabled={!ds || ds.frozen}>목적별 AI 질문 생성</Button>
-                <Button size="sm" onClick={() => setImportOpen(true)} disabled={!ds || ds.frozen}>
+                <Button size="sm" onClick={() => setImportOpen(true)} disabled={!ds || ds.frozen || ds.split_policy === "official"}>
                   질문 가져오기
                 </Button>
                 <Button size="sm" onClick={() => split.mutate()} disabled={!ds || ds.frozen || split.isPending}>
@@ -240,7 +242,7 @@ export function DatasetsPage() {
                     const to = `/projects/${pid}/datasets/${did}/cases/${c.id}`;
                     return (
                       <tr key={c.id} onClick={() => nav(to)}>
-                        <td className="mono">Q-{String(c.seq).padStart(3, "0")}</td>
+                        <td className="mono">{c.external_id ?? `Q-${String(c.seq).padStart(3, "0")}`}</td>
                         <td>
                           <Link to={to} onClick={(e) => e.stopPropagation()}>
                             {c.question}
@@ -252,7 +254,7 @@ export function DatasetsPage() {
                         <td>
                           <Badge tone={b.tone}>{b.label}</Badge>
                         </td>
-                        <td className="muted">{c.split ?? "—"}</td>
+                        <td className="muted">{c.split ?? c.source_split ?? "—"}</td>
                       </tr>
                     );
                   })}
@@ -274,15 +276,27 @@ export function DatasetsPage() {
         </>
       )}
 
-      {ds && <AIQuestionModal key={did} open={aiOpen} onOpenChange={setAiOpen} pid={pid} did={did} onDone={refresh} />}
+      {ds && <AIQuestionModal key={did} official={ds.split_policy === "official"} open={aiOpen} onOpenChange={setAiOpen} pid={pid} did={did} onDone={refresh} />}
       {ds && <ImportModal key={did} open={importOpen} onOpenChange={setImportOpen} pid={pid} did={did} onDone={refresh} />}
     </div>
   );
 }
 
+type ImportedRow = { question: string; external_id?: string | null; source_split?: string | null; reference_answer?: string | null; [key: string]: unknown };
 function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; onDone: () => void }) {
   const [format, setFormat] = useState<"text" | "csv" | "jsonl" | "json">("text");
   const [file, setFile] = useState<File | null>(null);
+  const [officialSplit, setOfficialSplit] = useState("");
+  const [previewRows, setPreviewRows] = useState<ImportedRow[] | null>(null);
+  const preview = useMutation({
+    mutationFn: async () => {
+      const base = `/projects/${pid}/datasets/${did}`;
+      if (file) { const form = new FormData(); form.append("file", file); return apiUpload<{ rows: ImportedRow[] }>(base + ":import-question-file?preview=true", form); }
+      return api.post<{ rows: ImportedRow[] }>(base + ":import-questions", { format, text, preview: true });
+    },
+    onSuccess: (r) => { setPreviewRows(r.rows.filter((row) => row.question.trim())); setError(null); },
+    onError: (e) => { setPreviewRows(null); setError(errorMessage(e)); },
+  });
   const [text, setText] = useState("");
   const [result, setResult] = useState<ImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -290,14 +304,12 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
     mutationFn: (body: Record<string, unknown>) => {
       const base = `/projects/${pid}/datasets/${did}`;
       if (body.sample) return api.post<ImportResult>(base + ":import-sample", {});
-      if (file) {
-        const form = new FormData(); form.append("file", file);
-        return apiUpload<ImportResult>(base + ":import-question-file", form);
-      }
-      return api.post<ImportResult>(base + ":import-questions", body);
+      if (previewRows) return api.post<ImportResult>(base + ":commit-questions", { rows: previewRows, official_split: officialSplit || null });
+      return api.post<ImportResult>(base + ":import-questions", { ...body, official_split: officialSplit || null });
     },
     onSuccess: (r) => {
       setResult(r);
+      setPreviewRows(null); setFile(null);
       setError(null);
       onDone();
     },
@@ -307,30 +319,32 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
     <Modal
       open={open}
       onOpenChange={(o) => {
-        if (run.isPending) return;
+        if (run.isPending || preview.isPending) return;
         onOpenChange(o);
-        if (!o) { setResult(null); setFile(null); setError(null); }
+        if (!o) { setResult(null); setFile(null); setError(null); setPreviewRows(null); }
       }}
       title="질문 가져오기"
       description="일반 질문은 한 줄에 하나씩 입력하세요. 원본 파일 또는 표준 형식도 가져올 수 있어요. 문서의 제목과 줄바꿈, 정답·근거는 검수하세요."
       footer={
         <>
-          <Button onClick={() => run.mutate({ sample: true })} disabled={run.isPending}>
+          <Button onClick={() => run.mutate({ sample: true })} disabled={run.isPending || preview.isPending || !!officialSplit}>
             샘플 질문 20개
           </Button>
-          <Button variant="primary" onClick={() => run.mutate({ format, text })} disabled={(!file && !text.trim()) || run.isPending}>
+          <Button onClick={() => preview.mutate()} disabled={(!file && !text.trim()) || run.isPending || preview.isPending}>변환 미리보기</Button>
+          <Button variant="primary" onClick={() => run.mutate({ format, text })} disabled={(!file && !text.trim() && !previewRows) || run.isPending || preview.isPending || (!!file && !previewRows) || (!!officialSplit && !previewRows) || (previewRows !== null && !previewRows.length)}>
             가져오기
           </Button>
         </>
       }
     >
+      <SelectField id="official-split" label="문항 출처" value={officialSplit} onChange={(e) => setOfficialSplit(e.target.value)} options={[{value:"",label:"자체 평가셋 (자동 split)"},{value:"dev",label:"공식 DEV (원본 split 보존)"},{value:"train",label:"공식 Train"},{value:"test",label:"공식 Test (최종 검증 전용)"}]} />
       <label htmlFor="question-source-file">질문 원본 파일 (선택, 5MB)</label>
-      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending} onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
-      {file && <div className="row"><p className="field__hint">{file.name}</p><Button disabled={run.isPending} onClick={() => setFile(null)}>파일 선택 해제</Button></div>}
+      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending} onChange={(e) => { setFile(e.target.files?.[0] ?? null); setPreviewRows(null); setResult(null); e.target.value = ""; }} />
+      {file && <div className="row"><p className="field__hint">{file.name}</p><Button disabled={run.isPending} onClick={() => { setFile(null); setPreviewRows(null); }}>파일 선택 해제</Button></div>}
       <Segmented<"text" | "csv" | "jsonl" | "json">
         label="형식"
         value={format}
-        onChange={setFormat}
+        onChange={(v) => { setFormat(v); setPreviewRows(null); }}
         options={[
           { value: "text", label: "일반 질문" },
           { value: "csv", label: "CSV" },
@@ -347,11 +361,20 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
           className="input textarea"
           rows={8}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => { setText(e.target.value); setPreviewRows(null); }}
           disabled={!!file || run.isPending}
           placeholder={format === "text" ? "1. 질문 하나\n2. 질문 둘 (한 줄에 한 문항)" : format === "csv" ? "question,answerable,type,gold_doc,gold_quote" : '{"question": "...", "gold_quotes": [{"doc": "...", "quote": "..."}]}'}
         />
       </div>
+      {preview.isPending && <Spinner label="문항 변환 중" />}
+      {previewRows && <Card title={`변환 미리보기 · ${previewRows.length}개`}>
+        <p className="field__hint">원문과 대조해 제목·보기·줄바꿈을 수정하세요. 공식 ID와 원래 split을 확인한 뒤 가져오세요.</p>
+        {previewRows.map((row, i) => <div className="field" key={i}>
+          <label htmlFor={`preview-q-${i}`}>{row.external_id ?? `원본 행 ${i + 1}`} · {row.source_split ?? (officialSplit || "자동 split")}</label>
+          <textarea id={`preview-q-${i}`} className="input" rows={2} value={row.question} onChange={(e) => setPreviewRows((old) => old?.map((r, j) => i === j ? { ...r, question: e.target.value } : r) ?? null)} />
+          <div className="row"><Button size="sm" onClick={() => setPreviewRows((old) => old?.filter((_, j) => j !== i) ?? null)}>제외</Button>{i > 0 && <Button size="sm" onClick={() => setPreviewRows((old) => old ? old.map((r, j) => j === i - 1 ? { ...r, question: r.question + "\n" + row.question } : r).filter((_, j) => j !== i) : null)}>앞 문항에 병합</Button>}</div>
+        </div>)}
+      </Card>}
       {error && <Notice tone="err">{error}</Notice>}
       {result && (
         <Notice tone={result.missing_question_rows || result.unresolved_quotes.length ? "warn" : "ok"}>
@@ -365,33 +388,50 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
 
 
 const AI_TYPES = ["fact", "procedure", "comparison", "temporal", "table", "multi_hop", "reasoning", "conflict", "context"];
-function AIQuestionModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; onDone: () => void }) {
-  const [purpose, setPurpose] = useState("");
+type AIPreflight = { plan_hash: string; destination: string; model: string; sampled_chunks: number; total_chunks: number; previously_sent: number; input_characters: number; targets: number; quota: Record<string, number>; budget: { paid: boolean; estimate: number } };
+type AIResult = { added: number; rejected: number; requested: number; by_type: Record<string, number>; missing_by_type: Record<string, number>; sampled_chunks: number; total_chunks: number; covered_chunks: number; cost: number | null };
+function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; official: boolean; onDone: () => void }) {
+  const [purposeEdit, setPurpose] = useState<string | null>(null);
+  const [modeEdit, setMode] = useState<"generate" | "enrich" | null>(null);
+  const mode = official ? "enrich" : modeEdit ?? "generate";
   const [provider, setProvider] = useState("ollama");
   const [model, setModel] = useState("qwen2.5:7b");
   const [count, setCount] = useState(10);
   const [types, setTypes] = useState(["fact", "procedure", "comparison", "reasoning"]);
   const [confirm, setConfirm] = useState(false);
+  const saved = useQuery({ queryKey: ["rag-brief", pid], enabled: open, queryFn: () => api.get<{ purpose: string; assessment?: { official_criteria?: string } } | null>(`/projects/${pid}/rag-brief`) });
+  const purpose = purposeEdit ?? saved.data?.purpose ?? "";
   const providers = useQuery({ queryKey: ["question-providers"], enabled: open, queryFn: () => api.get<{ items: { id: string; kind: string; enabled: boolean }[] }>("/settings/providers") });
   const selected = providers.data?.items.find((p) => p.id === provider && p.enabled);
-  const paid = selected?.kind !== "ollama";
+  const request = { purpose, provider_id: provider, model, count, types, mode };
+  const key = JSON.stringify(request);
+  const plan = useMutation({ mutationFn: async () => ({ key, value: await api.post<AIPreflight>(`/projects/${pid}/datasets/${did}:generate-ai-preflight`, request) }), onSuccess: () => setConfirm(false) });
+  const checked = plan.data?.key === key ? plan.data.value : null;
   const run = useMutation({
-    mutationFn: () => api.post<{ added: number; rejected: number; requested: number; by_type: Record<string, number>; sampled_chunks: number; total_chunks: number; cost: number | null }>(`/projects/${pid}/datasets/${did}:generate-ai`, { purpose, provider_id: provider, model, count, types, confirm_cost: confirm }),
-    onSuccess: () => { setConfirm(false); onDone(); },
-    onError: () => setConfirm(false),
+    mutationFn: () => api.post<AIResult>(`/projects/${pid}/datasets/${did}:generate-ai`, { ...request, plan_hash: checked?.plan_hash, confirm_cost: confirm }),
+    onSuccess: () => { setConfirm(false); plan.reset(); onDone(); },
+    onError: () => { setConfirm(false); plan.reset(); },
   });
-  return <Modal open={open} onOpenChange={(o) => { if (!run.isPending) onOpenChange(o); }} title="목적별 AI 질문 생성" description="등록한 자료의 최신 스냅샷에서 일부 청크를 골라 생성해요. 원문 인용을 대조한 뒤 미검수 문항으로 저장합니다." footer={<Button variant="primary" disabled={run.isPending || !selected || !purpose.trim() || !model.trim() || !types.length || !Number.isInteger(count) || count < 1 || count > 20 || (paid && !confirm)} onClick={() => run.mutate()}>AI 문항 생성</Button>}>
+  const busy = run.isPending || plan.isPending;
+  const valid = !!selected && !!purpose.trim() && !!model.trim() && types.length > 0 && Number.isInteger(count) && count >= 1 && count <= 20;
+  const reset = () => { setConfirm(false); plan.reset(); };
+  return <Modal open={open} onOpenChange={(o) => { if (!busy) { if (!o) reset(); onOpenChange(o); } }} title="목적별 AI 질문 생성" description="자료 스냅샷의 청크를 배치별로 선택하고 원문 인용을 검증해요. 기존 질문 보완은 질문을 바꾸지 않습니다." footer={<><Button disabled={busy || !valid} onClick={() => plan.mutate()}>호출 조건 확인</Button><Button variant="primary" disabled={busy || !valid || !checked || (!!checked.budget.paid && !confirm)} onClick={() => run.mutate()}>AI 문항 생성·보완</Button></>}>
+    <SelectField id="ai-question-mode" label="작업" value={mode} onChange={(e) => { setMode(e.target.value as "generate" | "enrich"); reset(); }} options={official ? [{value:"enrich",label:"기존 공식 질문의 정답·근거 보완"}] : [{value:"generate",label:"새 질문 생성"},{value:"enrich",label:"기존 질문의 정답·근거 보완"}]} />
     <label htmlFor="ai-question-purpose">RAG 목적 및 평가 요구사항</label>
-    <textarea id="ai-question-purpose" className="input" rows={4} maxLength={3000} value={purpose} disabled={run.isPending} onChange={(e) => { setPurpose(e.target.value); setConfirm(false); }} />
-    <SelectField id="ai-question-provider" label="AI 제공자" value={provider} onChange={(e) => { setProvider(e.target.value); setConfirm(false); }} options={(providers.data?.items ?? []).filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.id }))} />
+    <textarea id="ai-question-purpose" className="input" rows={4} maxLength={3000} value={purpose} disabled={busy} onChange={(e) => { setPurpose(e.target.value); reset(); }} />
+    {saved.data?.assessment?.official_criteria && <p className="field__hint">저장된 공식 심사 기준도 생성에 반영해요.</p>}
+    <SelectField id="ai-question-provider" label="AI 제공자" value={provider} onChange={(e) => { setProvider(e.target.value); reset(); }} options={(providers.data?.items ?? []).filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.id }))} />
     {providers.isError && <Notice tone="err">{errorMessage(providers.error)}</Notice>}
-    <TextField id="ai-question-model" label="모델 이름" value={model} disabled={run.isPending} onChange={(e) => { setModel(e.target.value); setConfirm(false); }} />
-    <TextField id="ai-question-count" label="문항 수 (1~20)" type="number" min={1} max={20} value={count} disabled={run.isPending} onChange={(e) => { setCount(Number(e.target.value)); setConfirm(false); }} />
-    <fieldset disabled={run.isPending}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); setConfirm(false); }} />{QTYPE_LABEL[t]}</label>)}</div></fieldset>
-    <p className="field__hint">최대 16개 청크(각 1,500자)를 사용해요. 전체 자료 검토 또는 정답의 사실성 확인을 대신하지 않아요. 먼저 자료 화면에서 스냅샷을 만드세요.</p>
-    {paid && <label className="checkbox"><input type="checkbox" checked={confirm} disabled={run.isPending} onChange={(e) => setConfirm(e.target.checked)} />선택한 API에 자료 일부를 전송하고 프로젝트·앱 비용 한도 내에서 호출하는 데 동의해요.</label>}
-    {run.isPending && <Spinner label="AI 문항 생성 및 원문 대조 중" />}
+    <TextField id="ai-question-model" label="모델 이름" value={model} disabled={busy} onChange={(e) => { setModel(e.target.value); reset(); }} />
+    <TextField id="ai-question-count" label="문항 수 (1~20)" type="number" min={1} max={20} value={count} disabled={busy} onChange={(e) => { setCount(Number(e.target.value)); reset(); }} />
+    {mode === "generate" && <fieldset disabled={busy}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); reset(); }} />{QTYPE_LABEL[t]}</label>)}</div></fieldset>}
+    <p className="field__hint">생성은 미사용 청크를 우선하며 한 번 최대 16개 청크·20문항이에요. 보완은 최대 8개 기존 질문이며 공식 test는 전송하지 않아요.</p>
+    {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 청크 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>
+      {checked.budget.paid && <label className="checkbox"><input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} />표시된 API로 자료·목적·평가 기준을 전송하고 예상 비용을 확인했어요.</label>}
+    </Card>}
+    {busy && <Spinner label="AI 문항 처리 중" />}
+    {plan.isError && <Notice tone="err">{errorMessage(plan.error)}</Notice>}
     {run.isError && <Notice tone="err">{errorMessage(run.error)}</Notice>}
-    {run.data && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 추가 · {run.data.rejected}개 검증 탈락 · 청크 {run.data.sampled_chunks}/{run.data.total_chunks} · {Object.entries(run.data.by_type).map(([t, n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 모두 미검수예요.</Notice>}
+    {run.data && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 청크 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
   </Modal>;
 }
