@@ -154,6 +154,11 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
     enabled: open,
     queryFn: () => api.post<Recommendation>(`/projects/${pid}/recommendations`, { profile, ...brief }),
   });
+  const plan = useQuery({
+    queryKey: ["assessment-plan", pid, brief.assessment],
+    enabled: open,
+    queryFn: () => api.post<AssessmentPlan>(`/projects/${pid}/assessment:plan`, brief.assessment),
+  });
   const r = rec.data;
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
   const create = useMutation({
@@ -191,6 +196,21 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
       </Card>
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
+      {plan.isFetching ? <Spinner label="평가 계획 준비 중" /> : plan.isError ? <Notice tone="err">{errorMessage(plan.error)}</Notice> : null}
+        {plan.data && <Card title="평가·제출 준비 계획">
+          <p>공식 기준: {plan.data.official_criteria_status === "user_entered_unverified" ? "직접 입력 · 원문 확인 필요" : "미입력"} · 공식 점수 미측정</p>
+          {plan.data.official_criteria && <p className="muted">{plan.data.official_criteria}</p>}
+          <p>내부 검색 실험: {plan.data.internal_search.primary_metric}@{plan.data.internal_search.k} · {plan.data.internal_search.scope}</p>
+          <ul>{plan.data.steps.map((step) => <li key={step}>{step}</li>)}</ul>
+          {!!plan.data.product_checks.length && <p>자체 서비스 검증: {plan.data.product_checks.join(" · ")}</p>}
+          <Link to={`/projects/${pid}/datasets`}>제공 문항 가져오기 또는 자체 평가셋 만들기</Link>
+          <Button disabled={edited || extract.isPending} onClick={() => {
+            const url = URL.createObjectURL(new Blob([JSON.stringify({ purpose: brief.purpose, assessment: plan.data, design: r?.design ?? null }, null, 2)], { type: "application/json" }));
+            const link = document.createElement("a");
+            link.href = url; link.download = "rag-assessment-plan.json"; document.body.appendChild(link); link.click(); link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }}>검증 계획 JSON 저장</Button>
+        </Card>}
       {rec.isFetching ? <Spinner label="스냅샷 통계 분석 중" /> : rec.isError ? <Notice tone="err">{errorMessage(rec.error)} <Link to={`/projects/${pid}/sources`}>자료 확인</Link></Notice> : r && <>
         <Card title={`자료 분석 · 규칙 v${r.rule_version}`}>
           <p>자료 {r.stats.documents}개 · 청크 {r.stats.chunks}개 · 표 신호 {r.stats.table_signal ? "있음" : "미발견"} · 개정 리비전 문서 {r.stats.revised_documents}개</p>
@@ -203,20 +223,6 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
           <h3 className="section-title">평가 목표</h3><p>{r.design.metrics.join(" · ")}</p>
           <h3 className="section-title">추가 준비·미검증 기술</h3><ul>{r.design.prerequisites.map((item) => <li key={item}>{item}</li>)}</ul>
           <p className="field__hint">고정 스냅샷·검수 dev 문항·검색 k={r.assessment?.k ?? 5} · 외부 모델 호출 없음. 목표 지표 중 미구현 항목은 이번 비교에서 측정하지 않아요.</p>
-        </Card>}
-        {r.assessment && <Card title="평가·제출 준비 계획">
-          <p>공식 기준: {r.assessment.official_criteria_status === "user_entered_unverified" ? "직접 입력 · 원문 확인 필요" : "미입력"} · 공식 점수 미측정</p>
-          {r.assessment.official_criteria && <p className="muted">{r.assessment.official_criteria}</p>}
-          <p>내부 검색 실험: {r.assessment.internal_search.primary_metric}@{r.assessment.internal_search.k} · {r.assessment.internal_search.scope}</p>
-          <ul>{r.assessment.steps.map((step) => <li key={step}>{step}</li>)}</ul>
-          {!!r.assessment.product_checks.length && <p>자체 서비스 검증: {r.assessment.product_checks.join(" · ")}</p>}
-          <Link to={`/projects/${pid}/datasets`}>제공 문항 가져오기 또는 자체 평가셋 만들기</Link>
-          <Button disabled={edited} onClick={() => {
-            const url = URL.createObjectURL(new Blob([JSON.stringify({ purpose: brief.purpose, assessment: r.assessment, design: r.design ?? null }, null, 2)], { type: "application/json" }));
-            const link = document.createElement("a");
-            link.href = url; link.download = "rag-assessment-plan.json"; document.body.appendChild(link); link.click(); link.remove();
-            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-          }}>검증 계획 JSON 저장</Button>
         </Card>}
         {r.warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
         <div role="radiogroup" aria-label="추천 구성 선택" className="learning-stack">
