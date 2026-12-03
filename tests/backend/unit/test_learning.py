@@ -257,3 +257,47 @@ def test_purpose_graph_runs_real_dev_comparison(client: TestClient, app):
     assert {v["config_hash"] for v in versions if v["id"] in out["version_ids"]} == {
         pipelines.parse_spec(c["spec"]).config_hash() for c in expected.json()["data"]["candidates"]
     }
+
+
+def test_assessment_plan_without_corpus_and_separate_upload(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "자유 공모전"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    uploaded = client.post(
+        f"{base}/assessment:extract",
+        files={"file": ("rules.txt", "문제 해결 40%, 기술 구현 60%".encode(), "text/plain")},
+    )
+    assert uploaded.is_success, uploaded.text
+    assert "문제 해결 40%" in uploaded.json()["data"]["text"]
+    assert client.get(f"{base}/sources").json()["data"] == []
+    plan = client.post(
+        f"{base}/assessment:plan", json={"mode": "product", "question_source": "none", "primary_metric": "recall"}
+    ).json()["data"]
+    assert plan["official_score"] is None and plan["product_checks"]
+    assert plan["official_criteria_status"] == "not_entered"
+    assert plan["internal_search"]["primary_metric"] == "recall"
+    assert any("자체 검증용" in step for step in plan["steps"])
+    assert client.post(f"{base}/assessment:plan", json={"k": 0}).status_code == 422
+
+
+def test_assessment_search_conditions_reach_actual_experiment(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    assessment = {
+        "mode": "benchmark",
+        "question_source": "provided",
+        "official_criteria": "주최 측 기준은 별도 검수",
+        "primary_metric": "recall",
+        "k": 3,
+    }
+    r = client.post(f"{base}/recommendations", json={"assessment": assessment})
+    assert r.is_success, r.text
+    assert r.json()["data"]["assessment"]["official_score"] is None
+    r = client.post(f"{base}/recommendations:experiment", json={"dataset_id": did, "assessment": assessment})
+    assert r.is_success, r.text
+    out = r.json()["data"]
+    drain(app)
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert exp["fixed"]["k"] == 3 and exp["primary_metric"] == "recall"
+    assert len(exp["candidates"]) == 3
+    assert all(c["status"] == "succeeded" for c in exp["candidates"])

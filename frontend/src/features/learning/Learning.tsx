@@ -2,7 +2,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, errorMessage, type DatasetInfo, type MetricResultInfo } from "../../api/client";
+import { api, apiUpload, errorMessage, type DatasetInfo, type MetricResultInfo } from "../../api/client";
 import { Button, Card, Notice, SelectField, Spinner } from "../../components/ui";
 import { Modal } from "../../components/Modal";
 import type { Spec } from "../builder/types";
@@ -41,7 +41,7 @@ export function formatMetric(m: MetricResultInfo | undefined | null): string {
   return m.value.toFixed(2);
 }
 
-function ExperimentChoice({ pid, submit, pending, error }: { pid: string; submit: (choice: Choice) => void; pending: boolean; error: unknown }) {
+function ExperimentChoice({ pid, submit, pending, error, k = 5 }: { pid: string; submit: (choice: Choice) => void; pending: boolean; error: unknown; k?: number }) {
   const ds = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`) });
   const [did, setDid] = useState("");
   const [split, setSplit] = useState<"dev" | "train">("dev");
@@ -54,7 +54,7 @@ function ExperimentChoice({ pid, submit, pending, error }: { pid: string; submit
   return <div className="learning-stack">
     <SelectField id="learning-dataset" label="잠긴 평가셋" value={chosen.id} onChange={(e) => setDid(e.target.value)} options={eligible.map((d) => ({ value: d.id, label: `${d.name} v${d.version}` }))} />
     <SelectField id="learning-split" label="비교 split" value={selected} onChange={(e) => setSplit(e.target.value as "dev" | "train")} options={["dev", "train"].filter((s) => chosen.splits[s as "dev" | "train"] > 0).map((s) => ({ value: s, label: `${s} · ${chosen.splits[s as "dev" | "train"]}문항` }))} />
-    <p className="field__hint">검색만 · k=5 · 같은 스냅샷·문항. 최종 test와 활성 버전은 변경하지 않아요.</p>
+    <p className="field__hint">검색만 · k={k} · 같은 스냅샷·문항. 최종 test와 활성 버전은 변경하지 않아요.</p>
     {error ? <Notice tone="err">{errorMessage(error)}</Notice> : null}
     <Button variant="primary" disabled={pending} onClick={() => submit({ dataset_id: chosen.id, split: selected })}>{pending ? "접수 중…" : "세 구성 비교 실험 만들기"}</Button>
   </div>;
@@ -110,6 +110,9 @@ export function HelpButton({ term, label, evaluationId, parameter }: { term: str
 }
 
 type Profile = "unknown" | "low" | "normal";
+type Assessment = { mode: string; question_source: string; rules: string; official_criteria: string; source_name: string; primary_metric: string; k: number };
+type AssessmentPlan = Assessment & { official_criteria_status: string; official_score: null; internal_search: { primary_metric: string; k: number; scope: string }; product_checks: string[]; steps: string[] };
+const DEFAULT_ASSESSMENT: Assessment = { mode: "internal", question_source: "unknown", rules: "", official_criteria: "", source_name: "", primary_metric: "ndcg", k: 5 };
 const LANGUAGES: Record<string, string> = { ko: "한국어", en: "영어", mixed: "혼합", unknown: "미확인" };
 interface Recommendation {
   rule_version: string;
@@ -118,6 +121,7 @@ interface Recommendation {
   warnings: string[];
   stats: { snapshot_id: string; documents: number; chunks: number; revisions: number; revised_documents: number; sampled_chunks: number; language: string; table_signal: boolean };
   candidates: { id: string; label: string; spec: Spec; reasons: string[]; tradeoffs: string[]; cost_est: number }[];
+  assessment?: AssessmentPlan;
   design?: { task: string; task_label: string; classification: string; matched_signals: string[]; other_matches: string[]; metrics: string[]; case_types: string[]; prerequisites: string[]; available_comparison: string };
 }
 
@@ -127,8 +131,21 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const [purpose, setPurpose] = useState("");
   const [task, setTask] = useState("auto");
   const [priority, setPriority] = useState("balanced");
-  const [brief, setBrief] = useState({ purpose: "", task: "auto", priority: "balanced" });
-  const edited = purpose !== brief.purpose || task !== brief.task || priority !== brief.priority;
+  const [assessment, setAssessment] = useState<Assessment>(DEFAULT_ASSESSMENT);
+  const [brief, setBrief] = useState({ purpose: "", task: "auto", priority: "balanced", assessment: DEFAULT_ASSESSMENT });
+  const [extractNote, setExtractNote] = useState("");
+  const extract = useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return apiUpload<{ name: string; text: string; truncated: boolean; needs_ocr_pages: number[] }>(`/projects/${pid}/assessment:extract`, form);
+    },
+    onSuccess: (out) => {
+      setAssessment((old) => ({ ...old, rules: out.text, source_name: out.name }));
+      setExtractNote(`추출 완료 · 원문 대조 필요${out.truncated ? " · 24,000자 이후 생략" : ""}${out.needs_ocr_pages.length ? " · OCR 필요 페이지 " + out.needs_ocr_pages.join(", ") : ""}`);
+    },
+  });
+  const edited = purpose !== brief.purpose || task !== brief.task || priority !== brief.priority || JSON.stringify(assessment) !== JSON.stringify(brief.assessment);
   const [choice, setChoice] = useState<string | null>(null);
   const [replace, setReplace] = useState(false);
   const [compare, setCompare] = useState(false);
@@ -145,15 +162,32 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   });
   return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="추천 구성" description="규칙 기반 출발점 · 실제 성능은 평가로 확인하세요." footer={<>
     <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
-    <Button variant="primary" disabled={!selected || edited || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
+    <Button variant="primary" disabled={!selected || edited || extract.isPending || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
   </>}>
     <div className="learning-stack">
+      <Card title="공모전·프로젝트 평가 방식">
+        <SelectField id="assessment-mode" label="평가 방식" value={assessment.mode} onChange={(e) => setAssessment({ ...assessment, mode: e.target.value })} options={[{value:"internal",label:"일반 프로젝트·자체 평가"}, {value:"benchmark",label:"정량 평가형 대회"}, {value:"product",label:"자유 주제·서비스 공모전"}, {value:"mixed",label:"정량 평가 + 서비스 심사"}]} />
+        <SelectField id="assessment-questions" label="주최 측 평가 문항" value={assessment.question_source} onChange={(e) => setAssessment({ ...assessment, question_source: e.target.value })} options={[{value:"unknown",label:"아직 모름"}, {value:"provided",label:"공개 문항 제공"}, {value:"partial",label:"일부 문항 제공"}, {value:"none",label:"제공되지 않음"}]} />
+        <label htmlFor="assessment-file">공고문·평가 규격 파일 (선택, 5MB)</label>
+        <input id="assessment-file" type="file" accept=".pdf,.docx,.txt,.md,.csv,.json" disabled={extract.isPending || create.isPending} onChange={(e) => { const file = e.target.files?.[0]; if (file) { setExtractNote(""); extract.mutate(file); } e.target.value = ""; }} />
+        {extract.isPending && <Spinner label="공고문 텍스트 추출 중" />}
+        {extract.isError && <Notice tone="err">{errorMessage(extract.error)}</Notice>}
+        {extractNote && <Notice tone="warn">{assessment.source_name} · {extractNote}</Notice>}
+        <label htmlFor="assessment-rules">공고문·제출 규격·제약 (검토 후 입력)</label>
+        <textarea id="assessment-rules" className="input" rows={4} maxLength={24000} value={assessment.rules} onChange={(e) => setAssessment({ ...assessment, rules: e.target.value })} />
+        <label htmlFor="assessment-criteria">공식 심사 기준·배점 (알려진 내용만)</label>
+        <textarea id="assessment-criteria" className="input" rows={3} maxLength={6000} value={assessment.official_criteria} onChange={(e) => setAssessment({ ...assessment, official_criteria: e.target.value })} placeholder="예: 기술 구현 40%, 문제 해결 30%, 발표 30% (원문에 있을 때만)" />
+        <p className="field__hint">공고문은 검색 대상 자료에 포함하지 않아요. 자동 배점 추출·공식 점수 계산은 하지 않아요.</p>
+        <SelectField id="assessment-metric" label="내부 검색 실험 주 지표" value={assessment.primary_metric} onChange={(e) => setAssessment({ ...assessment, primary_metric: e.target.value })} options={["ndcg","recall","mrr","hit","precision","map"].map((m) => ({value:m,label:m}))} />
+        <label htmlFor="assessment-k">내부 검색 평가 K (1~100)</label>
+        <input id="assessment-k" className="input" type="number" min={1} max={100} value={assessment.k} onChange={(e) => setAssessment({ ...assessment, k: Number(e.target.value) })} />
+      </Card>
       <Card title="프로젝트 목적">
         <label htmlFor="rag-purpose">공모전·프로그램 목적과 해결할 문제</label>
         <textarea id="rag-purpose" className="input" rows={4} maxLength={3000} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="예: 프린터 매뉴얼에서 모델별 오류 해결 절차를 찾고 후속 질문에도 근거를 제공한다." />
         <SelectField id="rag-task" label="주요 과업" value={task} onChange={(e) => setTask(e.target.value)} options={[{value:"auto",label:"목적에서 추정"}, {value:"technical",label:"기술지원·매뉴얼"}, {value:"temporal",label:"규정·시행일·버전 비교"}, {value:"conversation",label:"대화형 검색"}, {value:"complex",label:"복합 질문·근거 연결"}, {value:"semantic",label:"의미 검색·문서 탐색"}, {value:"general",label:"일반 문서 검색"}]} />
         <SelectField id="rag-priority" label="우선 목표" value={priority} onChange={(e) => setPriority(e.target.value)} options={[{value:"balanced",label:"균형"}, {value:"quality",label:"검색 품질"}, {value:"latency",label:"응답 속도"}]} />
-        <Button disabled={create.isPending || rec.isFetching || !edited} onClick={() => { setBrief({purpose, task, priority}); setChoice(null); setCompare(false); }}>목적 분석 및 설계 추천</Button>
+        <Button disabled={create.isPending || extract.isPending || rec.isFetching || !edited || !Number.isInteger(assessment.k) || assessment.k < 1 || assessment.k > 100} onClick={() => { setBrief({purpose, task, priority, assessment}); setChoice(null); setCompare(false); }}>목적 분석 및 설계 추천</Button>
         {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
       </Card>
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
@@ -168,7 +202,21 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
           <h3 className="section-title">검증해야 할 질문 유형</h3><p>{r.design.case_types.join(" · ")}</p>
           <h3 className="section-title">평가 목표</h3><p>{r.design.metrics.join(" · ")}</p>
           <h3 className="section-title">추가 준비·미검증 기술</h3><ul>{r.design.prerequisites.map((item) => <li key={item}>{item}</li>)}</ul>
-          <p className="field__hint">{r.design.available_comparison}. 목표 지표 중 미구현 항목은 이번 비교에서 측정하지 않아요.</p>
+          <p className="field__hint">고정 스냅샷·검수 dev 문항·검색 k={r.assessment?.k ?? 5} · 외부 모델 호출 없음. 목표 지표 중 미구현 항목은 이번 비교에서 측정하지 않아요.</p>
+        </Card>}
+        {r.assessment && <Card title="평가·제출 준비 계획">
+          <p>공식 기준: {r.assessment.official_criteria_status === "user_entered_unverified" ? "직접 입력 · 원문 확인 필요" : "미입력"} · 공식 점수 미측정</p>
+          {r.assessment.official_criteria && <p className="muted">{r.assessment.official_criteria}</p>}
+          <p>내부 검색 실험: {r.assessment.internal_search.primary_metric}@{r.assessment.internal_search.k} · {r.assessment.internal_search.scope}</p>
+          <ul>{r.assessment.steps.map((step) => <li key={step}>{step}</li>)}</ul>
+          {!!r.assessment.product_checks.length && <p>자체 서비스 검증: {r.assessment.product_checks.join(" · ")}</p>}
+          <Link to={`/projects/${pid}/datasets`}>제공 문항 가져오기 또는 자체 평가셋 만들기</Link>
+          <Button disabled={edited} onClick={() => {
+            const url = URL.createObjectURL(new Blob([JSON.stringify({ purpose: brief.purpose, assessment: r.assessment, design: r.design ?? null }, null, 2)], { type: "application/json" }));
+            const link = document.createElement("a");
+            link.href = url; link.download = "rag-assessment-plan.json"; document.body.appendChild(link); link.click(); link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }}>검증 계획 JSON 저장</Button>
         </Card>}
         {r.warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
         <div role="radiogroup" aria-label="추천 구성 선택" className="learning-stack">
@@ -179,7 +227,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         </div>
         {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
         <Button disabled={edited || create.isPending} onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
-        {compare && !edited && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} />}
+        {compare && !edited && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} k={r.assessment?.k ?? 5} />}
       </>}
     </div>
   </Modal>;

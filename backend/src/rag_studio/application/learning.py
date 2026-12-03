@@ -267,7 +267,16 @@ def parameter_variants(raw: dict[str, Any], node_id: str, parameter: str) -> lis
 
 
 def prepare_experiment(
-    s: Session, pid: str, dataset_id: str, split: str, snapshot_id: str, candidates: list[dict[str, Any]], name: str
+    s: Session,
+    pid: str,
+    dataset_id: str,
+    split: str,
+    snapshot_id: str,
+    candidates: list[dict[str, Any]],
+    name: str,
+    *,
+    k: int = 5,
+    primary_metric: str = "ndcg",
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -279,7 +288,15 @@ def prepare_experiment(
     e = experiments.create(
         s,
         pid,
-        {"name": name, "dataset_id": d.id, "split": split, "snapshot_id": snapshot_id, "mode": "retrieve", "k": 5},
+        {
+            "name": name,
+            "dataset_id": d.id,
+            "split": split,
+            "snapshot_id": snapshot_id,
+            "mode": "retrieve",
+            "k": k,
+            "primary_metric": primary_metric,
+        },
     )
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
     vids = []
