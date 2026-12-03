@@ -64,9 +64,7 @@ def recover_local(store: FileStore, target: Path) -> dict[str, Any]:
     for row in rows["indexes"]:
         if row["status"] == "building":
             row["status"] = "failed"
-        if row["status"] == "ready" and any(
-            m.get("model_id") == model_library.MODEL_ID for m in row["models"]
-        ):
+        if row["status"] == "ready" and any(m.get("model_id") == model_library.MODEL_ID for m in row["models"]):
             row["status"] = "model_missing"
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -79,10 +77,7 @@ def recover_local(store: FileStore, target: Path) -> dict[str, Any]:
             pid = p["id"]
             project_key(pid, "project.json")
             scoped = {
-                t.name: [
-                    r for r in rows[t.name]
-                    if (r["id"] if t.name == "projects" else r["project_id"]) == pid
-                ]
+                t.name: [r for r in rows[t.name] if (r["id"] if t.name == "projects" else r["project_id"]) == pid]
                 for t in project_archive.tables()
             }
             contents = {}

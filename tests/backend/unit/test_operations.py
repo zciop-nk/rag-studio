@@ -405,9 +405,7 @@ def test_remote_metadata_backup_recovers_new_local_database_and_query(client: Te
     with TestClient(local) as recovered:
         out = data(recovered.post(f"/api/v1/projects/{pid}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
         assert out["status"] == "ok"
-        assert [
-            [(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in out["stages"]
-        ] == [
+        assert [[(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in out["stages"]] == [
             [(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in original["stages"]
         ]
         with pytest.raises(ValueError, match="새 복구 폴더"):

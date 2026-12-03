@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -49,15 +50,31 @@ def main() -> None:
                 [sys.executable, "-m", "rag_studio.cli", "--local", "--no-browser", "--port", str(port)],
                 cwd=ROOT,
                 env=env,
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
             )
 
+        def stopped() -> bool:
+            with socket.socket() as sock:
+                sock.settimeout(0.5)
+                return sock.connect_ex(("127.0.0.1", port)) != 0
+
         def stop(process: subprocess.Popen) -> None:
-            process.terminate()
-            try:
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            # Windows venv redirector may spawn the actual interpreter as a child.
+            # Signal the entire console group, not just the launcher.
+            if process.poll() is None:
+                if os.name == "nt":
+                    process.send_signal(signal.CTRL_BREAK_EVENT)
+                else:
+                    process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=True)
+                    else:
+                        process.kill()
+                    process.wait(timeout=10)
+            wait_until(stopped, timeout=15)
 
         def data(method: str, path: str, **kw: Any) -> Any:
             response = client.request(method, "/api/v1" + path, **kw)
@@ -95,9 +112,9 @@ def main() -> None:
             out = data("POST", base + "/pipelines/default:dry-run", json={"question": "연차 휴가"})
             assert out["status"] == "ok"
             assert any("15일" in c["text"] for stage in out["stages"] for c in stage["candidates"])
-            print("LOCAL_SMOKE PASS: SQLite, UI, worker, BM25, restart persistence")
         finally:
             stop(proc)
+    print("LOCAL_SMOKE PASS: SQLite, UI, worker, BM25, restart persistence, clean shutdown")
 
 
 if __name__ == "__main__":
