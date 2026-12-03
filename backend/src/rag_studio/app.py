@@ -179,7 +179,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
         }
 
-    static = settings.static_dir or Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    packaged_static = Path(__file__).resolve().parent / "web_dist"
+    static = settings.static_dir or (
+        packaged_static if (packaged_static / "index.html").is_file() else Path(__file__).resolve().parents[3] / "frontend" / "dist"
+    )
     if static.is_dir() and (static / "index.html").exists():
         app.mount("/assets", StaticFiles(directory=static / "assets", check_dir=False), name="assets")
 
