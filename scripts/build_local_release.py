@@ -41,7 +41,7 @@ def build(out: Path) -> None:
             shutil.copy2(ROOT / "docs" / "glossary.yaml", stage / "docs" / "glossary.yaml")
             shutil.copy2(ROOT / "pyproject.toml", stage / "pyproject.toml")
             subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(stage)], check=True, cwd=ROOT)
-        wheel, = out.glob("*.whl")
+        (wheel,) = out.glob("*.whl")
         with zipfile.ZipFile(wheel) as archive:
             names = archive.namelist()
             assert "rag_studio/web_dist/index.html" in names

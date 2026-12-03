@@ -8,6 +8,7 @@ import io
 import json
 import os
 import platform
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-
 from build_local_release import digest
 
 PLANETS = (
@@ -72,7 +72,7 @@ def stop(proc: subprocess.Popen, port: int) -> None:
 def install(bundle: Path, env: Path) -> Path:
     for name, item in json.loads((bundle / "manifest.json").read_text()).items():
         assert Path(name).name == name and digest(bundle / name) == item["sha256"]
-    wheel, = bundle.glob("*.whl")
+    (wheel,) = bundle.glob("*.whl")
     if os.name == "nt":
         # 실제 배포용 PowerShell 설치 명령을 깨끗한 복사본에서 실행.
         subprocess.run(
@@ -114,8 +114,13 @@ def run_domain(client: httpx.Client, sample: bool) -> dict[str, Any]:
             call("POST", f"/projects/{pid}/sources", files={"files": (filename, doc.encode())})
             for prop, quote in zip(("지름은 얼마인가요", "공전 주기는 며칠인가요"), quotes, strict=True):
                 rows.append(
-                    {"question": f"{name}의 {prop}?", "answerable": "true", "type": "fact",
-                     "gold_doc": filename, "gold_quote": quote}
+                    {
+                        "question": f"{name}의 {prop}?",
+                        "answerable": "true",
+                        "type": "fact",
+                        "gold_doc": filename,
+                        "gold_quote": quote,
+                    }
                 )
     base = f"/projects/{pid}"
 
@@ -172,9 +177,15 @@ def run_domain(client: httpx.Client, sample: bool) -> dict[str, Any]:
         assert report["cost"]["tracked_calls"] == 0
         assert report["metrics"]["recall"]["eligible"] > 0
         results.append(
-            {"retrieval_top": top, "config_hash": version["config_hash"], "executed": report["executed"],
-             "metrics": report["metrics"], "latency_ms": report["latency_ms"], "cost": report["cost"],
-             "failures": report["failures"]}
+            {
+                "retrieval_top": top,
+                "config_hash": version["config_hash"],
+                "executed": report["executed"],
+                "metrics": report["metrics"],
+                "latency_ms": report["latency_ms"],
+                "cost": report["cost"],
+                "failures": report["failures"],
+            }
         )
     assert results[0]["metrics"]["recall"]["eligible"] == results[1]["metrics"]["recall"]["eligible"]
     winner = int(results[1]["metrics"]["recall"]["value"] > results[0]["metrics"]["recall"]["value"])
@@ -182,7 +193,13 @@ def run_domain(client: httpx.Client, sample: bool) -> dict[str, Any]:
     call("POST", base + f"/pipelines/default/versions/{versions[winner]}:activate")
     export = call("POST", base + "/exports", json={"version_id": versions[winner], "data_policy": "index_only"})
     done(export["job_id"], 300)
-    exported = call("GET", base + "/exports/" + export["export_id"])
+    def export_complete() -> Any:
+        current = call("GET", base + "/exports/" + export["export_id"])
+        if current["status"] in ("verified", "verify_failed", "failed"):
+            return current
+        return None
+
+    exported = wait(export_complete, 300)
     assert exported["verification"]["status"] == "passed", exported["verification"]
     archive = client.get("/api/v1" + base + "/exports/" + export["export_id"] + "/download")
     assert archive.is_success and archive.content.startswith(b"PK")
@@ -201,8 +218,6 @@ def run_domain(client: httpx.Client, sample: bool) -> dict[str, Any]:
 
 
 def main(bundle: Path, report: Path) -> None:
-    import shutil
-
     report = report.resolve()
     report.parent.mkdir(parents=True, exist_ok=True)
     record: dict[str, Any] = {"status": "running", "os": platform.platform(), "domains": [], "user_completion": None}
