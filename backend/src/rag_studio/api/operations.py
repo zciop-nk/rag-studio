@@ -171,7 +171,12 @@ def restore(bid: str, body: Confirm, request: Request) -> dict[str, Any]:
 
 @router.post("/projects/{pid}:export-project")
 def export_project(pid: str, s: DB, request: Request) -> Response:
-    raw = archive.capture(s, local(request), pid)
+    fs = request.app.state.files
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소를 연결하세요", status_code=503)
+    if s.info.get("remote"):
+        raise DomainError("REMOTE_EXPORT_UNSUPPORTED", "원격 대용량 다운로드는 아직 지원하지 않아요", status_code=409)
+    raw = archive.capture(s, fs, pid)
     return Response(
         raw, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{pid}.rsproj"'}
     )

@@ -20,7 +20,7 @@ def main() -> None:
     os.environ.pop("DATABASE_URL", None)
     from rag_studio.cli import main as cli
 
-    cli(["--no-browser", "--port", port])
+    cli(["--local", "--no-browser", "--port", port])
 
 
 if __name__ == "__main__":

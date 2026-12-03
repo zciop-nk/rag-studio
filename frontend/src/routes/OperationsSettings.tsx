@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, errorMessage, type EvaluationListItem, type Project, type SystemInfo } from "../api/client";
+import { api, ApiError, csrfHeaders, errorMessage, type EvaluationListItem, type Project, type SystemInfo } from "../api/client";
 import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { Modal } from "../components/Modal";
 
@@ -117,7 +117,7 @@ export function ProjectArchiveActions({ pid }: { pid: string }) {
   const [agree, setAgree] = useState(false);
   const save = useMutation({ mutationFn: () => api.post<Backup>(`/projects/${pid}:backup`) });
   const download = useMutation({ mutationFn: async () => {
-    const res = await checkedResponse(await fetch(`/api/v1/projects/${pid}:export-project`, { method: "POST" }));
+    const res = await checkedResponse(await fetch(`/api/v1/projects/${pid}:export-project`, { method: "POST", headers: csrfHeaders() }));
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a"); a.href = url; a.download = `${pid}.rsproj`; a.click(); URL.revokeObjectURL(url);
   } });
@@ -144,7 +144,7 @@ function StoragePanel() {
     onSuccess: (v) => { refresh(); setRestore(null); nav(`/projects/${v.project_id}`); } });
   const imp = useMutation({ mutationFn: async (source: File) => {
     const form = new FormData(); form.append("file", source);
-    const res = await checkedResponse(await fetch("/api/v1/projects:import", { method: "POST", body: form }));
+    const res = await checkedResponse(await fetch("/api/v1/projects:import", { method: "POST", headers: csrfHeaders(), body: form }));
     return (await res.json()).data as Imported;
   }, onSuccess: (v) => { refresh(); nav(`/projects/${v.project_id}`); } });
   if (q.isError) return <ErrorNotice error={q.error} />;

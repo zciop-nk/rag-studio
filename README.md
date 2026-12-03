@@ -1,12 +1,45 @@
-# RAG Studio v3.0 — Claude Code 인계 패키지
+# RAG Studio
 
-1. 이 폴더의 내용을 저장소 루트에 복사한다 (CLAUDE.md, docs/, design/).
-2. Claude Code에서: "docs/PLAN.md와 CLAUDE.md를 읽고 STEP 00을 시작해. 코드 전에 계획부터 보고해." 
-3. STEP마다 완료 보고를 확인하고 승인한다 (기준: docs/PLAN.md PART 17 ‘소유자가 STEP마다 확인할 것’).
+개인용 RAG 구축·평가·최적화·내보내기 도구. **Vercel 연결 없이 로컬에서 먼저 실행할 수 있어요.**
 
-- docs/PLAN.md — 기획안 v3.1 전문 (v3.1: 배포 방식을 Vercel로 변경) (단일 원천)
-- docs/TASKS.md — STEP 00~16 작업·완료 조건·관련 화면
-- docs/SCREENS.md — 화면 40개 명세
-- docs/glossary.yaml — 개념 도움말 초기 용어
-- design/tokens.css · tokens.json — 확정 디자인 토큰 (A)
-- design/screens/*.png — 화면 시안 (가상 데이터)
+## Windows 로컬 실행
+
+필수: uv, Node.js LTS, pnpm 9. Python 3.12는 uv가 관리합니다. 설치 방법: https://docs.astral.sh/uv/ 및 https://nodejs.org/ ; pnpm은 `npm install -g pnpm@9`.
+
+저장소 루트에서 처음 한 번:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+```
+
+이후 재실행(설치·빌드 반복 없음):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start-local.ps1
+```
+
+브라우저: http://127.0.0.1:8765/ . 종료: 서버 터미널에서 Ctrl+C. 포트 충돌 시 `-Port 8766` 추가. 브라우저 자동 열기 생략: `-NoBrowser`.
+
+- 로컬 전용 실행은 SQLite와 저장소 `runtime/`을 기본 사용합니다. 별도 `RAG_STUDIO_DATA_DIR`를 지정하면 해당 폴더를 사용합니다. 기존 원문·DB·모델은 삭제하지 않습니다. 클라우드 DATABASE_URL은 무시합니다.
+- 첫 실행의 패키지 설치에는 인터넷이 필요할 수 있습니다. 설치 뒤 BM25·합성 샘플·검색 평가는 외부 계정 없이 가능합니다. 실제 Dense/LLM은 별도 모델 설치/제공자 설정이 필요합니다.
+- 개발 모드(Vite + 백엔드): `powershell -ExecutionPolicy Bypass -File scripts\dev.ps1`.
+- 업데이트 후 의존성 또는 프론트가 변경되었으면 setup.ps1을 다시 실행하세요.
+
+## Linux/macOS 또는 직접 실행
+
+```bash
+uv sync --locked
+cd frontend
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
+uv run rag-studio --local
+```
+
+## 선택: 원격 배포
+
+[배포 설정·제약·검증](deploy/vercel/README.md). 로컬 데이터는 자동으로 클라우드에 동기화하지 않으며 .rsproj를 직접 선택해 가져옵니다. 실제 클라우드 계정 연결은 별도입니다.
+
+## 설계 및 진행
+
+- [PLAN](docs/PLAN.md) · [TASKS](docs/TASKS.md) · [화면 명세](docs/SCREENS.md) · [진행 현황](docs/progress.md)
