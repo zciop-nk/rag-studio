@@ -90,10 +90,10 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
           </>
         ) : (
           <>
-            <Button variant="ghost" onClick={() => { onClose(); if (created) nav(`/projects/${created.id}`); }}>
+            <Button variant="ghost" onClick={(e) => { if (e.detail > 1) return; onClose(); if (created) nav(`/projects/${created.id}`); }}>
               나중에 추가
             </Button>
-            <Button variant="primary" onClick={() => { if (created) { onClose(); nav(`/projects/${created.id}/sources`); } }}>자료 추가하기</Button>
+            <Button variant="primary" onClick={(e) => { if (e.detail > 1) return; if (created) { onClose(); nav(`/projects/${created.id}/sources`); } }}>자료 추가하기</Button>
           </>
         )
       }

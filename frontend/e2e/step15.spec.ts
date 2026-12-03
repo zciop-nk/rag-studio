@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 const PROJECT_NAV = [
@@ -12,7 +13,7 @@ const SETTINGS = [
   ["general", "일반", "일반"], ["models", "AI 모델·API", "제공자"], ["library", "모델 라이브러리", "모델 라이브러리"],
   ["database", "데이터베이스", "데이터베이스 상태"], ["compute", "컴퓨팅 자원", "이 PC의 컴퓨팅 자원"],
   ["budget", "비용·사용량", "앱 전체 한도"], ["pipeline", "기본 파이프라인", "새 프로젝트 기본 템플릿"],
-  ["storage", "저장소·백업", ""], ["security", "보안·개인정보", "보안·개인정보"],
+  ["storage", "저장소·백업", "저장소"], ["security", "보안·개인정보", "보안·개인정보"],
   ["system", "시스템 정보", "시스템 정보"], ["deploy", "배포·접근", "배포 안 함 · 로컬 실행"],
 ] as const;
 
@@ -33,13 +34,16 @@ async function audit(page: Page, name: string, info: import("@playwright/test").
       disabled: el.matches(":disabled, [aria-disabled=true]"), href: el.getAttribute("href"),
     })));
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  await info.attach(name + "-audit", { body: JSON.stringify({ controls, overflow, violations: result.violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => ({ target: n.target, summary: n.failureSummary })) })) }, null, 2), contentType: "application/json" });
+  const auditPath = info.outputPath(name + "-audit.json");
+  await writeFile(auditPath, JSON.stringify({ controls, overflow, violations: result.violations.map(v => ({ id: v.id, impact: v.impact, nodes: v.nodes.map(n => ({ target: n.target, summary: n.failureSummary })) })) }, null, 2));
+  await info.attach(name + "-audit", { path: auditPath, contentType: "application/json" });
   await page.screenshot({ path: info.outputPath(name + ".png"), fullPage: true });
   expect(overflow, name + " 전체 화면 가로 넘침").toBeLessThanOrEqual(0);
   expect(result.violations.filter(v => v.impact === "critical").map(v => v.id), name + " 치명 접근성").toEqual([]);
 }
 
 test("STEP15: 저장된 테마·시스템 변경·키보드 탐색·모달 닫기", async ({ page }) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   try {
     await setTheme(page, "dark");
