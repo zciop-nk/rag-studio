@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from time import monotonic
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
@@ -45,7 +45,7 @@ class Draft(BaseModel):
     evidence: list[Quote] = Field(min_length=1, max_length=8)
 
 
-def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInput) -> dict:
+def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInput) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, did)
     datasets.editable(d)
     snap = (
@@ -53,7 +53,9 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         if req.snapshot_id
         else s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
     )
-    if snap is None or snap.project_id != pid:
+    if snap is None:
+        raise DomainError("SNAPSHOT_REQUIRED", "자료 화면에서 스냅샷을 먼저 만드세요", status_code=422)
+    if snap.project_id != pid:
         raise NotFoundError("스냅샷")
     rows = list(
         s.scalars(
@@ -88,8 +90,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         {
             "role": "user",
             "content": json.dumps(
-                {"purpose": req.purpose, "types": req.types, "count": req.count, "sources": payload},
-                ensure_ascii=False,
+                {"purpose": req.purpose, "types": req.types, "count": req.count, "sources": payload}, ensure_ascii=False
             ),
         },
     ]
@@ -117,9 +118,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
             draft = Draft.model_validate(item)
             if draft.type not in req.types or draft.question in existing:
                 raise ValueError("유형 또는 중복")
-            if draft.type in ("comparison", "multi_hop", "conflict") and len(
-                {q.chunk_id for q in draft.evidence}
-            ) < 2:
+            if draft.type in ("comparison", "multi_hop", "conflict") and len({q.chunk_id for q in draft.evidence}) < 2:
                 raise ValueError("복수 근거 필요")
             gold = []
             for q in draft.evidence:

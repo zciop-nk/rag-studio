@@ -275,7 +275,7 @@ export function DatasetsPage() {
       )}
 
       {ds && <AIQuestionModal key={did} open={aiOpen} onOpenChange={setAiOpen} pid={pid} did={did} onDone={refresh} />}
-      {ds && <ImportModal open={importOpen} onOpenChange={setImportOpen} pid={pid} did={did} onDone={refresh} />}
+      {ds && <ImportModal key={did} open={importOpen} onOpenChange={setImportOpen} pid={pid} did={did} onDone={refresh} />}
     </div>
   );
 }
@@ -307,8 +307,9 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
     <Modal
       open={open}
       onOpenChange={(o) => {
+        if (run.isPending) return;
         onOpenChange(o);
-        if (!o) setResult(null);
+        if (!o) { setResult(null); setFile(null); setError(null); }
       }}
       title="질문 가져오기"
       description="일반 질문은 한 줄에 하나씩 입력하세요. 원본 파일 또는 표준 형식도 가져올 수 있어요. 문서의 제목과 줄바꿈, 정답·근거는 검수하세요."
@@ -324,8 +325,8 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
       }
     >
       <label htmlFor="question-source-file">질문 원본 파일 (선택, 5MB)</label>
-      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-      {file && <p className="field__hint">파일을 가져와요. 직접 입력하려면 파일 선택을 해제하세요.</p>}
+      <input id="question-source-file" type="file" accept=".txt,.md,.pdf,.docx,.csv,.json,.jsonl" disabled={run.isPending} onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+      {file && <div className="row"><p className="field__hint">{file.name}</p><Button disabled={run.isPending} onClick={() => setFile(null)}>파일 선택 해제</Button></div>}
       <Segmented<"text" | "csv" | "jsonl" | "json">
         label="형식"
         value={format}

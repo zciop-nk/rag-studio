@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs
+from rag_studio.runtime import llm
 from rag_studio.settings import Settings
 
 
@@ -277,3 +279,44 @@ def test_plain_question_import_and_original_json(client: TestClient, app):
     assert cases[-1]["reference_answer"] == "15일"
     assert all(c["review_status"] == "draft" for c in cases)
     assert all(not c["gold_locators"] for c in cases)
+
+
+def test_ai_questions_grounding_and_review(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    calls = []
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        calls.append(payload)
+        chunk = payload["sources"][0]
+        quote = chunk["text"][:20]
+        valid = {
+            "question": "자료의 첫 부분에 무엇이 쓰여 있나요?",
+            "reference_answer": quote,
+            "type": "fact",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": quote}],
+        }
+        invalid = {
+            **valid,
+            "question": "위조 근거",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": "원문에 절대로 없는 위조 인용 123XYZ"}],
+        }
+        return llm.LLMReply(json.dumps([valid, invalid], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {"purpose": "규정 검증", "provider_id": "ollama", "model": "fixture", "count": 2, "types": ["fact"]}
+    r = client.post(f"{base}/datasets/{did}:generate-ai", json=req)
+    assert r.is_success, r.text
+    out = r.json()["data"]
+    assert out["added"] == 1 and out["rejected"] == 1
+    assert len(calls) == 1 and calls[0]["purpose"] == "규정 검증"
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    assert len(cases) == 1 and cases[0]["review_status"] == "draft"
+    assert cases[0]["origin"] == "generated"
+    assert text_at(client, pid, cases[0]["gold_locators"][0]) == cases[0]["reference_answer"]
+    r = client.post(f"{base}/datasets/{did}:generate-ai", json=req | {"provider_id": "unknown"})
+    assert r.status_code == 422 and len(calls) == 1

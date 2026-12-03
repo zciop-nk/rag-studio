@@ -53,7 +53,8 @@ test("P10: 평가셋 만들기 → CSV 가져오기(누락 행 보고) · P11: �
   await page.getByRole("button", { name: "평가셋 만들기" }).click();
   await expect(page.getByLabel("평가셋", { exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "CSV·JSONL 가져오기" }).click();
+  await page.getByRole("button", { name: "질문 가져오기" }).click();
+  await page.getByRole("radio", { name: "CSV", exact: true }).check();
   const csv = "question,answerable,type,gold_doc,gold_quote\n출장 숙박비 한도는?,true,fact,출장.md,국내 출장 숙박비는 1박 12만 원 한도에서 실비로 정산한다.\n,true,fact,,\n";
   await page.getByLabel("내용 붙여넣기").fill(csv);
   await page.getByRole("button", { name: "가져오기", exact: true }).click();

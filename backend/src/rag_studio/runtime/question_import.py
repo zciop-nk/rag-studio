@@ -41,6 +41,9 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                 raise ValueError("질문 행 형식 오류")
             q = item.get("question") or item.get("query") or item.get("질문") or item.get("문항")
             if not isinstance(q, str) or not q.strip():
+                if fmt == "csv" and any(key in item for key in ("question", "query", "질문", "문항")):
+                    out.append({"question": ""})
+                    continue
                 raise ValueError("질문 열 또는 질문 문자열 필요")
             answer = item.get("reference_answer") or item.get("answer") or item.get("정답") or None
             if answer is not None and not isinstance(answer, str):
@@ -58,12 +61,18 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                 for g in quotes
             ):
                 raise ValueError("근거 형식 오류")
+            qtype = item.get("type") or item.get("qtype") or None
+            group = item.get("group") or item.get("group_id") or None
+            if qtype is not None and (not isinstance(qtype, str) or len(qtype) > 40):
+                raise ValueError("질문 유형 형식 오류")
+            if group is not None and (not isinstance(group, str) or len(group) > 80):
+                raise ValueError("문항 그룹 형식 오류")
             row = {
                 "question": q.strip(),
                 "reference_answer": answer,
                 "answerable": answerable,
-                "type": item.get("type") or item.get("qtype") or None,
-                "group": item.get("group") or item.get("group_id") or None,
+                "type": qtype,
+                "group": group,
                 "gold_quotes": quotes,
             }
             out.append(row)
