@@ -1,5 +1,5 @@
 // P07 Playground · P08 실행 추적 드로어 · P09 비교 모드
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -14,7 +14,8 @@ const ANSWER_STATUS: Record<string, { tone: "ok" | "warn" | "err" | "neutral"; l
   error: { tone: "err", label: "생성 오류" },
 };
 
-type CostAsk = { message: string; estimate?: number; remaining?: number };
+type QueryInput = { question: string; mode: "retrieve" | "answer"; version_id?: string; history: string[] };
+type CostAsk = { message: string; estimate?: number; remaining?: number; input: QueryInput };
 
 export function PlaygroundPage() {
   const { pid = "" } = useParams();
@@ -36,38 +37,46 @@ function ProjectPlayground({ pid }: { pid: string }) {
   const [costAsk, setCostAsk] = useState<CostAsk | null>(null);
   const [failure, setFailure] = useState<ApiError | null>(null);
 
+  const submitting = useRef(false);
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<VersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const run = useMutation({
-    mutationFn: (confirm: boolean) =>
-      api.post<QueryResult>(`/projects/${pid}/query`, { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, confirm_cost: confirm, history: useHistory ? history : [] }),
+    mutationFn: ({ input, confirm }: { input: QueryInput; confirm: boolean }) =>
+      api.post<QueryResult>(`/projects/${pid}/query`, { ...input, confirm_cost: confirm }),
     onMutate: () => {
       setFailure(null);
+      setResult(null);
       setSelectedCite(null);
+      setTrace(null);
+      setCostAsk(null);
     },
     onSuccess: (r) => {
       setResult(r);
       setHistory((old) => [...old, r.run.question].slice(-5));
       setCostAsk(null);
     },
-    onError: (e) => {
+    onSettled: () => { submitting.current = false; },
+    onError: (e, variables) => {
       if (e instanceof ApiError && e.body.code === "COST_CONFIRM_REQUIRED") {
         const d = (e.body.details ?? {}) as { estimate?: number; remaining?: number };
-        setCostAsk({ message: e.body.message, estimate: d.estimate, remaining: d.remaining });
+        setCostAsk({ message: e.body.message, estimate: d.estimate, remaining: d.remaining, input: variables.input });
       } else if (e instanceof ApiError) setFailure(e);
       else setFailure(new ApiError(0, { code: "NETWORK", message: errorMessage(e), retryable: true, request_id: "-" }));
     },
   });
   const cmp = useMutation({
     mutationFn: () => api.post<CompareResult>(`/projects/${pid}/query:compare`, { question, version_ids: compareIds, mode: retrieveOnly ? "retrieve" : "answer", history: useHistory ? history : [] }),
+    onMutate: () => { setFailure(null); setCompare(null); setTrace(null); },
+    onSettled: () => { submitting.current = false; },
     onSuccess: setCompare,
-    onError: (e) => setFailure(e instanceof ApiError ? e : null),
+    onError: (e) => setFailure(e instanceof ApiError ? e : new ApiError(0, { code: "NETWORK", message: errorMessage(e), retryable: true, request_id: "-" })),
   });
 
   const versionOptions = [{ value: "", label: "활성 버전(없으면 초안)" }, ...(versions.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq}${v.active ? " · 활성" : ""}` }))];
   const submit = () => {
-    if (!question.trim()) return;
+    if (submitting.current || !question.trim() || run.isPending || cmp.isPending || versions.isError || costAsk) return;
+    submitting.current = true;
     if (mode === "compare") cmp.mutate();
-    else run.mutate(false);
+    else run.mutate({ input: { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, history: useHistory ? [...history] : [] }, confirm: false });
   };
 
   return (
@@ -88,6 +97,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
         />
       </header>
 
+      {versions.isError && <Notice tone="err">{errorMessage(versions.error)} <Button size="sm" onClick={() => void versions.refetch()}>구성 다시 불러오기</Button></Notice>}
       <Card>
         <form
           className="row console"
@@ -97,7 +107,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           }}
         >
           <input className="input console__q" aria-label="질문" placeholder="예: 연차 휴가는 1년에 며칠인가요?" value={question} onChange={(e) => setQuestion(e.target.value)} />
-          <Button type="submit" variant="primary" disabled={!question.trim() || run.isPending || cmp.isPending}>
+          <Button type="submit" variant="primary" disabled={!question.trim() || run.isPending || cmp.isPending || versions.isError || !!costAsk}>
             {run.isPending || cmp.isPending ? "실행 중…" : "실행"}
           </Button>
         </form>
@@ -117,6 +127,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
         {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드에서 재작성에 사용해요. 생성 모델에 재작성된 질문이 전달될 수 있어요. 이전 답변은 사용하지 않아요.</p>}
       </Card>
 
+      {(run.isPending || cmp.isPending) && <p role="status">실행 중이에요…</p>}
       {failure && <FailureNotice e={failure} pid={pid} />}
 
       {mode === "single" && result && (
@@ -125,7 +136,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           <EvidencePanel r={result} selected={selectedCite} pid={pid} />
         </div>
       )}
-      {mode === "single" && !result && !failure && (
+      {mode === "single" && !result && !failure && !run.isPending && !costAsk && (
         <Card>
           <EmptyState title="질문을 입력해 실행하세요" body="Builder에서 색인을 만든 구성으로 실행해요. 답이 없으면 지어내지 않고 보류해요." />
         </Card>
@@ -166,7 +177,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
               취소
             </Button>
             <Button onClick={() => { setCostAsk(null); setRetrieveOnly(true); }}>검색만 실행으로 바꾸기</Button>
-            <Button variant="primary" onClick={() => run.mutate(true)}>
+            <Button variant="primary" disabled={run.isPending || !costAsk} onClick={() => { if (!costAsk || submitting.current) return; submitting.current = true; run.mutate({ input: costAsk.input, confirm: true }); }}>
               약 {costAsk?.estimate?.toLocaleString("ko-KR") ?? "—"}원 쓰고 실행
             </Button>
           </>

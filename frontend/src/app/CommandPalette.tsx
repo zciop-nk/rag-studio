@@ -36,9 +36,9 @@ export function CommandPalette({ pid }: { pid?: string }) {
   const commands = global.filter((c) => (c.group + " " + c.label + " " + c.detail).toLowerCase().includes(term));
   const index = Math.min(active, Math.max(0, commands.length - 1));
   const execute = (c: Command) => { setOpen(false); nav(c.to); };
-  return <><Button variant="ghost" onClick={show} aria-keyshortcuts="Control+K Meta+K">명령 검색 · Ctrl/⌘ K</Button>
+  return <><Button variant="ghost" onClick={show} aria-keyshortcuts="Control+K Meta+K">명령 검색 · {navigator.platform.toLowerCase().includes("mac") ? "⌘K" : "Ctrl+K"}</Button>
     <Modal open={open} onOpenChange={setOpen} title="명령 팔레트" description="화면 이동·프로젝트 전환·실행 준비를 검색하세요. 방향키와 Enter를 사용할 수 있어요.">
-      <input autoFocus className="input command-search" aria-label="명령 검색" placeholder="예: 평가, 프로젝트 이름" value={q} onChange={(e) => { setQ(e.target.value); setActive(0); }}
+      <input className="input command-search" aria-label="명령 검색" placeholder="예: 평가, 프로젝트 이름" value={q} onChange={(e) => { setQ(e.target.value); setActive(0); }}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setActive(Math.max(0, Math.min(commands.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)))); }
           if (e.key === "Enter" && commands[index]) { e.preventDefault(); execute(commands[index]); }

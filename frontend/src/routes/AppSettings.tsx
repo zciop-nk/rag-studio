@@ -83,6 +83,7 @@ function useSection<T>(key: string) {
 
 function General() {
   const { q, m } = useSection<GeneralSettings>("general");
+  if (q.isError) return <Notice tone="err">{errorMessage(q.error)} <Button size="sm" onClick={() => void q.refetch()}>다시 시도</Button></Notice>;
   if (!q.data) return <Spinner />;
   return <GeneralForm key={JSON.stringify(q.data)} initial={q.data} m={m} />;
 }
@@ -94,7 +95,7 @@ function GeneralForm({ initial, m }: { initial: GeneralSettings; m: SectionMutat
       <SelectField id="g-lang" label="화면 언어" value={v.ui_language} onChange={(e) => setV({ ...v, ui_language: e.target.value as GeneralSettings["ui_language"] })}
         options={[{ value: "ko", label: "한국어" }, { value: "en", label: "English (준비 중)" }]} />
       <SelectField id="g-theme" label="테마" value={v.theme} onChange={(e) => setV({ ...v, theme: e.target.value as GeneralSettings["theme"] })}
-        hint="다크 모드 적용은 STEP 15에서 완성돼요. 지금은 선택만 저장해요."
+        hint="저장하면 전체 작업 화면에 적용돼요. 시스템 따름은 OS의 설정을 반영해요."
         options={[{ value: "light", label: "라이트" }, { value: "dark", label: "다크" }, { value: "system", label: "시스템 따름" }]} />
       <SelectField id="g-terms" label="용어 표시" value={v.term_order} onChange={(e) => setV({ ...v, term_order: e.target.value as GeneralSettings["term_order"] })}
         options={[{ value: "plain_first", label: "쉬운 말 먼저 (기술 용어 병기)" }, { value: "term_first", label: "기술 용어 먼저" }]} />
@@ -114,6 +115,7 @@ function Budget() {
   const { q, m } = useSection<BudgetSettings>("budget");
   const usage = useQuery({ queryKey: ["usage"], queryFn: () => api.get<Usage>("/usage") });
   const [edit, setLimit] = useState<string | null>(null);
+  if (q.isError) return <Notice tone="err">{errorMessage(q.error)} <Button size="sm" onClick={() => void q.refetch()}>다시 시도</Button></Notice>;
   if (!q.data) return <Spinner />;
   const limit = edit ?? String(q.data.app_limit);
   const n = Number(limit);
@@ -168,6 +170,7 @@ function Budget() {
 
 function Security() {
   const { q, m } = useSection<SecuritySettings>("security");
+  if (q.isError) return <Notice tone="err">{errorMessage(q.error)} <Button size="sm" onClick={() => void q.refetch()}>다시 시도</Button></Notice>;
   if (!q.data) return <Spinner />;
   return <SecurityForm key={JSON.stringify(q.data)} initial={q.data} m={m} />;
 }

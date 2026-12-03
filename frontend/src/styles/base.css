@@ -627,6 +627,7 @@ legend {
 
 .drawer {
   position: fixed;
+  z-index: 101;
   top: 0;
   right: 0;
   bottom: 0;
@@ -1030,3 +1031,17 @@ legend {
 .command-results { max-height: 50vh; overflow: auto; margin-top: var(--space-3); }
 .command-item { display: grid; text-align: left; width: 100%; padding: var(--space-2) var(--space-3); gap: var(--space-1); border: 1px solid transparent; border-radius: var(--radius); background: var(--color-surface); color: var(--color-ink); cursor: pointer; white-space: normal; }
 .command-item:hover, .command-item.is-active { background: var(--color-accent-soft); border-color: var(--color-line); }
+
+/* STEP15: 키보드 접근, 좁은 데스크톱 작업영역, 다크 그래프. */
+.skip-link { position: fixed; top: var(--space-2); left: var(--space-2); z-index: 130; transform: translateY(-200%); padding: var(--space-2) var(--space-3); background: var(--color-surface); color: var(--color-accent); }
+.skip-link:focus { transform: none; }
+.nav__item.is-active { border-radius: 0; box-shadow: inset 3px 0 0 var(--color-accent); }
+.table tr.is-selected:hover td { background: var(--color-accent-soft); }
+.react-flow { --xy-background-color-default: var(--color-surface); --xy-node-background-color-default: var(--color-surface); --xy-node-color-default: var(--color-ink); --xy-edge-stroke-default: var(--color-line-strong); --xy-controls-button-background-color-default: var(--color-surface); --xy-controls-button-color-default: var(--color-ink); --xy-controls-button-background-color-hover-default: var(--color-surface-2); --xy-controls-button-border-color-default: var(--color-line); --xy-background-pattern-dots-color-default: var(--color-canvas-dot); }
+:root[data-theme="dark"] .cite, :root[data-theme="dark"] .gold-list__num, :root[data-theme="dark"] .src-viewer__gold, :root[data-theme="dark"] .evidence { background: transparent; color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-evidence-line); }
+@media (max-width: 1440px) {
+  .shell__main { padding: var(--space-6) var(--space-5); }
+  .sample-bar { margin: calc(-1 * var(--space-6)) calc(-1 * var(--space-5)) var(--space-5); padding-inline: var(--space-5); }
+  .builder { grid-template-columns: minmax(0, 1fr) 300px; gap: var(--space-3); }
+  .page__head { flex-wrap: wrap; }
+}

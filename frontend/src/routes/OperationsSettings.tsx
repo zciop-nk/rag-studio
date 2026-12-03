@@ -92,7 +92,7 @@ function Database() {
   return <><Card title="데이터베이스 상태">
     <dl className="kv"><dt>DB 종류</dt><dd>{d.dialect}</dd><dt>연결</dt><dd><Result ok={d.connected} /></dd><dt>저널 모드</dt><dd>{d.journal_mode ?? "N/A"}</dd><dt>무결성 검사</dt><dd><Result ok={d.integrity_ok} /></dd></dl>
     <Button onClick={() => check.mutate()} disabled={check.isPending}>{check.isPending ? "검사 중…" : "무결성 검사"}</Button><ErrorNotice error={check.error} />
-  </Card><Card title="벡터 저장 방식"><dl className="kv"><dt>현재 백엔드</dt><dd>NumPy 정확 검색</dd><dt>pgvector 확장</dt><dd>{d.vector_extension ? "설치 확인" : "미설치 / 해당 없음"}</dd></dl><Notice>벡터 백엔드 변경과 외부 DB 연결은 현재 제공하지 않아요. 원격 pgvector 연동은 배포 단계에서 검증해요.</Notice></Card></>;
+  </Card><Card title="벡터 저장 방식"><dl className="kv"><dt>현재 백엔드</dt><dd>{d.vector_backend === "pgvector" ? "pgvector 정확 검색" : "NumPy 정확 검색"}</dd><dt>pgvector 확장</dt><dd>{d.vector_extension ? "설치 확인" : "미설치 / 해당 없음"}</dd></dl><Notice>로컬은 NumPy를 사용해요. 원격 pgvector 실서비스 연결은 배포 단계에서 확인해야 해요. 벡터 백엔드는 실행 모드에 따라 결정돼요.</Notice></Card></>;
 }
 
 function ComputePanel() {

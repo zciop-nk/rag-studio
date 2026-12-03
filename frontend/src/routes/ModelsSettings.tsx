@@ -35,6 +35,7 @@ export function ModelsSettings() {
     onError: (e, v) => setTestResult((x) => ({ ...x, [v.id]: e instanceof ApiError ? e.body.message : errorMessage(e) })),
   });
 
+  if (providers.isError || pricing.isError) return <Notice tone="err">{errorMessage(providers.error ?? pricing.error)} <Button size="sm" onClick={() => { void providers.refetch(); void pricing.refetch(); }}>다시 시도</Button></Notice>;
   if (!providers.data || !pricing.data) return <Spinner />;
   const items = providers.data.items;
   const prices = pricing.data.items;

@@ -34,6 +34,7 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   const [budget, setBudget] = useState("0");
   const [created, setCreated] = useState<Project | null>(null);
   const idem = useRef(newKey());
+  const submitting = useRef(false);
 
 
   const appBudget = useQuery({ queryKey: ["settings", "budget"], queryFn: () => api.get<BudgetSettings>("/settings/budget"), enabled: open });
@@ -52,11 +53,12 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   }, [budget, budgetNum, appLimit]);
 
   const nameError = name.length > 0 && check.data && !check.data.valid ? check.data.message : name.trim() === "" && name.length > 0 ? "이름을 입력하세요" : null;
-  const canNext = name.trim().length > 0 && !nameError && !budgetError && !check.isFetching && (start !== "template" || !!template && !!templates.data?.some((t) => t.id === template));
+  const canNext = name.trim().length > 0 && !!check.data?.valid && !!appBudget.data && !nameError && !budgetError && !check.isFetching && !check.isError && !appBudget.isError && (start !== "template" || !!template && !!templates.data?.some((t) => t.id === template));
 
   const create = useMutation({
     mutationFn: () =>
       api.post<Project>("/projects", { name, modes: [start], language, budget_limit: budgetNum, ...(start === "template" ? { template_id: template } : {}) }, { "Idempotency-Key": idem.current }),
+    onError: () => { submitting.current = false; },
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ["projects"] });
       setCreated(p);
@@ -69,19 +71,21 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   });
 
   const submit = () => {
-    if (canNext && !create.isPending) create.mutate();
+    if (step !== 1 || submitting.current || !canNext || create.isPending) return;
+    submitting.current = true;
+    create.mutate();
   };
 
   return (
     <Modal
       open={open}
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(o) => { if (!o && !create.isPending) { onClose(); if (created) nav(`/projects/${created.id}`); } }}
       title={step === 1 ? "새 프로젝트 (1/2)" : "자료 추가 (2/2)"}
       description={step === 1 ? "이름과 시작 방식만 정하면 바로 시작해요. 나머지는 나중에 바꿀 수 있어요." : undefined}
       footer={
         step === 1 ? (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
               취소
             </Button>
             <Button variant="primary" onClick={submit} disabled={!canNext || create.isPending}>
@@ -90,9 +94,10 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
           </>
         ) : (
           <>
-            <Button variant="ghost" onClick={() => { onClose(); if (created) nav(`/projects/${created.id}`); }}>
+            <Button variant="ghost" onClick={(e) => { if (e.detail > 1) return; onClose(); if (created) nav(`/projects/${created.id}`); }}>
               나중에 추가
             </Button>
+            <Button variant="primary" onClick={(e) => { if (e.detail > 1) return; if (created) { onClose(); nav(`/projects/${created.id}/sources`); } }}>자료 추가하기</Button>
           </>
         )
       }
@@ -148,15 +153,16 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
               hint="기본 0원 — 유료 API를 부르지 않아요"
             />
           </div>
+          {(check.isError || appBudget.isError) && <Notice tone="err">{errorMessage(check.error ?? appBudget.error)} <Button size="sm" onClick={() => { if (name) void check.refetch(); void appBudget.refetch(); }}>다시 시도</Button></Notice>}
           {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
           <button type="submit" hidden aria-hidden="true" tabIndex={-1} />
         </form>
       ) : (
         <div className="drop" role="note">
           <p>
-            ‘{created?.name}’을 만들었어요. 파일 업로드·파싱은 <strong>STEP 03</strong>에서 이 자리에 연결돼요.
+            ‘{created?.name}’을 만들었어요. 자료를 추가하면 파일을 읽고 검색에 사용할 수 있도록 처리해요.
           </p>
-          <p className="muted">지금은 ‘나중에 추가’로 프로젝트 홈으로 갈 수 있어요.</p>
+          <p className="muted">‘자료 추가하기’로 자료 화면에 가거나 ‘나중에 추가’로 프로젝트 홈에서 이어서 작업하세요.</p>
         </div>
       )}
     </Modal>

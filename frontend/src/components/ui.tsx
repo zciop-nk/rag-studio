@@ -130,13 +130,22 @@ export function Segmented<T extends string>({ label, value, options, onChange }:
   onChange: (v: T) => void;
 }) {
   return (
-    <div className="segmented" role="radiogroup" aria-label={label}>
+    <div className="segmented" role="radiogroup" aria-label={label} onKeyDown={(e) => {
+      const index = options.findIndex((o) => o.value === value);
+      const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+      if (!delta || !options.length) return;
+      e.preventDefault();
+      const next = (index + delta + options.length) % options.length;
+      onChange(options[next].value);
+      e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+    }}>
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
           role="radio"
           aria-checked={o.value === value}
+          tabIndex={o.value === value ? 0 : -1}
           className={`segmented__item ${o.value === value ? "is-active" : ""}`}
           onClick={() => onChange(o.value)}
         >

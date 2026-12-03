@@ -45,7 +45,12 @@ test("STEP13: 자유 연결·순환 차단·모드 왕복·템플릿 저장·명
   await page.getByRole("radio", { name: "가이드" }).click();
   await page.getByRole("radio", { name: "자유 구성" }).click();
   await shots(page, "P04-free");
+  const saved = page.waitForResponse((response) =>
+    response.request().method() === "PUT" && new URL(response.url()).pathname === base + "/pipelines/default/draft",
+  );
   await page.getByRole("button", { name: "초안 저장" }).click();
+  expect((await saved).ok()).toBeTruthy();
+  await expect(page.getByText(/초안을 저장했어요/)).toBeVisible();
   await expect(page.getByRole("button", { name: "초안 저장" })).toBeDisabled();
   const after = (await (await api.get(base + "/pipelines/default/draft")).json()).data;
   expect(after.config_hash).not.toBe(before.config_hash);

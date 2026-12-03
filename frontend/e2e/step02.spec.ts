@@ -47,7 +47,7 @@ test("G02 → P01: 프로젝트를 만들고 홈의 다음 할 일을 본다", a
   await expect(dialog.getByRole("alert")).toContainText("쓸 수 없는 문자");
   await dialog.getByLabel("이름").fill("한국어 규정 문서 RAG");
   await dialog.getByRole("button", { name: "다음: 자료 추가" }).click();
-  await expect(dialog).toContainText("STEP 03");
+  await expect(dialog.getByRole("button", { name: "자료 추가하기" })).toBeVisible();
   await dialog.getByRole("button", { name: "나중에 추가" }).click();
   await expect(page.getByRole("heading", { name: "한국어 규정 문서 RAG" })).toBeVisible();
   await expect(page.getByText("아직 자료가 없어요")).toBeVisible();

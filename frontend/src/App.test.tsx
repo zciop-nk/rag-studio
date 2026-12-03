@@ -39,6 +39,7 @@ const base: Handler = (url) => {
   if (url.endsWith("/auth/status")) return { data: { mode: "local", authenticated: true, configured: true, read_only: false } };
   if (url.endsWith("/health")) return { data: { ok: true, mode: "local", db: "sqlite" } };
   if (url.endsWith("/system/info")) return { data: { app_version: "0.0.1", schema_version: 1, mode: "local", python: "3.12", os: "Windows", db_dialect: "sqlite" } };
+  if (url.endsWith("/settings/general")) return { data: { theme: "light" } };
   if (url.endsWith("/settings/budget")) return { data: { app_limit: 0, currency: "KRW", on_limit: "stop_save_partial", warn_ratio: 0.7 } };
   return undefined;
 };
@@ -69,12 +70,15 @@ describe("G01 모든 프로젝트", () => {
   it("다음 할 일 버튼이 해당 화면 주소로 간다", async () => {
     stubApi((u) => {
       if (u.endsWith("/overview")) return { data: { project, next_action: { kind: "add_sources", label: "자료 추가하기", reason: "아직 자료가 없어요", href: "/projects/prj_a/sources" }, change_summary: "", stages: [], source_count: 0 } };
-      if (u.includes("/projects")) return { data: [project] };
+      if (/\/projects(?:\?|$)/.test(u)) return { data: [project] };
+      if (u.endsWith("/projects/prj_a")) return { data: project };
+      if (/\/(sources|quality-issues|snapshots)$/.test(u)) return { data: [] };
       return base(u);
     });
     const router = renderAt("/");
     await userEvent.click(await screen.findByRole("button", { name: "자료 추가하기" }));
     expect(router.state.location.pathname).toBe("/projects/prj_a/sources");
+    expect(await screen.findByRole("heading", { name: /^자료$/ })).toBeVisible();
   });
 });
 
@@ -107,9 +111,9 @@ describe("G02 새 프로젝트", () => {
     const next = within(dialog).getByRole("button", { name: "다음: 자료 추가" });
     await waitFor(() => expect(next).toBeEnabled());
     await userEvent.dblClick(next);
-    await screen.findByText(/STEP 03/);
+    await screen.findByRole("button", { name: "자료 추가하기" });
     const posts = calls.filter((c) => c.url.endsWith("/projects") && c.init?.method === "POST");
-    expect(posts.length).toBeGreaterThanOrEqual(1);
+    expect(posts).toHaveLength(1);
     const keys = new Set(posts.map((c) => (c.init?.headers as Record<string, string>)["Idempotency-Key"]));
     expect(keys.size).toBe(1);
   });
