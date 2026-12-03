@@ -70,9 +70,14 @@ def stop(proc: subprocess.Popen, port: int) -> None:
 
 
 def install(bundle: Path, env: Path) -> Path:
-    for name, item in json.loads((bundle / "manifest.json").read_text()).items():
-        assert Path(name).name == name and digest(bundle / name) == item["sha256"]
     (wheel,) = bundle.glob("*.whl")
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    expected = {wheel.name, "requirements.txt", "install.ps1", "run.ps1", "README.md", "DATA_MODEL_CARDS.md"}
+    if set(manifest) != expected:
+        raise ValueError("설치 manifest 필수 파일 불일치")
+    for name, item in manifest.items():
+        if not (bundle / name).is_file() or digest(bundle / name) != item["sha256"]:
+            raise ValueError(f"설치 파일 해시 불일치: {name}")
     if os.name == "nt":
         # 실제 배포용 PowerShell 설치 명령을 깨끗한 복사본에서 실행.
         subprocess.run(
@@ -85,7 +90,9 @@ def install(bundle: Path, env: Path) -> Path:
     subprocess.run(["uv", "venv", "--python", "3.12", str(env)], check=True, timeout=180)
     python = env / "bin" / "python"
     subprocess.run(
-        ["uv", "pip", "sync", "--python", str(python), str(bundle / "requirements.txt")], check=True, timeout=300
+        ["uv", "pip", "sync", "--require-hashes", "--python", str(python), str(bundle / "requirements.txt")],
+        check=True,
+        timeout=300,
     )
     subprocess.run(["uv", "pip", "install", "--python", str(python), "--no-deps", str(wheel)], check=True, timeout=120)
     return python
@@ -193,6 +200,7 @@ def run_domain(client: httpx.Client, sample: bool) -> dict[str, Any]:
     call("POST", base + f"/pipelines/default/versions/{versions[winner]}:activate")
     export = call("POST", base + "/exports", json={"version_id": versions[winner], "data_policy": "index_only"})
     done(export["job_id"], 300)
+
     def export_complete() -> Any:
         current = call("GET", base + "/exports/" + export["export_id"])
         if current["status"] in ("verified", "verify_failed", "failed"):

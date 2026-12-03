@@ -26,3 +26,5 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 - 깨끗한 CI venv와 사용자 물리 Windows는 다르다. 물리 PC 설치, 3–5명 사용성 및 실제 OS 배율, 스크린리더 검수는 미측정.
 - Dense/LLM/OCR/실제 유료 API는 별도 설치·비용·승인이 필요하며 실측되지 않은 모델 성능은 주장하지 않는다. 원격 색인·최적화·LLM, 실제 Vercel/Neon/Blob 연결·1주 운영 보류. 사용량 미확인값은 —, 미지원은 N/A.
 - 합성 문서 및 NASA 공개 숫자 파생 데이터만 자동 검증. 사내·팀 자료는 사용하지 않는다. [데이터·모델 카드](DATA_MODEL_CARDS.md).
+
+설치 시 manifest의 필수 파일 집합과 해시를 확인하고, uv.lock에서 내보낸 의존성 해시를 강제합니다. manifest는 파일 무결성 검사이며 배포자 인증 자체가 아니므로 신뢰하는 CI 출처를 확인하세요.

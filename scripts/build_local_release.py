@@ -50,7 +50,7 @@ def build(out: Path) -> None:
             assert any("questions.json" in n for n in names)
             assert not any(n.endswith((".db", ".onnx", ".env", ".rsproj")) for n in names)
         locked = subprocess.check_output(
-            ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "--no-hashes", "--format", "requirements-txt"],
+            ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "--format", "requirements-txt"],
             cwd=ROOT,
             text=True,
         )
