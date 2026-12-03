@@ -22,12 +22,16 @@ try {
   await expect(page.getByRole("heading", { name: "무엇을 만들거나 점검할지부터 고르세요" })).toBeVisible();
   await expect(page.getByLabel("이 PC 상태")).toContainText("로컬 모드");
   const fonts = await page.evaluate(async () => {
-    const loaded = await document.fonts.load('13px Pretendard', '한글');
+    const family = getComputedStyle(document.body).fontFamily.split(",")[0].trim();
+    if (family.replace(/["']/g, "") !== "Pretendard Variable") {
+      throw new Error("Expected Pretendard Variable, got " + family);
+    }
+    const loaded = await document.fonts.load("400 13px " + family, "한글");
     await document.fonts.ready;
     return loaded.filter((font) => font.status === "loaded").length;
   });
-  expect(fonts).toBeGreaterThan(0);
-  for (const type of ["script", "stylesheet", "font"]) expect(assets.has(type)).toBe(true);
+  expect(fonts, "실제 Pretendard Variable 글꼴 로딩").toBeGreaterThan(0);
+  for (const type of ["script", "stylesheet", "font"]) expect(assets.has(type), "설치본 리소스: " + type).toBe(true);
   await page.getByRole("button", { name: "자료로 시작하기" }).click();
   const dialog = page.getByRole("dialog");
   const projectName = "설치본 브라우저 검증";
