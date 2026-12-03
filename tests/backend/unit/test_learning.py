@@ -235,3 +235,25 @@ def test_purpose_recommendation_respects_explicit_choice_and_latency(client: Tes
     assert rec["design"]["task"] == "temporal"
     assert rec["design"]["classification"] == "explicit"
     assert rec["recommended"] == "fast"
+
+
+def test_purpose_graph_runs_real_dev_comparison(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    req = {"dataset_id": did, "purpose": "프린터 매뉴얼 후속 질문", "task": "technical"}
+    expected = client.post(f"{base}/recommendations", json={"purpose": req["purpose"], "task": req["task"]})
+    assert expected.is_success
+    r = client.post(f"{base}/recommendations:experiment", json=req)
+    assert r.status_code == 202, r.text
+    out = r.json()["data"]
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]
+    assert job["status"] == "succeeded", job["error"]
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert len(exp["candidates"]) == 3
+    assert all(c["status"] == "succeeded" and c["executed"] == c["total"] > 0 for c in exp["candidates"])
+    versions = client.get(f"{base}/pipelines/default/versions").json()["data"]
+    assert {v["config_hash"] for v in versions if v["id"] in out["version_ids"]} == {
+        pipelines.parse_spec(c["spec"]).config_hash() for c in expected.json()["data"]["candidates"]
+    }

@@ -60,7 +60,7 @@ def insights(s: Session, pid: str, term: str, evaluation_id: str | None = None) 
     entry = concept(term)
     key = entry["key"]
     metric_ids = {m["id"] for m in evaluations.METRIC_CATALOG}
-    metric = key if key in metric_ids else METRIC_FOR.get(key)
+    metric = key if key in metric_ids or key in ("answer_exact_match", "answer_char_f1") else METRIC_FOR.get(key)
     if evaluation_id:
         ev = evaluations.get_evaluation(s, pid, evaluation_id)
     else:
