@@ -34,6 +34,7 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   const [budget, setBudget] = useState("0");
   const [created, setCreated] = useState<Project | null>(null);
   const idem = useRef(newKey());
+  const submitting = useRef(false);
 
 
   const appBudget = useQuery({ queryKey: ["settings", "budget"], queryFn: () => api.get<BudgetSettings>("/settings/budget"), enabled: open });
@@ -57,6 +58,7 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   const create = useMutation({
     mutationFn: () =>
       api.post<Project>("/projects", { name, modes: [start], language, budget_limit: budgetNum, ...(start === "template" ? { template_id: template } : {}) }, { "Idempotency-Key": idem.current }),
+    onError: () => { submitting.current = false; },
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ["projects"] });
       setCreated(p);
@@ -69,7 +71,9 @@ function NewProjectDialog({ initialMode, onClose, templateId }: { initialMode: P
   });
 
   const submit = () => {
-    if (canNext && !create.isPending) create.mutate();
+    if (step !== 1 || submitting.current || !canNext || create.isPending) return;
+    submitting.current = true;
+    create.mutate();
   };
 
   return (
