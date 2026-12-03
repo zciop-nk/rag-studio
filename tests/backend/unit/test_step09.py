@@ -275,3 +275,22 @@ def test_bm25_reindex_candidates_keep_baseline_and_apply_ready_index(app):
     approval = {"candidate_id": result["recommended"], "confirm": True}
     applied = client.post(f"{base}/optimizations/{oid}:apply", json=approval)
     assert applied.is_success, applied.text
+
+
+def test_external_reference_answer_is_scored_without_retrieval(app):
+    client = TestClient(app)
+    base, _, did = setup(client, app)
+    cases = client.get(f"{base}/datasets/{did}/cases", params={"split": "dev"}).json()["data"]
+    case = next(c for c in cases if c["answerable"] and c.get("reference_answer"))
+    payload = {
+        "dataset_id": did,
+        "text": json.dumps(
+            {"case_id": case["id"], "response": {"answer": case["reference_answer"]}}, ensure_ascii=False
+        ),
+    }
+    r = client.post(f"{base}/imports", json=payload)
+    assert r.status_code == 201, r.text
+    result = client.get(f"{base}/evaluations/{r.json()['data']['evaluation_id']}").json()["data"]
+    assert result["metrics"]["answer_exact_match"]["value"] == 1
+    assert result["metrics"]["answer_char_f1"]["value"] == 1
+    assert result["metrics"]["recall"]["value"] is None

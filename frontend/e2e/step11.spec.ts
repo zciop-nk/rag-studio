@@ -34,6 +34,11 @@ test("STEP11: 추천 구성·도움말·세 후보 실제 비교·리포트 지�
   const modal = page.getByRole("dialog");
   await expect(modal.getByText(/규칙 기반 출발점/)).toBeVisible();
   await expect(modal.getByRole("radio")).toHaveCount(3);
+  await modal.getByLabel("공모전·프로그램 목적과 해결할 문제").fill("프린터 매뉴얼 오류 코드와 후속 질문");
+  await modal.getByLabel("주요 과업").selectOption("technical");
+  await modal.getByRole("button", { name: "목적 분석 및 설계 추천" }).click();
+  await expect(modal.getByText("추천 과업 · 기술지원·매뉴얼")).toBeVisible();
+  await expect(modal.getByText(/앞뒤 청크 확장/)).toBeVisible();
   await modal.getByLabel("PC 자원 (직접 선택)").selectOption("low");
   await expect(modal.getByRole("radio", { name: /빠른 시작/ })).toBeChecked();
   await shots(page, "P04-W");
