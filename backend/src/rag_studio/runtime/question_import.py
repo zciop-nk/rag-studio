@@ -45,7 +45,9 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                     out.append({"question": ""})
                     continue
                 raise ValueError("질문 열 또는 질문 문자열 필요")
-            answer = item.get("reference_answer") or item.get("answer") or item.get("정답") or None
+            answer = item.get("reference_answer", item.get("answer", item.get("정답")))
+            if isinstance(answer, (int, float)) and not isinstance(answer, bool):
+                answer = str(answer)
             if answer is not None and not isinstance(answer, str):
                 raise ValueError("정답은 문자열이어야 함")
             answerable = item.get("answerable", True)
@@ -67,7 +69,19 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                 raise ValueError("질문 유형 형식 오류")
             if group is not None and (not isinstance(group, str) or len(group) > 80):
                 raise ValueError("문항 그룹 형식 오류")
+            external_id = item.get("external_id", item.get("id", item.get("qid", item.get("case_id"))))
+            if external_id is not None:
+                if not isinstance(external_id, (str, int)) or not str(external_id).strip():
+                    raise ValueError("원본 ID 형식 오류")
+                external_id = str(external_id)
+                if len(external_id) > 200:
+                    raise ValueError("원본 ID는 최대 200자")
+            source_split = item.get("source_split") or item.get("split") or None
+            if source_split is not None and source_split not in ("train", "dev", "test"):
+                raise ValueError("원본 split은 train/dev/test 중 하나여야 함")
             row = {
+                "external_id": external_id,
+                "source_split": source_split,
                 "question": q.strip(),
                 "reference_answer": answer,
                 "answerable": answerable,

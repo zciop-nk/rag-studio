@@ -224,6 +224,8 @@ class Dataset(Base):
     frozen: Mapped[bool] = mapped_column(default=False)
     parent_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     split_seed: Mapped[int] = mapped_column(Integer, default=42)
+    split_policy: Mapped[str] = mapped_column(String(16), default="internal", server_default="internal")
+    generation_history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -236,6 +238,9 @@ class EvalCaseRow(Base):
     dataset_id: Mapped[str] = mapped_column(String(40), ForeignKey("datasets.id"), index=True)
     seq: Mapped[int] = mapped_column(Integer)
     question: Mapped[str] = mapped_column(Text)
+    external_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    source_split: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    answer_only: Mapped[bool] = mapped_column(default=False)
     answerable: Mapped[bool] = mapped_column(default=True)
     gold_locators: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)

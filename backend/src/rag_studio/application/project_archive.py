@@ -34,7 +34,7 @@ SAFE_FILE = re.compile(
     r"|parsed/[\w-]+/(?:text\.txt|blocks\.json)"
     r"|indexes/[\w-]+/(?:corpus\.json|[\w-]+\.(?:bm25\.json|sparse\.json|dense\.npz)))$"
 )
-TEXT_KEYS = {"text", "question", "answer", "name", "note", "message", "reference_answer", "failure_reason"}
+TEXT_KEYS = {"text", "question", "answer", "name", "note", "message", "reference_answer", "failure_reason", "external_id"}
 
 
 def sha(data: bytes) -> str:
@@ -193,6 +193,14 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
         # 전체 열 및 실제 FK가 패키지 내부에만 존재하는지 확인한다.
         for t in tables():
             for row in rows[t.name]:
+                # format 1 이전 백업은 새 선택 필드만 기본값으로 복원한다.
+                if t.name == "datasets":
+                    row.setdefault("split_policy", "internal")
+                    row.setdefault("generation_history", [])
+                elif t.name == "eval_cases":
+                    row.setdefault("external_id", None)
+                    row.setdefault("source_split", None)
+                    row.setdefault("answer_only", False)
                 if set(row) != set(t.c.keys()) or row.get("project_id", pid) != pid:
                     raise ValueError("row")
                 for col in t.c:

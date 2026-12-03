@@ -33,6 +33,7 @@ export function ConnectionsPage() {
   const [free, setFree] = useState(false);
   const [jsonl, setJsonl] = useState("");
   const [fileError, setFileError] = useState("");
+  const [readingFile, setReadingFile] = useState(false);
   const packet = useMutation({ mutationFn: async (datasetId: string) => {
     const cases = await api.get<{ id: string; question: string; review_status: string }[]>(`${base}/datasets/${datasetId}/cases?split=dev&status=reviewed`);
     const lines = cases.filter((c) => c.review_status === "reviewed").map((c) => JSON.stringify({ case_id: c.id, question: c.question }));
@@ -88,18 +89,21 @@ export function ConnectionsPage() {
         <p>선택한 dev 문항 ID와 응답을 한 줄에 한 객체로 입력하세요. 위 응답 매핑을 사용하며 네트워크 호출은 없어요.</p>
         <p className="field__hint">검수 정답 문자열이 있으면 일치율과 문자 F1을 계산해요. 사실성·의미 정확성은 별도 검토가 필요해요.</p>
         <label htmlFor="ext-result-file">외부 실행 결과 파일 (JSONL, 최대 1MB)</label>
-        <input id="ext-result-file" type="file" accept=".jsonl,.ndjson,.txt" disabled={imp.isPending} onChange={async (e) => {
+        <input id="ext-result-file" type="file" accept=".jsonl,.ndjson,.txt" disabled={imp.isPending || readingFile} onChange={async (e) => {
           const file = e.target.files?.[0];
-          setFileError("");
           if (!file) return;
+          setFileError("");
+          setJsonl("");
+          e.target.value = "";
           if (file.size > 1000000) { setFileError("결과 파일은 1MB 이하여야 해요."); return; }
-          try { setJsonl(await file.text()); } catch { setFileError("파일을 읽지 못했어요."); }
+          setReadingFile(true);
+          try { setJsonl(await file.text()); } catch { setFileError("파일을 읽지 못했어요."); } finally { setReadingFile(false); }
         }} />
         {fileError && <Notice tone="err">{fileError}</Notice>}
         <p className="muted mono">{"{\"case_id\":\"case_...\",\"response\":{\"answer\":\"답변\"}}"}</p>
         <label htmlFor="ext-jsonl">JSONL 결과</label>
-        <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} onChange={(e) => setJsonl(e.target.value)} />
-        <Button variant="primary" disabled={!dataset || !jsonl.trim() || imp.isPending} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
+        <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} disabled={readingFile || imp.isPending} onChange={(e) => { setJsonl(e.target.value); setFileError(""); }} />
+        <Button variant="primary" disabled={!dataset || !jsonl.trim() || imp.isPending || readingFile || !!fileError} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
         {imp.isError && <Notice tone="err">{errorMessage(imp.error)}</Notice>}
       </Card>
       <OfficialScorerPanel pid={pid} />

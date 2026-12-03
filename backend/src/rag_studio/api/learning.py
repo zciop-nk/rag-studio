@@ -77,6 +77,20 @@ def extract_assessment(pid: str, s: DB, file: Annotated[UploadFile, File()]) -> 
     }
 
 
+@router.get("/projects/{pid}/rag-brief")
+def get_brief(pid: str, s: DB) -> dict[str, Any]:
+    p = get_project(s, pid)
+    return {"data": (p.settings or {}).get("rag_brief")}
+
+
+@router.put("/projects/{pid}/rag-brief")
+def save_brief(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
+    p = get_project(s, pid)
+    brief = body.model_dump(mode="json", exclude={"snapshot_id", "profile"})
+    p.settings = {**(p.settings or {}), "rag_brief": brief}
+    return {"data": brief}
+
+
 @router.post("/projects/{pid}/assessment:plan")
 def assessment_plan(pid: str, s: DB, body: AssessmentInput) -> dict[str, Any]:
     get_project(s, pid)
@@ -85,7 +99,10 @@ def assessment_plan(pid: str, s: DB, body: AssessmentInput) -> dict[str, Any]:
 
 @router.post("/projects/{pid}/recommendations")
 def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
-    rec = learning.recommend(s, pid, body.snapshot_id, body.profile, body.purpose, body.task, body.priority)
+    rec = learning.recommend(
+        s, pid, body.snapshot_id, body.profile, body.purpose, body.task, body.priority,
+        k=body.assessment.k if body.assessment else 5,
+    )
     if body.assessment is not None:
         rec["assessment"] = build_plan(body.assessment)
     return {"data": rec}

@@ -223,6 +223,7 @@ def recommend(
     purpose: str = "",
     task: str = "auto",
     priority: str = "balanced",
+    k: int = 5,
 ) -> dict[str, Any]:
     result = candidates_for(stats_of(s, pid, snapshot_id), profile)
     if purpose.strip() or task != "auto" or priority != "balanced":
@@ -230,6 +231,15 @@ def recommend(
         for candidate in result["candidates"]:
             if validate_spec(pipelines.parse_spec(candidate["spec"])):
                 raise DomainError("SPEC_INVALID", "목적별 구성 검증에 실패했어요", status_code=500)
+    for candidate in result["candidates"]:
+        for node in candidate["spec"]["nodes"]:
+            if node["type"] in ("retrieve.bm25", "retrieve.sparse"):
+                node["params"]["k"] = max(k, node["params"]["k"])
+            elif node["type"] in ("fuse.rrf", "rerank.lexical"):
+                node["params"]["top"] = max(k, node["params"]["top"])
+        candidate["rule_version"] = result["rule_version"]
+        if validate_spec(pipelines.parse_spec(candidate["spec"])):
+            raise DomainError("SPEC_INVALID", "검색 후보 수를 검증하지 못했어요", status_code=422)
     return result
 
 
@@ -318,7 +328,7 @@ def prepare_experiment(
             spec=raw,
             config_hash=spec.config_hash(),
             offline_hash=spec.config_hash("offline"),
-            note=f"STEP 11 {candidate['label']} (규칙 v{RULE_VERSION})",
+            note=f"추천·설정 비교 {candidate['label']} (규칙 v{candidate.get('rule_version', RULE_VERSION)})",
         )
         s.add(v)
         s.flush()
