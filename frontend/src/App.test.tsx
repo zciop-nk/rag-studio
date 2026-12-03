@@ -70,7 +70,7 @@ describe("G01 모든 프로젝트", () => {
   it("다음 할 일 버튼이 해당 화면 주소로 간다", async () => {
     stubApi((u) => {
       if (u.endsWith("/overview")) return { data: { project, next_action: { kind: "add_sources", label: "자료 추가하기", reason: "아직 자료가 없어요", href: "/projects/prj_a/sources" }, change_summary: "", stages: [], source_count: 0 } };
-      if (u.endsWith("/projects")) return { data: [project] };
+      if (/\/projects(?:\?|$)/.test(u)) return { data: [project] };
       if (u.endsWith("/projects/prj_a")) return { data: project };
       if (/\/(sources|quality-issues|snapshots)$/.test(u)) return { data: [] };
       return base(u);
@@ -78,6 +78,7 @@ describe("G01 모든 프로젝트", () => {
     const router = renderAt("/");
     await userEvent.click(await screen.findByRole("button", { name: "자료 추가하기" }));
     expect(router.state.location.pathname).toBe("/projects/prj_a/sources");
+    expect(await screen.findByRole("heading", { name: "자료", exact: true })).toBeVisible();
   });
 });
 
