@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
+from ..runtime import design_advisor
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
 from . import datasets, evaluations, experiments, jobs, pipelines
@@ -214,8 +215,22 @@ def candidates_for(stats: dict[str, Any], profile: str) -> dict[str, Any]:
     }
 
 
-def recommend(s: Session, pid: str, snapshot_id: str | None, profile: str) -> dict[str, Any]:
-    return candidates_for(stats_of(s, pid, snapshot_id), profile)
+def recommend(
+    s: Session,
+    pid: str,
+    snapshot_id: str | None,
+    profile: str,
+    purpose: str = "",
+    task: str = "auto",
+    priority: str = "balanced",
+) -> dict[str, Any]:
+    result = candidates_for(stats_of(s, pid, snapshot_id), profile)
+    if purpose.strip() or task != "auto" or priority != "balanced":
+        result = design_advisor.adapt(result, purpose.strip(), task, priority)
+        for candidate in result["candidates"]:
+            if validate_spec(pipelines.parse_spec(candidate["spec"])):
+                raise DomainError("SPEC_INVALID", "목적별 구성 검증에 실패했어요", status_code=500)
+    return result
 
 
 def _local_only(raw: dict[str, Any]) -> bool:

@@ -118,36 +118,58 @@ interface Recommendation {
   warnings: string[];
   stats: { snapshot_id: string; documents: number; chunks: number; revisions: number; revised_documents: number; sampled_chunks: number; language: string; table_signal: boolean };
   candidates: { id: string; label: string; spec: Spec; reasons: string[]; tradeoffs: string[]; cost_est: number }[];
+  design?: { task: string; task_label: string; classification: string; matched_signals: string[]; other_matches: string[]; metrics: string[]; case_types: string[]; prerequisites: string[]; available_comparison: string };
 }
 
 export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { pid: string; open: boolean; onClose: () => void; onApply: (spec: Spec) => void; dirty: boolean }) {
   const nav = useNavigate();
   const [profile, setProfile] = useState<Profile>("unknown");
+  const [purpose, setPurpose] = useState("");
+  const [task, setTask] = useState("auto");
+  const [priority, setPriority] = useState("balanced");
+  const [brief, setBrief] = useState({ purpose: "", task: "auto", priority: "balanced" });
+  const edited = purpose !== brief.purpose || task !== brief.task || priority !== brief.priority;
   const [choice, setChoice] = useState<string | null>(null);
   const [replace, setReplace] = useState(false);
   const [compare, setCompare] = useState(false);
   const rec = useQuery({
-    queryKey: ["recommendations", pid, profile],
+    queryKey: ["recommendations", pid, profile, brief],
     enabled: open,
-    queryFn: () => api.post<Recommendation>(`/projects/${pid}/recommendations`, { profile }),
+    queryFn: () => api.post<Recommendation>(`/projects/${pid}/recommendations`, { profile, ...brief }),
   });
   const r = rec.data;
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
   const create = useMutation({
-    mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile }),
+    mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile, ...brief }),
     onSuccess: (out) => { onClose(); nav(`/projects/${pid}/experiments/${out.experiment_id}?prepare=${out.job_id}`); },
   });
   return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="추천 구성" description="규칙 기반 출발점 · 실제 성능은 평가로 확인하세요." footer={<>
     <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
-    <Button variant="primary" disabled={!selected || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
+    <Button variant="primary" disabled={!selected || edited || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
   </>}>
     <div className="learning-stack">
+      <Card title="프로젝트 목적">
+        <label htmlFor="rag-purpose">공모전·프로그램 목적과 해결할 문제</label>
+        <textarea id="rag-purpose" className="input" rows={4} maxLength={3000} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="예: 프린터 매뉴얼에서 모델별 오류 해결 절차를 찾고 후속 질문에도 근거를 제공한다." />
+        <SelectField id="rag-task" label="주요 과업" value={task} onChange={(e) => setTask(e.target.value)} options={[{value:"auto",label:"목적에서 추정"}, {value:"technical",label:"기술지원·매뉴얼"}, {value:"temporal",label:"규정·시행일·버전 비교"}, {value:"conversation",label:"대화형 검색"}, {value:"complex",label:"복합 질문·근거 연결"}, {value:"semantic",label:"의미 검색·문서 탐색"}, {value:"general",label:"일반 문서 검색"}]} />
+        <SelectField id="rag-priority" label="우선 목표" value={priority} onChange={(e) => setPriority(e.target.value)} options={[{value:"balanced",label:"균형"}, {value:"quality",label:"검색 품질"}, {value:"latency",label:"응답 속도"}]} />
+        <Button disabled={create.isPending || rec.isFetching || !edited} onClick={() => { setBrief({purpose, task, priority}); setChoice(null); setCompare(false); }}>목적 분석 및 설계 추천</Button>
+        {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
+      </Card>
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
       {rec.isFetching ? <Spinner label="스냅샷 통계 분석 중" /> : rec.isError ? <Notice tone="err">{errorMessage(rec.error)} <Link to={`/projects/${pid}/sources`}>자료 확인</Link></Notice> : r && <>
         <Card title={`자료 분석 · 규칙 v${r.rule_version}`}>
           <p>자료 {r.stats.documents}개 · 청크 {r.stats.chunks}개 · 표 신호 {r.stats.table_signal ? "있음" : "미발견"} · 개정 리비전 문서 {r.stats.revised_documents}개</p>
           <p className="muted">언어 추정: {LANGUAGES[r.stats.language] ?? r.stats.language} · 청크 {r.stats.sampled_chunks}개 분석. 자원은 자동 측정하지 않아요.</p>
         </Card>
+        {r.design && <Card title={`추천 과업 · ${r.design.task_label}`}>
+          <p>{r.design.classification === "explicit" ? "직접 선택한 과업" : "목적 문구의 키워드 기반 추정"} · {r.design.matched_signals.join(", ") || "자동 추정 근거 없음"}</p>
+          {!!r.design.other_matches.length && <Notice tone="warn">다른 과업 신호도 있어요. 주요 과업을 직접 선택해 확인하세요.</Notice>}
+          <h3 className="section-title">검증해야 할 질문 유형</h3><p>{r.design.case_types.join(" · ")}</p>
+          <h3 className="section-title">평가 목표</h3><p>{r.design.metrics.join(" · ")}</p>
+          <h3 className="section-title">추가 준비·미검증 기술</h3><ul>{r.design.prerequisites.map((item) => <li key={item}>{item}</li>)}</ul>
+          <p className="field__hint">{r.design.available_comparison}. 목표 지표 중 미구현 항목은 이번 비교에서 측정하지 않아요.</p>
+        </Card>}
         {r.warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
         <div role="radiogroup" aria-label="추천 구성 선택" className="learning-stack">
           {r.candidates.map((c) => <Card key={c.id}>
@@ -156,8 +178,8 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
           </Card>)}
         </div>
         {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
-        <Button onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
-        {compare && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} />}
+        <Button disabled={edited || create.isPending} onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
+        {compare && !edited && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} />}
       </>}
     </div>
   </Modal>;

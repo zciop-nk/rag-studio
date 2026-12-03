@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..application import learning, pipelines
@@ -20,6 +20,9 @@ class RecommendationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     snapshot_id: str | None = None
     profile: Literal["unknown", "low", "normal"] = "unknown"
+    purpose: str = Field(default="", max_length=3000)
+    task: Literal["auto", "technical", "temporal", "conversation", "complex", "semantic", "general"] = "auto"
+    priority: Literal["balanced", "quality", "latency"] = "balanced"
 
 
 class CompareInput(RecommendationInput):
@@ -45,12 +48,13 @@ def insights(pid: str, s: DB, term: str, evaluation_id: str | None = None) -> di
 
 @router.post("/projects/{pid}/recommendations")
 def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
-    return {"data": learning.recommend(s, pid, body.snapshot_id, body.profile)}
+    rec = learning.recommend(s, pid, body.snapshot_id, body.profile, body.purpose, body.task, body.priority)
+    return {"data": rec}
 
 
 @router.post("/projects/{pid}/recommendations:experiment", status_code=202)
 def compare_recommendations(pid: str, s: DB, body: CompareInput) -> dict[str, Any]:
-    rec = learning.recommend(s, pid, body.snapshot_id, body.profile)
+    rec = learning.recommend(s, pid, body.snapshot_id, body.profile, body.purpose, body.task, body.priority)
     return {
         "data": learning.prepare_experiment(
             s, pid, body.dataset_id, body.split, rec["stats"]["snapshot_id"], rec["candidates"], "추천 구성 비교"

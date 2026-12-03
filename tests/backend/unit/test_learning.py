@@ -198,3 +198,40 @@ def test_failed_index_dependency_blocks_all_evaluations(client: TestClient, app)
     assert job["error"]["code"] == "INDEX_PREPARATION_FAILED"
     exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
     assert not exp["candidates"]
+
+
+@pytest.mark.parametrize(
+    ("purpose", "expected_task", "node_type"),
+    [
+        ("프린터 매뉴얼 오류 코드 검색", "technical", "expand.parent"),
+        ("규정 개정 시행일 비교", "temporal", "query.decompose"),
+        ("대화 맥락 검색", "conversation", "query.context"),
+        ("복합 질문 다중 근거", "complex", "query.decompose"),
+        ("의미 검색", "semantic", "query.expand"),
+    ],
+)
+def test_purpose_recommendation_changes_actual_graph(client: TestClient, app, purpose, expected_task, node_type):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    body = {"purpose": purpose, "priority": "quality"}
+    r = client.post(f"{base}/recommendations", json=body)
+    assert r.is_success, r.text
+    rec = r.json()["data"]
+    assert rec["design"]["task"] == expected_task
+    assert rec["recommended"] == "quality"
+    assert rec["design"]["case_types"] and rec["design"]["prerequisites"]
+    specs = [pipelines.parse_spec(candidate["spec"]) for candidate in rec["candidates"]]
+    assert all(not validate_spec(spec) for spec in specs)
+    assert node_type in {node.type for node in specs[2].nodes}
+    assert node_type not in {node.type for node in specs[0].nodes}
+    assert rec == client.post(f"{base}/recommendations", json=body).json()["data"]
+
+
+def test_purpose_recommendation_respects_explicit_choice_and_latency(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    body = {"purpose": "프린터 매뉴얼", "task": "temporal", "priority": "latency"}
+    rec = client.post(f"{base}/recommendations", json=body).json()["data"]
+    assert rec["design"]["task"] == "temporal"
+    assert rec["design"]["classification"] == "explicit"
+    assert rec["recommended"] == "fast"
