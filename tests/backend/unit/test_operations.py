@@ -235,3 +235,179 @@ def test_regression_from_real_evaluations(client: TestClient, app):
         ).status_code
         == 404
     )
+
+
+def test_postgres_remote_vector_matches_local(client: TestClient, app):
+    from rag_studio.storage import pg_vectors
+
+    if app.state.db.dialect != "postgresql":
+        pytest.skip("실제 pgvector 확장이 필요한 테스트")
+    pid = sample(client, app)
+    built = prepare(client, app, pid)
+    with app.state.db.session() as s:
+        row = s.get(IndexRow, built["index_id"])
+        assert row is not None
+        art = pipelines.load_artifacts(app.state.files, row)
+        pg_vectors.populate(s, app.state.files, pid, row.id, row.models)
+    for nid, local in art.dense.items():
+        remote = pg_vectors.RemoteIndex.from_index(local, app.state.db, pid, row.id, nid)
+        from rag_studio.runtime.dense import HashEmbedder
+
+        embedder = HashEmbedder()
+        left = local.search("연차 휴가", embedder, k=5)
+        right = remote.search("연차 휴가", embedder, k=5)
+        assert [v[0] for v in left] == [v[0] for v in right]
+        assert [v[1] for v in left] == pytest.approx([v[1] for v in right], abs=1e-5)
+
+
+def test_remote_import_auth_hash_idempotency_and_pgvector_query(client: TestClient, app, monkeypatch, tmp_path: Path):
+    """실제 DB/파일/검색, Blob 네트워크만 로컬 파일 SDK fixture로 대체한다."""
+    from contextlib import contextmanager
+
+    from rag_studio.api import owner_auth
+    from rag_studio.settings import Mode
+    from rag_studio.storage.files import BlobFileStore, LocalFileStore
+
+    if app.state.db.dialect != "postgresql":
+        pytest.skip("실제 pgvector 통합 검사")
+    pid = sample(client, app)
+    original = prepare(client, app, pid)
+    assert original["status"] == "ok"
+    raw = client.post(f"/api/v1/projects/{pid}:export-project").content
+    fs = LocalFileStore(tmp_path / "blob-fixture")
+
+    class Missing(Exception):
+        pass
+
+    def unpack(key):
+        _, project, rel = key.split("/", 2)
+        return project, rel
+
+    def put(key, value, **kwargs):
+        assert kwargs["access"] == "private"
+        fs.put(*unpack(key), value)
+        return SimpleNamespace(pathname=key)
+
+    @contextmanager
+    def stream(key, **kwargs):
+        assert kwargs["access"] == "private"
+        try:
+            yield [fs.get(*unpack(key))]
+        except FileNotFoundError as exc:
+            raise Missing() from exc
+
+    def head(key):
+        if not fs.exists(*unpack(key)):
+            raise Missing()
+
+    def delete(key):
+        fs.delete(*unpack(key))
+
+    def init_blob(self, token=None, db=None):
+        self.db = db
+        self.sdk = SimpleNamespace(
+            put_blob=put,
+            stream_blob=stream,
+            head_blob=head,
+            delete_blob=delete,
+            BlobError=RuntimeError,
+            BlobNotFoundError=Missing,
+        )
+
+    monkeypatch.setattr(BlobFileStore, "__init__", init_blob)
+    import importlib
+
+    argon = importlib.import_module("argon2")
+    password = "fixture" + "-transfer"
+    monkeypatch.setenv("OWNER_PASSWORD_HASH", argon.PasswordHasher().hash(password))
+    monkeypatch.setenv("UPLOAD_SIGNING_SECRET", "fixture" * 6)
+    remote = create_app(
+        Settings(
+            mode=Mode.VERCEL,
+            data_dir=tmp_path / "remote",
+            database_url=app.state.settings.database_url,
+            run_worker=False,
+        )
+    )
+    with TestClient(remote, base_url="https://studio.test") as rc:
+        assert rc.get("/api/v1/projects").status_code == 401
+        headers = {"Origin": "https://studio.test"}
+        assert rc.post("/api/v1/auth/session", json={"password": password}, headers=headers).is_success
+        headers["X-CSRF-Token"] = rc.cookies[owner_auth.CSRF]
+        slot = data(
+            rc.post(
+                "/api/v1/remote/import/slot",
+                headers=headers,
+                json={"size": len(raw), "sha256": project_archive.sha(raw)},
+            )
+        )
+        ticket = slot["ticket"]
+        endpoint = f"/api/v1/remote/import/{ticket}:finish"
+        assert rc.post(endpoint, headers=headers).status_code == 409
+        fs.put("system", f"imports/{ticket}.rsproj", b"tampered")
+        assert rc.post(endpoint, headers=headers).status_code == 422
+        fs.put("system", f"imports/{ticket}.rsproj", raw)
+        copied = data(rc.post(endpoint, headers=headers))
+        assert data(rc.post(endpoint, headers=headers)) == copied
+        new = copied["project_id"]
+        assert new != pid and copied["archive_sha256"] == project_archive.sha(raw)
+        assert len(data(rc.get("/api/v1/projects"))) == 2
+        out = data(
+            rc.post(
+                f"/api/v1/projects/{new}/pipelines/default:dry-run", headers=headers, json={"question": "연차 휴가"}
+            )
+        )
+        assert out["status"] == "ok"
+        for a, b in zip(original["stages"], out["stages"], strict=True):
+            assert [(c["rank"], c["text"]) for c in a["candidates"]] == [
+                (c["rank"], c["text"]) for c in b["candidates"]
+            ]
+            assert [c["score"] for c in a["candidates"]] == pytest.approx(
+                [c["score"] for c in b["candidates"]], abs=1e-5
+            )
+        assert rc.post(endpoint, headers={"Origin": "https://studio.test"}).status_code == 403
+
+
+def test_stage_lightweight_model_validates_hash_and_copies_only_required(tmp_path: Path):
+    root = tmp_path / "models"
+    source = root / model_library.MODEL
+    entries = {}
+    for name in model_library.FILES:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"explicit staging fixture")
+        entries[name] = {"size": path.stat().st_size, "sha256": model_library.digest(path)}
+    manifest = {"revision": "b" * 40, "files": entries}
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "unrelated.txt").write_text("not a model artifact")
+    dest = tmp_path / "bundled"
+    assert model_library.stage_bundled(root, dest) == manifest
+    assert model_library.installed(dest, verify=True) == manifest
+    assert not (dest / model_library.MODEL / "unrelated.txt").exists()
+    (source / model_library.FILES[0]).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA-256"):
+        model_library.stage_bundled(root, tmp_path / "bad")
+
+
+def test_remote_metadata_backup_recovers_new_local_database_and_query(client: TestClient, app, tmp_path: Path):
+    from rag_studio.application import deployment, recovery
+
+    if app.state.db.dialect != "postgresql":
+        pytest.skip("실제 PostgreSQL 논리 백업")
+    pid = sample(client, app)
+    original = prepare(client, app, pid)
+    assert original["status"] == "ok"
+    backup = deployment.dump(app.state.db, app.state.files)
+    target = tmp_path / "recovered"
+    result = recovery.recover_local(app.state.files, target)
+    assert result["projects"] == 1 and result["backup_sha256"] == backup["sha256"]
+    local = create_app(Settings(data_dir=target, static_dir=tmp_path, run_worker=False))
+    with TestClient(local) as recovered:
+        out = data(recovered.post(f"/api/v1/projects/{pid}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
+        assert out["status"] == "ok"
+        assert [[(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in out["stages"]] == [
+            [(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in original["stages"]
+        ]
+        with pytest.raises(ValueError, match="새 복구 폴더"):
+            recovery.recover_local(app.state.files, target)
+    assert data(client.get(f"/api/v1/projects/{pid}"))["id"] == pid

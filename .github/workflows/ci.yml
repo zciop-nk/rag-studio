@@ -28,10 +28,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pyright
-      - run: uv run pytest
+      - run: uv pip install argon2-cffi==25.1.0
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync pyright
+      - run: uv run --no-sync pytest
 
   backend-postgres:
     name: 백엔드 (ubuntu, Postgres + pgvector)
@@ -56,7 +57,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv pip install argon2-cffi==25.1.0
+      - run: uv run --no-sync pytest
 
   frontend:
     name: 프론트 (${{ matrix.os }})
@@ -88,6 +90,13 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+        working-directory: .
+      - run: uv run --no-sync python scripts/local_smoke.py
+        working-directory: .
 
   e2e:
     name: E2E (ubuntu, 실제 백엔드 + axe + 3폭 스크린샷)

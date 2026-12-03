@@ -73,8 +73,8 @@ def database(db: Database, check: bool = False) -> dict[str, Any]:
         "journal_mode": wal,
         "integrity_ok": ok,
         "vector_extension": vector,
-        "vector_backend": "numpy",
-        "supported_backends": ["numpy"],
+        "vector_backend": "pgvector" if db.remote and vector else "numpy",
+        "supported_backends": ["pgvector"] if db.remote and vector else ["numpy"],
     }
 
 

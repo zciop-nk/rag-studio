@@ -213,6 +213,8 @@ SAMPLE_PKG = "rag_studio.samples"
 
 def create_sample(s: Session, files: FileStore | None) -> Project:
     """샘플 프로젝트: 합성 사내 규정 문서 6개 + 평가 질문 20개(앱 번들). 명시적으로 눌렀을 때만 만든다."""
+    if s.info.get("remote"):
+        raise DomainError("REMOTE_LOCAL_REQUIRED", "샘플은 로컬에서 만든 뒤 가져오세요", status_code=409)
     p = create_project(
         s, files, ProjectCreate(name="샘플 · 가상 사내 규정", modes=["build"], language="ko"), is_sample=True
     )

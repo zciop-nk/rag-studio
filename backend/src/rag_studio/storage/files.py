@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Any, Protocol
 
 PID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
@@ -98,13 +99,68 @@ class LocalFileStore:
 
 
 class BlobFileStore:
-    """Vercel Blob 어댑터 자리. 실제 연결은 STEP 14(소유자 Vercel 계정 연결 후).
+    """공식 Vercel Blob SDK의 private 저장소 전용 어댑터.
 
-    가짜 동작을 하지 않도록 토큰이 없으면 즉시 NotConfiguredError를 낸다.
+    외부 URL을 입력받지 않고 프로젝트 범위 경로만 SDK에 전달한다.
     """
 
-    def __init__(self, token: str | None = None) -> None:
-        self.token = token or os.environ.get("BLOB_READ_WRITE_TOKEN")
-        if not self.token:
-            raise NotConfiguredError("Vercel Blob 토큰(BLOB_READ_WRITE_TOKEN)이 없어요 — STEP 14에서 연결합니다")
-        raise NotConfiguredError("Vercel Blob 어댑터는 STEP 14에서 구현합니다")
+    MAX_BYTES = 256 * 1024 * 1024
+
+    def __init__(self, token: str | None = None, db: Any = None) -> None:
+        configured = os.environ.get("BLOB_READ_WRITE_TOKEN")
+        if not configured or (token is not None and token != configured):
+            raise NotConfiguredError("Private Blob의 BLOB_READ_WRITE_TOKEN을 설정하세요")
+        self.sdk: Any = importlib.import_module("vercel.blob.sync")
+        self.db = db
+
+    def put(self, pid: str, rel: str, data: bytes) -> str:
+        key = project_key(pid, rel)
+        if len(data) > self.MAX_BYTES:
+            raise StorageError("파일 크기 상한을 초과했어요")
+        try:
+            result = self.sdk.put_blob(
+                key, data, access="private", allow_overwrite=True, content_type="application/octet-stream"
+            )
+        except self.sdk.BlobError as e:
+            raise StorageError("Private Blob 저장 실패") from e
+        if result.pathname != key:
+            raise StorageError("Blob 경로 불일치")
+        return key
+
+    def get(self, pid: str, rel: str) -> bytes:
+        key = project_key(pid, rel)
+        out = bytearray()
+        try:
+            with self.sdk.stream_blob(key, access="private") as stream:
+                for chunk in stream:
+                    out.extend(chunk)
+                    if len(out) > self.MAX_BYTES:
+                        raise StorageError("파일 크기 상한을 초과했어요")
+        except self.sdk.BlobNotFoundError as e:
+            raise FileNotFoundError("Blob 파일이 없어요") from e
+        except self.sdk.BlobError as e:
+            raise StorageError("Private Blob 읽기 실패") from e
+        return bytes(out)
+
+    def exists(self, pid: str, rel: str) -> bool:
+        try:
+            self.sdk.head_blob(project_key(pid, rel))
+            return True
+        except self.sdk.BlobNotFoundError:
+            return False
+
+    def delete(self, pid: str, rel: str) -> None:
+        self.sdk.delete_blob(project_key(pid, rel))
+
+    def list(self, pid: str, prefix: str = "") -> list[str]:
+        base = project_key(pid, "_").removesuffix("_")
+        if prefix:
+            project_key(pid, prefix.rstrip("/"))
+        return sorted(
+            item.pathname.removeprefix(base)
+            for item in self.sdk.query_blobs(prefix=base + prefix)
+            if item.pathname.startswith(base + prefix)
+        )
+
+    def usage_bytes(self) -> int:
+        return sum(int(item.size) for item in self.sdk.query_blobs())

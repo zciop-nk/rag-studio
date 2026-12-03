@@ -52,6 +52,8 @@ def model_root(request: Request) -> Path:
 
 @router.get("/models")
 def list_models(s: DB, request: Request) -> dict[str, Any]:
+    if s.info.get("remote"):
+        return {"data": {**models.info(s, models.bundled_root()), "read_only": True}}
     return {"data": models.info(s, model_root(request))}
 
 
@@ -68,7 +70,8 @@ def download(mid: Literal["onnx.e5_small_q8"], body: Confirm, s: DB, request: Re
 @router.post("/models/{mid}:verify")
 def verify(mid: Literal["onnx.e5_small_q8"], s: DB, request: Request) -> dict[str, Any]:
     with model_lock:
-        return {"data": {"valid": models.installed(model_root(request), verify=True) is not None}}
+        root = models.bundled_root() if s.info.get("remote") else model_root(request)
+        return {"data": {"valid": models.installed(root, verify=True) is not None}}
 
 
 @router.delete("/models/{mid}")
@@ -171,7 +174,12 @@ def restore(bid: str, body: Confirm, request: Request) -> dict[str, Any]:
 
 @router.post("/projects/{pid}:export-project")
 def export_project(pid: str, s: DB, request: Request) -> Response:
-    raw = archive.capture(s, local(request), pid)
+    fs = request.app.state.files
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소를 연결하세요", status_code=503)
+    if s.info.get("remote"):
+        raise DomainError("REMOTE_EXPORT_UNSUPPORTED", "원격 대용량 다운로드는 아직 지원하지 않아요", status_code=409)
+    raw = archive.capture(s, fs, pid)
     return Response(
         raw, media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{pid}.rsproj"'}
     )

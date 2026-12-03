@@ -1,22 +1,24 @@
-# RAG Studio 로컬 설치·실행 (Windows). 명령 1회: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
-# 필요: uv (https://docs.astral.sh/uv/), Node LTS. pnpm이 없으면 npm으로 설치한다.
+# Windows 로컬 설치·실행. 외부 계정 없이 SQLite + 로컬 저장소 사용.
+param([switch]$NoBrowser, [int]$Port = 8765)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
-    Write-Error "uv가 없어요. https://docs.astral.sh/uv/ 에서 설치한 뒤 다시 실행하세요."
+    throw "uv를 설치하세요: https://docs.astral.sh/uv/"
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Error "Node.js가 없어요. https://nodejs.org 에서 LTS를 설치한 뒤 다시 실행하세요."
+    throw "Node.js LTS를 설치하세요: https://nodejs.org/"
 }
 if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
-    npm install -g pnpm@9
+    throw "pnpm 9를 설치하세요: npm install -g pnpm@9"
 }
-
 uv sync --locked
+if ($LASTEXITCODE -ne 0) { throw "Python 설치 실패" }
 Push-Location frontend
-pnpm install --frozen-lockfile
-pnpm build
-Pop-Location
-
-uv run rag-studio
+try {
+    pnpm install --frozen-lockfile
+    if ($LASTEXITCODE -ne 0) { throw "프론트 설치 실패" }
+    pnpm build
+    if ($LASTEXITCODE -ne 0) { throw "프론트 빌드 실패" }
+} finally { Pop-Location }
+& "$PSScriptRoot\start-local.ps1" -NoBrowser:$NoBrowser -Port $Port

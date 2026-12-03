@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { NavLink, Outlet, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, type Project } from "../api/client";
+import { OwnerGate } from "./OwnerGate";
 import { CommandPalette } from "./CommandPalette";
 
 interface NavItem {
@@ -58,6 +59,10 @@ function Item({ to, label, step, end }: NavItem & { end?: boolean }) {
 }
 
 export function AppShell({ children }: { children?: ReactNode }) {
+  return <OwnerGate><DesktopShell>{children}</DesktopShell></OwnerGate>;
+}
+
+function DesktopShell({ children }: { children?: ReactNode }) {
   const { pid } = useParams();
   const project = useQuery({
     queryKey: ["project", pid],

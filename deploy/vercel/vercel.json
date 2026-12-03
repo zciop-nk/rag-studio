@@ -2,6 +2,32 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "cd frontend && pnpm install --frozen-lockfile && pnpm build",
   "outputDirectory": "frontend/dist",
-  "rewrites": [{ "source": "/api/(.*)", "destination": "/api/index" }],
-  "crons": [{ "path": "/api/v1/backups:cron", "schedule": "0 18 * * *" }]
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300
+    },
+    "api/blob-sign.mjs": {
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/blob-sign",
+      "destination": "/api/blob-sign.mjs"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!api/|assets/).*)",
+      "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/backups:cron",
+      "schedule": "0 18 * * *"
+    }
+  ]
 }

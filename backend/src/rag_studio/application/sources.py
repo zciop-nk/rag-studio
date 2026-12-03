@@ -88,6 +88,8 @@ def upload(s: Session, files: FileStore, pid: str, filename: str, data: bytes) -
 
 
 def upload_many(s: Session, files: FileStore, pid: str, items: list[tuple[str, bytes]]) -> dict[str, Any]:
+    if s.info.get("remote"):
+        raise DomainError("REMOTE_LOCAL_REQUIRED", "자료는 로컬에서 파싱한 뒤 가져오세요", status_code=409)
     results = [upload(s, files, pid, n, d) for n, d in items]
     accepted = [r["revision_id"] for r in results if r["status"] == "accepted"]
     job = jobs.submit(s, pid, "ingest", {"revision_ids": accepted}) if accepted else None

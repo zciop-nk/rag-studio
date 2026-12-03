@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@
 import { api, errorMessage, type BudgetSettings, type GeneralSettings, type SecuritySettings, type Usage } from "../api/client";
 import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { useToast } from "../components/Toast";
+import { DeploySettings } from "./DeploySettings";
 import { ModelsSettings } from "./ModelsSettings";
 import { OperationsSettings } from "./OperationsSettings";
 import { DefaultTemplatePanel } from "./TemplatesPage";
@@ -20,7 +21,7 @@ const SECTIONS: { key: string; label: string; step?: string }[] = [
   { key: "storage", label: "저장소·백업" },
   { key: "security", label: "보안·개인정보" },
   { key: "system", label: "시스템 정보" },
-  { key: "deploy", label: "배포·접근", step: "STEP 14" },
+  { key: "deploy", label: "배포·접근" },
 ];
 
 export function AppSettings() {
@@ -51,12 +52,13 @@ export function AppSettings() {
         </nav>
         <div className="settings__panel">
           {section === "general" && <General />}
+          {section === "deploy" && <DeploySettings />}
           {section === "budget" && <Budget />}
           {section === "security" && <Security />}
           {section === "models" && <ModelsSettings />}
           {section === "pipeline" && <DefaultTemplatePanel />}
           {["library", "database", "compute", "storage", "system"].includes(section) && <OperationsSettings key={section} section={section} />}
-          {!["general", "budget", "security", "models", "library", "database", "compute", "storage", "system", "pipeline"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
+          {!["general", "budget", "security", "models", "library", "database", "compute", "storage", "system", "pipeline", "deploy"].includes(section) && <Notice>이 설정 영역은 아직 제공하지 않아요.</Notice>}
         </div>
       </div>
     </div>

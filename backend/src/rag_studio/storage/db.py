@@ -135,14 +135,16 @@ def make_engine(url: str) -> Engine:
 
 
 class Database:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, remote: bool = False) -> None:
         self.url = url
+        self.remote = remote
         self.engine = make_engine(url)
         self._session = sessionmaker(self.engine, expire_on_commit=False)
 
     @contextmanager
     def session(self) -> Iterator[Session]:
         s = self._session()
+        s.info["remote"] = self.remote
         try:
             yield s
             s.commit()
@@ -155,3 +157,35 @@ class Database:
     @property
     def dialect(self) -> str:
         return self.engine.dialect.name
+
+
+class OwnerSession(Base):
+    """원본 세션/CSRF 토큰을 저장하지 않는다."""
+
+    __tablename__ = "owner_sessions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    csrf_digest: Mapped[str] = mapped_column(String(64))
+    device: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthGate(Base):
+    """단일 소유자 전체 실패 횟수: 여러 IP/인스턴스에서도 동일하게 잠근다."""
+
+    __tablename__ = "auth_gate"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthEvent(Base):
+    __tablename__ = "auth_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

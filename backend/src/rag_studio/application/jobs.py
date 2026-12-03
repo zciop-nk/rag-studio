@@ -112,6 +112,12 @@ def handler(kind: str) -> Callable[[Handler], Handler]:
 
 
 def submit(s: Session, project_id: str, kind: str, params: dict[str, Any], retry_of: str | None = None) -> Job:
+    if s.info.get("remote") and kind != "evaluation.run":
+        raise DomainError(
+            "REMOTE_LOCAL_REQUIRED",
+            "이 작업은 현재 로컬에서 실행한 뒤 .rsproj로 가져오세요",
+            status_code=409,
+        )
     if kind not in HANDLERS:
         raise DomainError("JOB_KIND_UNKNOWN", f"알 수 없는 작업 종류: {kind}", status_code=422)
     job = Job(
@@ -140,7 +146,12 @@ def get_job(s: Session, job_id: str, project_id: str | None = None) -> Job:
 
 
 def cancel(s: Session, job_id: str) -> Job:
-    j = get_job(s, job_id)
+    if s.info.get("remote"):
+        j = s.scalar(select(Job).where(Job.id == job_id).with_for_update())
+        if j is None:
+            raise NotFoundError("작업")
+    else:
+        j = get_job(s, job_id)
     if j.status == "queued":
         j.status, j.ended_at = "cancelled", now()
         s.add(JobEvent(job_id=j.id, project_id=j.project_id, type="status", message="cancelled"))

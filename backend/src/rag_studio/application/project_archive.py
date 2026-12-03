@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from ..runtime.chunking import ChunkConfig
 from ..runtime.dense import index_from_bytes, index_to_bytes
 from ..secret_patterns import PATTERNS
 from ..storage.db import Base, Database
-from ..storage.files import LocalFileStore, StorageError, project_key
+from ..storage.files import BlobFileStore, FileStore, LocalFileStore, StorageError, project_key
 from . import jobs, model_library, projects, snapshots
 
 MAX_ARCHIVE = 256 * 1024 * 1024
@@ -71,7 +72,7 @@ def rows_of(s: Session, pid: str) -> dict[str, list[dict[str, Any]]]:
     return result
 
 
-def capture(s: Session, store: LocalFileStore, pid: str) -> bytes:
+def capture(s: Session, store: FileStore, pid: str) -> bytes:
     rows = rows_of(s, pid)
     raw = encode(rows)
     if any(p.search(raw.decode()) for p in PATTERNS.values()):
@@ -274,7 +275,7 @@ def _rewrite(rows: dict[str, list[dict[str, Any]]], mapping: dict[str, str]) -> 
     return rewritten
 
 
-def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str, Any]:
+def import_project(db: Database, store: FileStore, raw: bytes, session: Session | None = None) -> dict[str, Any]:
     m, rows, files = read(raw)
     old_pid = m["project_id"]
     pid = projects.new_project_id()
@@ -289,21 +290,26 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                     if old in mapping:
                         raise DomainError("ARCHIVE_INVALID", "중복 레코드 ID예요", status_code=422)
                     mapping[old] = jobs.new_id(old.split("_", 1)[0][:10])
-    dest = store.root / "projects" / pid
+    dest = store.root / "projects" / pid if isinstance(store, LocalFileStore) else None
     installed = False
+    uploaded: list[str] = []
     try:
         rewritten = _rewrite(rows, mapping)
-        local_model = model_library.installed(store.root / "models")
+        model_root = store.root / "models" if isinstance(store, LocalFileStore) else model_library.bundled_root()
+        local_model = model_library.installed(model_root, verify=True)
         for idx in rewritten["indexes"]:
             models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
             if (
-                idx["status"] == "ready"
+                idx["status"] in ("ready", "model_missing")
                 and models
                 and (not local_model or any(x.get("revision") != local_model["revision"] for x in models))
             ):
                 idx["status"] = "model_missing"
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".restore-") as temp:
+            elif idx["status"] == "model_missing" and models and local_model:
+                idx["status"] = "ready"
+        if dest is not None:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent if dest else None, prefix=".restore-") as temp:
             stage = Path(temp) / "project"
             stage.mkdir()
             chunk_ids = {row["id"] for row in rows["chunks"]}
@@ -348,7 +354,7 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                 target = stage / new_rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-            with db.session() as s:
+            with db.session() if session is None else nullcontext(session) as s:
                 # 선언되지 않은 참조가 기존 타 프로젝트의 레코드를 가리키면 가져오지 않는다.
                 foreign_ids = set()
                 for t in tables():
@@ -381,14 +387,33 @@ def import_project(db: Database, store: LocalFileStore, raw: bytes) -> dict[str,
                             if col.primary_key and col.autoincrement is True and isinstance(col.type, Integer):
                                 row.pop(col.name)
                         s.execute(t.insert().values(**row))
-                if dest.exists():
-                    raise ValueError("destination")
-                stage.rename(dest)
-                installed = True
+                if dest is not None:
+                    if dest.exists():
+                        raise ValueError("destination")
+                    stage.rename(dest)
+                    installed = True
+                else:
+                    for path in sorted(stage.rglob("*")):
+                        if path.is_file():
+                            rel = path.relative_to(stage).as_posix()
+                            uploaded.append(rel)
+                            store.put(pid, rel, path.read_bytes())
+                    if isinstance(store, BlobFileStore):
+                        from ..storage import pg_vectors
+
+                        for idx in rewritten["indexes"]:
+                            if idx["status"] in ("ready", "model_missing"):
+                                pg_vectors.populate(s, store, pid, idx["id"], idx["models"])
         return {"project_id": pid, "source_project_id": old_pid, "archive_sha256": sha(raw)}
     except Exception as e:
-        if installed:
+        if installed and dest is not None:
             shutil.rmtree(dest, ignore_errors=True)
+        for rel in uploaded:
+            try:
+                store.delete(pid, rel)
+            except Exception:
+                # DB 프로젝트는 롤백된다. 삭제 실패 파일은 다음 운영 점검에서 처리한다.
+                continue
         if isinstance(e, DomainError):
             raise
         raise DomainError(
