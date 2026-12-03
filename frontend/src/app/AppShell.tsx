@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { NavLink, Outlet, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useIsFetching, useQuery } from "@tanstack/react-query";
 import { api, type Project } from "../api/client";
 import { OwnerGate } from "./OwnerGate";
 import { CommandPalette } from "./CommandPalette";
@@ -65,6 +65,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
 
 function DesktopShell({ children }: { children?: ReactNode }) {
   const { pid } = useParams();
+  const initialFetches = useIsFetching({ predicate: (query) => query.state.status === "pending" });
   const project = useQuery({
     queryKey: ["project", pid],
     queryFn: () => api.get<Project>(`/projects/${pid}`),
@@ -101,7 +102,7 @@ function DesktopShell({ children }: { children?: ReactNode }) {
           </nav>
         )}
       </aside>
-      <main className="shell__main" id="main" tabIndex={-1}>
+      <main className="shell__main" id="main" tabIndex={-1} aria-busy={initialFetches > 0}>
         {project.data?.is_sample && (
           <div className="sample-bar" role="note">
             샘플 데이터 — 직접 만든 가상 사내 규정이에요. 실제 회사·인물과 관계없어요.

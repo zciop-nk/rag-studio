@@ -26,6 +26,8 @@ async function setTheme(page: Page, theme: "light" | "dark" | "system") {
 }
 
 async function audit(page: Page, name: string, info: import("@playwright/test").TestInfo) {
+  await expect(page.locator("#main")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("main .spinner")).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   const result = await new AxeBuilder({ page }).analyze();
   const controls = await page.locator("button, a[href], input, select, textarea, [role=button], [role=radio]").evaluateAll((els) =>
@@ -39,7 +41,7 @@ async function audit(page: Page, name: string, info: import("@playwright/test").
   await info.attach(name + "-audit", { path: auditPath, contentType: "application/json" });
   await page.screenshot({ path: info.outputPath(name + ".png"), fullPage: true });
   expect(overflow, name + " 전체 화면 가로 넘침").toBeLessThanOrEqual(0);
-  expect(result.violations.filter(v => v.impact === "critical").map(v => v.id), name + " 치명 접근성").toEqual([]);
+  expect(result.violations.filter(v => v.impact === "critical" || v.impact === "serious").map(v => v.id), name + " 중대/치명 접근성").toEqual([]);
 }
 
 test("STEP15: 저장된 테마·시스템 변경·키보드 탐색·모달 닫기", async ({ page }) => {

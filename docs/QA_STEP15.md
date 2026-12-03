@@ -4,8 +4,8 @@
 
 ## 검수 범위
 - 기존 E2E 35개의 실제 데이터/버전/평가/실험/내보내기/복구/자유 DAG 흐름을 회귀 검사.
-- STEP15 신규: 테마 DB 저장 및 재접속·OS 설정 변화, skip link, 명령 모달 focus 복귀, radio 방향키 및 모드 전환 명세 보존. 라이트·다크 각 25 화면 진입 및 실제 DOM 제어 요소 목록/비활성/href, axe 결과(치명 차단), 가로 넘침, 스크린샷. Windows Chromium runner와 Linux Chromium에서 1920×1080/1,1536×864/1.25,1280×720/1.5 에뮬레이션. 실제 OS 배율·Edge·물리 기기와 동일한 검증으로 간주하지 않는다.
-- axe는 자동 검출 범위뿐. 모든 심각도 JSON을 남기고 P0(데이터 손실/보안/실행 불가), P1(핵심 과업 막힘/중대 접근성), P2(정렬/일관성) 분류. 이 문서에 실제 CI 결과가 들어오기 전 PASS 선언 금지.
+- STEP15 신규: 테마 DB 저장 및 재접속·OS 설정 변화, skip link, 명령 모달 focus 복귀, radio 방향키 및 모드 전환 명세 보존. 라이트·다크 각 25 화면 진입 및 실제 DOM 제어 요소 목록/비활성/href, axe 결과(중대·치명 차단), 가로 넘침, 스크린샷. Windows Chromium runner와 Linux Chromium에서 1920×1080/1,1536×864/1.25,1280×720/1.5 에뮬레이션. 실제 OS 배율·Edge·물리 기기와 동일한 검증으로 간주하지 않는다.
+- axe는 자동 검출 범위뿐. 모든 심각도 JSON을 남기고 P0(데이터 손실/보안/실행 불가), P1(핵심 과업 막힘/중대 접근성), P2(정렬/일관성) 분류. 아래는 수정 전 실제 CI 증거이며 신규 게이트 결과와 구분한다.
 - 모든 버튼 클릭을 자동 생성하는 대신 안전한 명시적 과업을 실행한다. 삭제/유료/외부 전송은 무차별 클릭 금지. DOM 인벤토리는 버튼 목록이며 작동률 분모나 100% 완료의 증거가 아니다.
 
 ## 18 상태 추적표 (증거 위치 / 현재 범위)
@@ -42,3 +42,8 @@ Windows 실제 디스플레이 100/125/150% 및 Edge/Chrome, Pretendard 차단/�
 
 ## 다음 STEP 위험
 Vercel 실배포·원격 색인/최적화·LLM·실제 모델·외부 전송은 별도. 깨끗한 Windows 실제 PC 및 독립 참가자 사용성 검증 전 정식 릴리스로 표현하지 않는다.
+
+## CI #150 실제 검수 (2026-12-03, c7d140a)
+- [CI 7/7](https://github.com/zciop-nk/rag-studio/actions/runs/47058169269), Linux E2E 38/38, Windows STEP15 3/3, 프론트 15/15, Windows SQLite 404 passed / 7 skipped, 로컬 smoke PASS.
+- [Windows 감사](https://github.com/zciop-nk/rag-studio/actions/runs/47058169269/artifacts/15695579213), [Linux 감사](https://github.com/zciop-nk/rag-studio/actions/runs/47058169269/artifacts/15695639284): 각각 68개 JSON(25화면×2 + 배율 18), critical 0, serious 2. 라이트 DB 및 보안 화면 성공 배지 #157F4F / #E5F3EC 대비 4.39:1 (4.5 미달). 그 외 기록된 위반 0.
+- 수정: 라이트 성공 토큰 #126D44, 다크 유지; 초기 query pending 및 spinner 해제 후 감사; serious/critical 모두 실패 게이트. 신규 CI 재검증 필요. 자동 검사 범위 밖 화면과 실기·사용성은 미측정.
