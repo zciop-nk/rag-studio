@@ -105,9 +105,18 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
         data = gzip.compress(raw, mtime=0)
         if len(data) > MAX_BACKUP:
             raise ValueError("백업 크기 상한 초과")
-        store.put(OPS, rel, data)
-        if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
-            raise ValueError("백업 해시 불일치")
+        # Only a verified generation may enter the retention list.
+        previous = {}
+        if store.exists(OPS, "backups/latest.json"):
+            previous = json.loads(store.get(OPS, "backups/latest.json"))
+        try:
+            store.put(OPS, rel, data)
+            if hashlib.sha256(store.get(OPS, rel)).hexdigest() != sha(data):
+                raise ValueError("백업 해시 불일치")
+        except Exception:
+            with suppress(Exception):
+                store.delete(OPS, rel)
+            raise
         meta = {
             "date": stamp,
             "path": rel,
@@ -116,11 +125,20 @@ def dump(db: Database, store: FileStore) -> dict[str, Any]:
             "kind": "logical_metadata",
             "restore_verified": False,
         }
-        # 새 파일의 해시 확인이 끝날 때까지 기존 latest와 백업 파일은 그대로 유지.
+        # Keep only previously verified generations in the retention manifest.
+        known = previous.get("generations", [previous.get("path")])
+        old_paths = [
+            path
+            for path in known
+            if isinstance(path, str) and re.fullmatch(r"backups/[0-9TZ-]+\.json\.gz", path) and path != rel
+        ]
+        generations = [rel, *dict.fromkeys(old_paths)]
+        meta["generations"] = generations[:3]
+        # If publishing latest fails, do not prune older generations.
         store.put(OPS, "backups/latest.json", encode(meta))
-        files = sorted(x for x in store.list(OPS, "backups/") if x.endswith(".json.gz") and x != rel)
-        for old in files[:-2]:
-            store.delete(OPS, old)
+        for old in generations[3:]:
+            with suppress(Exception):
+                store.delete(OPS, old)
         return meta
 
 

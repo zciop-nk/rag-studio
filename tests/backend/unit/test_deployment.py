@@ -140,6 +140,7 @@ def test_backup_failed_verification_preserves_previous(migrated_url: str, tmp_pa
         deployment.dump(db, store)
     assert json.loads(original_get("system", "backups/latest.json")) == previous
     assert deployment.sha(original_get("system", previous["path"])) == previous["sha256"]
+    assert [p for p in store.list("system", "backups/") if p.endswith(".json.gz")] == [previous["path"]]
 
 
 def test_remote_unsupported_ingest_does_not_write(migrated_url: str, tmp_path: Path):
@@ -157,3 +158,17 @@ def test_remote_unsupported_ingest_does_not_write(migrated_url: str, tmp_path: P
             projects.create_sample(s, store)
         assert err.value.code == "REMOTE_LOCAL_REQUIRED"
     assert not (tmp_path / "projects").exists()
+
+
+def test_backup_retention_keeps_three_verified_generations(migrated_url: str, tmp_path: Path):
+    from rag_studio.storage.files import LocalFileStore
+
+    db = Database(migrated_url)
+    if db.dialect != "postgresql":
+        pytest.skip("PostgreSQL 백업 세대 보관")
+    store = LocalFileStore(tmp_path)
+    history = [deployment.dump(db, store) for _ in range(4)]
+    assert history[-1]["generations"] == [item["path"] for item in reversed(history[1:])]
+    assert not store.exists("system", history[0]["path"])
+    for item in history[1:]:
+        assert deployment.sha(store.get("system", item["path"])) == item["sha256"]
