@@ -37,3 +37,7 @@
 ### 선택적 경량 ONNX 배포
 - 로컬 모델 라이브러리에서 설치·검증한 경우에만 `uv run python deploy/vercel/prepare.py ../rag-studio-vercel-stage --model-dir runtime/models`로 모델 파일 2개와 manifest를 스테이징할 수 있다. 150 MiB 모델 파일 상한 및 SHA-256 검증. 미지정 시 모델 없음, BM25 또는 명시적 Hash 테스트만 사용. 번들 내 모델이 있어도 실제 추론·전체 함수 500MB 크기는 아직 실측해야 한다. 앱 모델 UI는 원격에서 읽기 전용.
 - 모델 파일·OCR/PyTorch 계열은 Git에 추가하지 않는다. 배포 스테이징은 별도 폴더이며 `.env` 등을 넣지 않는다. 실제 Vercel 배포는 소유자 확인 필요.
+
+### 원격 메타데이터를 새 로컬 폴더로 복구
+- `uv run python deploy/vercel/recover_local.py ../rag-studio-recovered` (Private Blob SDK 추가 설치 및 소유자가 BLOB_READ_WRITE_TOKEN 설정한 환경). 기존 폴더/DB와 Blob을 변경하지 않는다. 최신 백업 SHA-256과 스키마·원문 해시·스냅샷·필수 색인 파일·SQLite 무결성을 검사하며 새 폴더에 복구한다. `RAG_STUDIO_DATA_DIR`에 해당 폴더를 지정하고 --local로 실행한다.
+- 원격 메타데이터 + 현재 Blob 파일에 기반하므로 삭제된 Blob의 과거 버전 및 색인 바이트의 과거 해시는 복구할 수 없다. 인증 세션 및 독립 실행 내보내기 패키지 제외, 설치 모델은 로컬에서 다시 준비, 기존 실행 이력은 재실행 금지. 전체 Neon 재해 복원과 실제 Blob 실연결은 별도 검증 필요.

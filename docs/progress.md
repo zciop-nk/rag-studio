@@ -49,3 +49,5 @@
 - STEP14 1차 CI 46846394376: Windows/Linux 프론트 및 토큰 검사 성공, SQLite 양 환경 Ruff 5건(정렬·context) 수정. DB 한도 미확인값은 —로 표시, 모바일 발급 세션의 변경 차단 유지. 최신 전체 CI 및 배포 계정 실검증 필요.
 
 - STEP14 CI 47040334524 7/7 통과. 로컬 우선 요청에 따라 명시적 --local(SQLite·loopback), 설치/재실행 PowerShell 분리 및 Windows/Linux 실제 UI/Worker/BM25/재시작 smoke를 추가. 실제 사용자 PC에서 실행한 것은 아니며 최신 CI 필요.
+
+- CI 47043037868: Windows/Linux 신규 LOCAL_SMOKE(실제 빌드 UI+SQLite+Worker+검색+재시작) 모두 성공, 프론트 각 14, PostgreSQL 408/1 skipped, E2E35, 비밀 검사 성공. SQLite Ruff format 1곳 수정. 경량 ONNX 선택 스테이징/해시 테스트, 원격 메타데이터→새 로컬 SQLite 복구/실제 질의 통합 테스트 추가. 실제 계정·전체 Neon 복구·300초 초과 실배포 등은 소유자 확인 필요. 최신 CI 재검증 중.

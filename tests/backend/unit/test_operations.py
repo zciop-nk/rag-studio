@@ -387,3 +387,29 @@ def test_stage_lightweight_model_validates_hash_and_copies_only_required(tmp_pat
     (source / model_library.FILES[0]).write_bytes(b"tampered")
     with pytest.raises(ValueError, match="SHA-256"):
         model_library.stage_bundled(root, tmp_path / "bad")
+
+
+def test_remote_metadata_backup_recovers_new_local_database_and_query(client: TestClient, app, tmp_path: Path):
+    from rag_studio.application import deployment, recovery
+
+    if app.state.db.dialect != "postgresql":
+        pytest.skip("실제 PostgreSQL 논리 백업")
+    pid = sample(client, app)
+    original = prepare(client, app, pid)
+    assert original["status"] == "ok"
+    backup = deployment.dump(app.state.db, app.state.files)
+    target = tmp_path / "recovered"
+    result = recovery.recover_local(app.state.files, target)
+    assert result["projects"] == 1 and result["backup_sha256"] == backup["sha256"]
+    local = create_app(Settings(data_dir=target, static_dir=tmp_path, run_worker=False))
+    with TestClient(local) as recovered:
+        out = data(recovered.post(f"/api/v1/projects/{pid}/pipelines/default:dry-run", json={"question": "연차 휴가"}))
+        assert out["status"] == "ok"
+        assert [
+            [(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in out["stages"]
+        ] == [
+            [(c["rank"], c["text"], c["score"]) for c in stage["candidates"]] for stage in original["stages"]
+        ]
+        with pytest.raises(ValueError, match="새 복구 폴더"):
+            recovery.recover_local(app.state.files, target)
+    assert data(client.get(f"/api/v1/projects/{pid}"))["id"] == pid
