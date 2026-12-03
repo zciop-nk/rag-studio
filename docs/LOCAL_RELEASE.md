@@ -28,3 +28,6 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 - 합성 문서 및 NASA 공개 숫자 파생 데이터만 자동 검증. 사내·팀 자료는 사용하지 않는다. [데이터·모델 카드](DATA_MODEL_CARDS.md).
 
 설치 시 manifest의 필수 파일 집합과 해시를 확인하고, uv.lock에서 내보낸 의존성 해시를 강제합니다. manifest는 파일 무결성 검사이며 배포자 인증 자체가 아니므로 신뢰하는 CI 출처를 확인하세요.
+
+## 설치본 브라우저 검수(개발/CI 전용)
+릴리스 smoke는 소스 서버가 아닌 설치 wheel 서버에 Chromium을 연결하여 JS/CSS/글꼴과 프로젝트 생성·자료 이동·DB 저장을 검사한다. 검수 환경에는 Node와 Playwright Chromium이 필요하다(실사용 설치에는 불필요). 프론트 폴더에서 `pnpm exec playwright install chromium` (Linux CI는 `--with-deps`) 후 smoke를 실행한다. 측정 결과는 release-smoke.json의 browser 항목에 저장한다.

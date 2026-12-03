@@ -254,6 +254,16 @@ def main(bundle: Path, report: Path) -> None:
                     health = wait(lambda: client.get("/api/v1/health").json()["data"])
                     assert health["mode"] == "local" and health["db"] == "sqlite"
                     assert "RAG Studio" in client.get("/").text
+                    browser_script = Path(__file__).resolve().parents[1] / "frontend" / "scripts" / "release_browser.mjs"
+                    browser = subprocess.run(
+                        ["node", str(browser_script), str(client.base_url)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=120,
+                    )
+                    record["browser"] = json.loads(browser.stdout)
                     record["domains"].append(run_domain(client, sample=True))
                     record["domains"].append(run_domain(client, sample=False))
             finally:
