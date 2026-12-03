@@ -100,7 +100,13 @@ def assessment_plan(pid: str, s: DB, body: AssessmentInput) -> dict[str, Any]:
 @router.post("/projects/{pid}/recommendations")
 def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
     rec = learning.recommend(
-        s, pid, body.snapshot_id, body.profile, body.purpose, body.task, body.priority,
+        s,
+        pid,
+        body.snapshot_id,
+        body.profile,
+        body.purpose,
+        body.task,
+        body.priority,
         k=body.assessment.k if body.assessment else 5,
     )
     if body.assessment is not None:

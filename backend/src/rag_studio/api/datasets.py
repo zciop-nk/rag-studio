@@ -205,6 +205,11 @@ def commit_questions(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str,
     return {"data": svc.import_rows(s, _fs(fs), pid, did, rows, official_split=body.get("official_split"))}
 
 
+@router.post("/projects/{pid}/datasets/{did}:generate-ai-preflight")
+def generate_ai_preflight(pid: str, did: str, s: DB, body: ai_questions.GenerateInput) -> dict[str, Any]:
+    return {"data": ai_questions.preflight(s, pid, did, body)}
+
+
 @router.post("/projects/{pid}/datasets/{did}:generate-ai")
 def generate_ai(pid: str, did: str, s: DB, fs: FS, body: ai_questions.GenerateInput) -> dict[str, Any]:
     return {"data": ai_questions.generate(s, _fs(fs), pid, did, body)}

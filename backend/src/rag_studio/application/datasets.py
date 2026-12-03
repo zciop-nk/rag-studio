@@ -515,6 +515,8 @@ def generate_questions(s: Session, pid: str, did: str, snapshot_id: str | None, 
     """스냅샷 청크에서 빈칸형 질문 초안을 만든다. origin=generated · draft라 검수 전에는 split·평가에서 빠진다."""
     d = get_dataset(s, pid, did)
     editable(d)
+    if d.split_policy == "official":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 평가셋은 질문 보완만 할 수 있어요", status_code=422)
     if not 1 <= count <= 200:
         raise DomainError("VALIDATION_ERROR", "생성 개수는 1~200개예요", status_code=422)
     if snapshot_id:
