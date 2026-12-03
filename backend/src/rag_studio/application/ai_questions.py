@@ -37,6 +37,7 @@ class GenerateInput(BaseModel):
     types: list[Kind] = Field(min_length=1, max_length=9)
     snapshot_id: str | None = None
     mode: Literal["generate", "enrich"] = "generate"
+    reuse_covered: bool = False
     confirm_cost: bool = False
     plan_hash: str | None = None
 
@@ -94,8 +95,7 @@ def _sample(rows: list[Chunk], purpose: str, prior: set[str], targets: list[Eval
     # 문서별 round-robin, 먼저 미사용 청크만 선택한다.
     for fresh in (True, False):
         queues = [
-            [c for c in group if (c.id not in prior) == fresh and c.id not in chosen]
-            for group in groups.values()
+            [c for c in group if (c.id not in prior) == fresh and c.id not in chosen] for group in groups.values()
         ]
         for i in range(max(map(len, queues), default=0)):
             for queue in queues:
@@ -157,10 +157,10 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
         if h.get("snapshot_id") == snap.id and h.get("mode") == "generate"
         for cid in h.get("sample_ids", [])
     }
-    if req.mode == "generate" and len(prior.intersection(c.id for c in rows)) == len(rows):
-        raise DomainError("COVERAGE_COMPLETE", "이 스냅샷의 모든 청크를 이미 전송했어요. 새 평가셋에서 다시 검증하세요")
+    if req.mode == "generate" and not req.reuse_covered and len(prior.intersection(c.id for c in rows)) == len(rows):
+        raise DomainError("COVERAGE_COMPLETE", "모든 청크를 전송했어요. 재사용을 선택한 뒤 다시 확인하세요")
     sample = _sample(rows, req.purpose, prior if req.mode == "generate" else set(), targets)
-    if req.mode == "generate":
+    if req.mode == "generate" and not req.reuse_covered:
         sample = [c for c in sample if c.id not in prior]
     types = list(dict.fromkeys(req.types))
     previous = Counter(c.qtype for c in cases if c.origin == "generated" and c.review_status != "excluded" and c.qtype)
@@ -205,6 +205,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
         },
     ]
     provider = budget.provider(s, req.provider_id)
+    price = budget.price_of(s, provider, req.model) if provider.paid else None
     digest = hashlib.sha256(
         json.dumps(
             {
@@ -212,6 +213,8 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
                 "snapshot": snap.id,
                 "provider": provider.model_dump(),
                 "model": req.model,
+                "reuse_covered": req.reuse_covered,
+                "price": price.model_dump() if price else None,
                 "messages": messages,
                 "history": len(d.generation_history),
                 "version": PROMPT_VERSION,
@@ -336,10 +339,13 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         counts[draft.type] = counts.get(draft.type, 0) + 1
         valid.append((draft, gold))
     groups = Counter(draft.turn_group for draft, _ in valid if draft.turn_group)
-    first = {}
+    first: dict[str, str] = {}
+    with_context: set[str] = set()
     for draft, _ in valid:
         if draft.turn_group:
             first.setdefault(draft.turn_group, draft.type)
+            if draft.type == "context":
+                with_context.add(draft.turn_group)
     group_ids: dict[str, str] = {}
     added = []
     actual: dict[str, int] = {}
@@ -347,7 +353,11 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         if (
             req.mode == "generate"
             and draft.turn_group
-            and (groups[draft.turn_group] < 2 or first[draft.turn_group] == "context")
+            and (
+                groups[draft.turn_group] < 2
+                or first[draft.turn_group] == "context"
+                or draft.turn_group not in with_context
+            )
         ):
             rejected += 1
             continue
@@ -388,6 +398,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         actual[draft.type] = actual.get(draft.type, 0) + 1
     record = {
         "mode": req.mode,
+        "reuse_covered": req.reuse_covered,
         "prompt_version": PROMPT_VERSION,
         "plan_hash": plan.digest,
         "snapshot_id": plan.snapshot.id,

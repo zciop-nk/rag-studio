@@ -115,3 +115,36 @@ test("P10: 평가셋 만들기 → CSV 가져오기(누락 행 보고) · P11: �
   await expect(page.getByText("잠긴 버전이에요.")).toBeVisible();
   await expect(page.getByRole("button", { name: "＋ 질문 추가" })).toBeDisabled();
 });
+
+
+test("STEP17: 공식 문항 파일 미리보기 및 AI 사전 확인", async ({ page }) => {
+  const base = `/api/v1/projects/${pid}`;
+  const ds = (await (await page.request.post(`${base}/datasets`, { data: { name: "공식 DEV 검증" } })).json()).data;
+  await page.goto(`/projects/${pid}/datasets?ds=${ds.id}`);
+  await page.getByRole("button", { name: "질문 가져오기" }).click();
+  const modal = page.getByRole("dialog");
+  await modal.getByLabel("문항 출처").selectOption("dev");
+  await modal.getByLabel("질문 원본 파일 (선택, 5MB)").setInputFiles({
+    name: "dev.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("1. 연차는 며칠인가요?\n2. 숙박비 한도는?"),
+  });
+  await modal.getByRole("button", { name: "변환 미리보기" }).click();
+  await expect(modal.getByText("변환 미리보기 · 2개")).toBeVisible();
+  expect((await (await page.request.get(`${base}/datasets/${ds.id}/cases`)).json()).data).toHaveLength(0);
+  await modal.getByRole("button", { name: "가져오기", exact: true }).click();
+  await expect(modal.getByText(/2개를 추가했어요/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/공식 평가셋 · 원본 ID/)).toBeVisible();
+  await page.getByRole("button", { name: "목적별 AI 질문 생성" }).click();
+  const ai = page.getByRole("dialog");
+  await ai.getByLabel("RAG 목적 및 평가 요구사항").fill("사내 규정 검증");
+  await expect(ai.getByRole("button", { name: "AI 문항 생성·보완" })).toBeDisabled();
+  await ai.getByRole("button", { name: "호출 조건 확인" }).click();
+  await expect(ai.getByText(/실행 조건 · 사전 확인/)).toBeVisible();
+  await expect(ai.getByText(/보완 2문항/)).toBeVisible();
+  await expect(ai.getByRole("button", { name: "AI 문항 생성·보완" })).toBeEnabled();
+  // 실제 외부 모델을 호출하지 않고 UI 승인 경계까지만 검증한다.
+  await axeCritical(page, "STEP17 AI 승인");
+  await page.keyboard.press("Escape");
+});

@@ -399,11 +399,12 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
   const [count, setCount] = useState(10);
   const [types, setTypes] = useState(["fact", "procedure", "comparison", "reasoning"]);
   const [confirm, setConfirm] = useState(false);
+  const [reuseCovered, setReuseCovered] = useState(false);
   const saved = useQuery({ queryKey: ["rag-brief", pid], enabled: open, queryFn: () => api.get<{ purpose: string; assessment?: { official_criteria?: string } } | null>(`/projects/${pid}/rag-brief`) });
   const purpose = purposeEdit ?? saved.data?.purpose ?? "";
   const providers = useQuery({ queryKey: ["question-providers"], enabled: open, queryFn: () => api.get<{ items: { id: string; kind: string; enabled: boolean }[] }>("/settings/providers") });
   const selected = providers.data?.items.find((p) => p.id === provider && p.enabled);
-  const request = { purpose, provider_id: provider, model, count, types, mode };
+  const request = { purpose, provider_id: provider, model, count, types, mode, reuse_covered: reuseCovered };
   const key = JSON.stringify(request);
   const plan = useMutation({ mutationFn: async () => ({ key, value: await api.post<AIPreflight>(`/projects/${pid}/datasets/${did}:generate-ai-preflight`, request) }), onSuccess: () => setConfirm(false) });
   const checked = plan.data?.key === key ? plan.data.value : null;
@@ -424,6 +425,7 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
     {providers.isError && <Notice tone="err">{errorMessage(providers.error)}</Notice>}
     <TextField id="ai-question-model" label="모델 이름" value={model} disabled={busy} onChange={(e) => { setModel(e.target.value); reset(); }} />
     <TextField id="ai-question-count" label="문항 수 (1~20)" type="number" min={1} max={20} value={count} disabled={busy} onChange={(e) => { setCount(Number(e.target.value)); reset(); }} />
+    {mode === "generate" && <label className="checkbox"><input type="checkbox" checked={reuseCovered} disabled={busy} onChange={(e) => { setReuseCovered(e.target.checked); reset(); }} />이미 사용한 청크도 다시 검증 (다른 질문 유형 생성)</label>}
     {mode === "generate" && <fieldset disabled={busy}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); reset(); }} />{QTYPE_LABEL[t]}</label>)}</div></fieldset>}
     <p className="field__hint">생성은 미사용 청크를 우선하며 한 번 최대 16개 청크·20문항이에요. 보완은 최대 8개 기존 질문이며 공식 test는 전송하지 않아요.</p>
     {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 청크 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>

@@ -35,7 +35,15 @@ SAFE_FILE = re.compile(
     r"|indexes/[\w-]+/(?:corpus\.json|[\w-]+\.(?:bm25\.json|sparse\.json|dense\.npz)))$"
 )
 TEXT_KEYS = {
-    "text", "question", "answer", "name", "note", "message", "reference_answer", "failure_reason", "external_id"
+    "text",
+    "question",
+    "answer",
+    "name",
+    "note",
+    "message",
+    "reference_answer",
+    "failure_reason",
+    "external_id",
 }
 
 

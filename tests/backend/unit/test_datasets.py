@@ -324,8 +324,13 @@ def test_ai_questions_grounding_and_review(client: TestClient, app, monkeypatch)
     assert len(cases) == 1 and cases[0]["review_status"] == "draft"
     assert cases[0]["origin"] == "generated"
     assert text_at(client, pid, cases[0]["gold_locators"][0]) == cases[0]["reference_answer"]
-    r = client.post(path + "-preflight", json=req | {"provider_id": "unknown"})
+    r = client.post(path + "-preflight", json=req | {"provider_id": "unknown", "reuse_covered": True})
     assert r.status_code == 422 and len(calls) == 1
+    second = client.post(path + "-preflight", json=req | {"reuse_covered": True})
+    assert second.is_success, second.text
+    assert second.json()["data"]["previously_sent"] == out["sampled_chunks"]
+    stale = client.post(path, json=req | {"reuse_covered": True})
+    assert stale.status_code == 409 and len(calls) == 1
 
 
 def test_official_dev_preserved_and_answer_only(client: TestClient, app):
@@ -419,3 +424,20 @@ def test_ai_enrich_preserves_original_and_grounding(client: TestClient, app, mon
     history = client.get(path).json()["data"]["generation_history"]
     assert history[-1]["mode"] == "enrich"
     assert history[-1]["model"] == "fixture"
+
+
+def test_generation_sampling_rotates_and_spreads_documents():
+    from types import SimpleNamespace
+
+    from rag_studio.application.ai_questions import _sample
+
+    rows = [
+        SimpleNamespace(id=f"{doc}-{i}", document_id=doc, text="프린터 매뉴얼", seq=i)
+        for doc in ("A", "B", "C")
+        for i in range(12)
+    ]
+    first = _sample(rows, "프린터", set(), [])
+    assert len(first) == 16 and len({c.document_id for c in first}) == 3
+    second = _sample(rows, "프린터", {c.id for c in first}, [])
+    assert len(second) == 16
+    assert not {c.id for c in first}.intersection(c.id for c in second)
