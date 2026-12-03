@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, File, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from ..application import learning, pipelines
+from ..adapters import parsers
+from ..application import learning, pipelines, sources
+from ..application.projects import get_project
 from ..errors import DomainError
+from ..runtime.assessment_plan import AssessmentInput, build_plan
 from .deps import db_session
 
 router = APIRouter(prefix="/api/v1", tags=["learning"])
@@ -20,6 +24,10 @@ class RecommendationInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     snapshot_id: str | None = None
     profile: Literal["unknown", "low", "normal"] = "unknown"
+    purpose: str = Field(default="", max_length=3000)
+    task: Literal["auto", "technical", "temporal", "conversation", "complex", "semantic", "general"] = "auto"
+    priority: Literal["balanced", "quality", "latency"] = "balanced"
+    assessment: AssessmentInput | None = None
 
 
 class CompareInput(RecommendationInput):
@@ -43,17 +51,98 @@ def insights(pid: str, s: DB, term: str, evaluation_id: str | None = None) -> di
     return {"data": learning.insights(s, pid, term, evaluation_id)}
 
 
+@router.post("/projects/{pid}/assessment:extract")
+def extract_assessment(pid: str, s: DB, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    """공고문을 검색 원문에 넣지 않고 사용자 검토용 텍스트로만 반환한다."""
+    get_project(s, pid)
+    name = sources.safe_name(file.filename or "unnamed")
+    data = file.file.read(5_000_001)
+    if len(data) > 5_000_000:
+        raise DomainError("FILE_TOO_LARGE", "공고문은 5MB까지 지원해요", status_code=413)
+    try:
+        kind = parsers.detect_kind(name, data)
+        parsed = parsers.parse(kind, data)
+    except parsers.ParseError as exc:
+        raise DomainError(exc.code, exc.message, status_code=422) from exc
+    if not parsed.text.strip():
+        raise DomainError("ASSESSMENT_EMPTY", "텍스트를 추출하지 못했어요. OCR 후 텍스트를 입력하세요", status_code=422)
+    return {
+        "data": {
+            "name": name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "text": parsed.text[:24000],
+            "truncated": len(parsed.text) > 24000,
+            "needs_ocr_pages": parsed.needs_ocr_pages,
+        }
+    }
+
+
+@router.get("/projects/{pid}/rag-brief")
+def get_brief(pid: str, s: DB) -> dict[str, Any]:
+    p = get_project(s, pid)
+    return {"data": (p.settings or {}).get("rag_brief")}
+
+
+@router.put("/projects/{pid}/rag-brief")
+def save_brief(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
+    p = get_project(s, pid)
+    brief = body.model_dump(mode="json", exclude={"snapshot_id", "profile"})
+    p.settings = {**(p.settings or {}), "rag_brief": brief}
+    return {"data": brief}
+
+
+@router.post("/projects/{pid}/assessment:plan")
+def assessment_plan(pid: str, s: DB, body: AssessmentInput) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": build_plan(body)}
+
+
+def _design_purpose(body: RecommendationInput) -> str:
+    # 공식 기준은 설계 신호로만 사용하며 공식 점수/준수 여부는 확정하지 않는다.
+    criteria = body.assessment.official_criteria if body.assessment else ""
+    return "\n".join(part for part in (body.purpose, criteria) if part)
+
+
 @router.post("/projects/{pid}/recommendations")
 def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any]:
-    return {"data": learning.recommend(s, pid, body.snapshot_id, body.profile)}
+    rec = learning.recommend(
+        s,
+        pid,
+        body.snapshot_id,
+        body.profile,
+        _design_purpose(body),
+        body.task,
+        body.priority,
+        k=body.assessment.k if body.assessment else 5,
+    )
+    if body.assessment is not None:
+        rec["assessment"] = build_plan(body.assessment)
+    return {"data": rec}
 
 
 @router.post("/projects/{pid}/recommendations:experiment", status_code=202)
 def compare_recommendations(pid: str, s: DB, body: CompareInput) -> dict[str, Any]:
-    rec = learning.recommend(s, pid, body.snapshot_id, body.profile)
+    rec = learning.recommend(
+        s,
+        pid,
+        body.snapshot_id,
+        body.profile,
+        _design_purpose(body),
+        body.task,
+        body.priority,
+        k=body.assessment.k if body.assessment else 5,
+    )
     return {
         "data": learning.prepare_experiment(
-            s, pid, body.dataset_id, body.split, rec["stats"]["snapshot_id"], rec["candidates"], "추천 구성 비교"
+            s,
+            pid,
+            body.dataset_id,
+            body.split,
+            rec["stats"]["snapshot_id"],
+            rec["candidates"],
+            "추천 구성 비교",
+            k=body.assessment.k if body.assessment else 5,
+            primary_metric=body.assessment.primary_metric if body.assessment else "ndcg",
         )
     }
 

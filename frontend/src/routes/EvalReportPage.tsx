@@ -24,7 +24,7 @@ export function denominators(m: MetricResultInfo): string {
   return parts.join(" · ");
 }
 
-type CaseFilter = "failed" | "all";
+type CaseFilter = "failed" | "all" | "answer_review";
 
 export function EvalReportPage() {
   const { pid = "", eid = "" } = useParams();
@@ -58,9 +58,11 @@ export function EvalReportPage() {
   const k = c?.k ?? 5;
   const failures = Object.entries(s.failures);
   const failedCases = (cases.data ?? []).filter((x) => x.confirmed_cause ?? x.cause);
-  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
+  const needsAnswerReview = (x: CaseResultInfo) => x.values.answer_exact_match?.status === "scored" && x.values.answer_exact_match.value === 0;
+  const answerReviewCases = (cases.data ?? []).filter(needsAnswerReview);
+  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : filter === "answer_review" ? needsAnswerReview(x) : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
   const firstFail = failedCases[0];
-  const tiles = ["ndcg", "recall", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
+  const tiles = (s.external ? ["answer_exact_match", "answer_char_f1", "recall", "abstention_accuracy"] : ["ndcg", "recall", "abstention_accuracy", "faithfulness_judge"]).filter((m) => s.metrics[m]);
   const base = `/projects/${pid}/evaluations/${eid}`;
 
   return (
@@ -77,7 +79,7 @@ export function EvalReportPage() {
         </div>
       </header>
 
-      {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요.</Notice>}
+      {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요. 문자열 일치·문자 F1은 표현 비교이며 사실 정확성·의미 동등성 검증은 아니에요.</Notice>}
       {s.final && <Notice tone="neutral">최종 평가 · test 사용 이력이 접수 시점에 고정되며 재실행할 수 없어요.</Notice>}
 
       {running && (
@@ -230,6 +232,7 @@ export function EvalReportPage() {
                 options={[
                   { value: "failed", label: `실패 ${failedCases.length}` },
                   { value: "all", label: `전체 ${cases.data?.length ?? 0}` },
+                  ...(s.metrics.answer_exact_match ? [{ value: "answer_review" as const, label: `답변 검토 ${answerReviewCases.length}` }] : []),
                 ]}
               />
             }
@@ -251,6 +254,7 @@ export function EvalReportPage() {
                     <th>ID</th>
                     <th>원인</th>
                     <th>Recall@{k}</th>
+                    {s.metrics.answer_exact_match && <th>정답 문자열</th>}
                     <th>답</th>
                   </tr>
                 </thead>
@@ -262,8 +266,9 @@ export function EvalReportPage() {
                           Q-{String(x.seq).padStart(3, "0")}
                         </Link>
                       </td>
-                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : <Badge tone="ok">통과</Badge>}</td>
+                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : needsAnswerReview(x) ? <Badge tone="warn">표현 검토</Badge> : s.external ? <Badge tone="neutral">원인 미확정</Badge> : <Badge tone="ok">통과</Badge>}</td>
                       <td>{x.values.recall ? (x.values.recall.status === "excluded" ? "제외" : x.values.recall.value?.toFixed(2) ?? "—") : "—"}</td>
+                      {s.metrics.answer_exact_match && <td>{x.values.answer_exact_match?.status === "scored" ? (x.values.answer_exact_match.value === 1 ? "일치" : "불일치") : x.values.answer_exact_match?.status === "failed" ? "실행 실패" : "—"}</td>}
                       <td className="muted">{x.answer_status ?? "—"}</td>
                     </tr>
                   ))}

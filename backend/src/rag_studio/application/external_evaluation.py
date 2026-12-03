@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..domain.schemas import AnswerStatus, ErrorBody, Locator, MetricStatus, MetricValue, Run, RunKind, RunStatus
 from ..domain.step09 import ConnectionInput, ExternalEvaluationInput, ImportInput, ResponseMapping, TestConnectionInput
 from ..errors import DomainError, NotFoundError
-from ..runtime import external
+from ..runtime import answer_metrics, external
 from ..runtime import metrics as M
 from ..storage.models_data import (
     CaseResultRow,
@@ -37,7 +37,7 @@ POLICY = {
     "EXTERNAL_KEY",
     "EXTERNAL_AUTH",
 }
-METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity"]
+METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS]
 
 
 def _error(code: str, message: str) -> DomainError:
@@ -216,6 +216,10 @@ def _record(
         abst = MetricValue(status=MetricStatus.SCORED, value=float(correct))
     values["abstention_accuracy"] = abst
     values["citation_validity"] = MetricValue(status=MetricStatus.UNSUPPORTED, reason="생성 입력 근거 없음")
+    if any(metric in ev.metrics for metric in answer_metrics.ANSWER_TEXT_METRICS):
+        values.update(
+            answer_metrics.text_values(data.get("answer"), case.reference_answer, case.answerable, status, error)
+        )
     rid = jobs.new_id("run")
     run = Run(
         run_id=rid,

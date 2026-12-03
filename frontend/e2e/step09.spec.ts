@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 // STEP 09: 실제 앱·실제 검색·JSONL. 외부 서버로 네트워크 요청하지 않는다.
@@ -96,7 +97,21 @@ test("P17: 미허용 연결 차단 → JSONL 결과 입력 → P13 N/A 표시", 
   await expect(page.getByText(/허용된 HTTPS 호스트의 경로만/)).toBeVisible();
   await expect(page.getByRole("button", { name: "다시 테스트" })).toBeDisabled();
   await expect(page.getByLabel("평가셋(잠긴 dev)")).toHaveValue(did);
-  await page.getByLabel("JSONL 결과").fill(JSON.stringify({ case_id: caseId, response: { answer: "오프라인 응답" } }));
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "검수된 dev 질문 JSONL 받기" }).click();
+  const download = await downloadPromise;
+  const downloadedPath = await download.path();
+  expect(downloadedPath).toBeTruthy();
+  const lines = (await readFile(downloadedPath!, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  expect(lines).toHaveLength(devCount);
+  expect(lines.some((line) => line.case_id === caseId)).toBe(true);
+  expect(lines.every((line) => Object.keys(line).sort().join(",") === "case_id,question")).toBe(true);
+  await page.getByLabel("외부 실행 결과 파일 (JSONL, 최대 1MB)").setInputFiles({
+    name: "results.jsonl",
+    mimeType: "application/x-ndjson",
+    buffer: Buffer.from(JSON.stringify({ case_id: caseId, response: { answer: "오프라인 응답" } })),
+  });
+  await expect(page.getByLabel("JSONL 결과")).toHaveValue(/오프라인 응답/);
   await verifyScreen(page, "P17");
   await page.getByRole("button", { name: "결과 가져오기·평가" }).click();
   await expect(page.getByRole("heading", { name: "평가 결과" })).toBeVisible();

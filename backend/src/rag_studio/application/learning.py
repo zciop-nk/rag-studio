@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
+from ..runtime import design_advisor
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
 from . import datasets, evaluations, experiments, jobs, pipelines
@@ -59,7 +60,7 @@ def insights(s: Session, pid: str, term: str, evaluation_id: str | None = None) 
     entry = concept(term)
     key = entry["key"]
     metric_ids = {m["id"] for m in evaluations.METRIC_CATALOG}
-    metric = key if key in metric_ids else METRIC_FOR.get(key)
+    metric = key if key in metric_ids or key in ("answer_exact_match", "answer_char_f1") else METRIC_FOR.get(key)
     if evaluation_id:
         ev = evaluations.get_evaluation(s, pid, evaluation_id)
     else:
@@ -214,8 +215,32 @@ def candidates_for(stats: dict[str, Any], profile: str) -> dict[str, Any]:
     }
 
 
-def recommend(s: Session, pid: str, snapshot_id: str | None, profile: str) -> dict[str, Any]:
-    return candidates_for(stats_of(s, pid, snapshot_id), profile)
+def recommend(
+    s: Session,
+    pid: str,
+    snapshot_id: str | None,
+    profile: str,
+    purpose: str = "",
+    task: str = "auto",
+    priority: str = "balanced",
+    k: int = 5,
+) -> dict[str, Any]:
+    result = candidates_for(stats_of(s, pid, snapshot_id), profile)
+    if purpose.strip() or task != "auto" or priority != "balanced":
+        result = design_advisor.adapt(result, purpose.strip(), task, priority)
+        for candidate in result["candidates"]:
+            if validate_spec(pipelines.parse_spec(candidate["spec"])):
+                raise DomainError("SPEC_INVALID", "목적별 구성 검증에 실패했어요", status_code=500)
+    for candidate in result["candidates"]:
+        for node in candidate["spec"]["nodes"]:
+            if node["type"] in ("retrieve.bm25", "retrieve.sparse"):
+                node["params"]["k"] = max(k, node["params"]["k"])
+            elif node["type"] in ("fuse.rrf", "rerank.lexical"):
+                node["params"]["top"] = max(k, node["params"]["top"])
+        candidate["rule_version"] = result["rule_version"]
+        if validate_spec(pipelines.parse_spec(candidate["spec"])):
+            raise DomainError("SPEC_INVALID", "검색 후보 수를 검증하지 못했어요", status_code=422)
+    return result
 
 
 def _local_only(raw: dict[str, Any]) -> bool:
@@ -252,7 +277,16 @@ def parameter_variants(raw: dict[str, Any], node_id: str, parameter: str) -> lis
 
 
 def prepare_experiment(
-    s: Session, pid: str, dataset_id: str, split: str, snapshot_id: str, candidates: list[dict[str, Any]], name: str
+    s: Session,
+    pid: str,
+    dataset_id: str,
+    split: str,
+    snapshot_id: str,
+    candidates: list[dict[str, Any]],
+    name: str,
+    *,
+    k: int = 5,
+    primary_metric: str = "ndcg",
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -264,7 +298,15 @@ def prepare_experiment(
     e = experiments.create(
         s,
         pid,
-        {"name": name, "dataset_id": d.id, "split": split, "snapshot_id": snapshot_id, "mode": "retrieve", "k": 5},
+        {
+            "name": name,
+            "dataset_id": d.id,
+            "split": split,
+            "snapshot_id": snapshot_id,
+            "mode": "retrieve",
+            "k": k,
+            "primary_metric": primary_metric,
+        },
     )
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
     vids = []
@@ -286,7 +328,7 @@ def prepare_experiment(
             spec=raw,
             config_hash=spec.config_hash(),
             offline_hash=spec.config_hash("offline"),
-            note=f"STEP 11 {candidate['label']} (규칙 v{RULE_VERSION})",
+            note=f"추천·설정 비교 {candidate['label']} (규칙 v{candidate.get('rule_version', RULE_VERSION)})",
         )
         s.add(v)
         s.flush()

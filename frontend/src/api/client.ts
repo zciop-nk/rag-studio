@@ -395,6 +395,8 @@ export interface DatasetInfo {
   frozen: boolean;
   parent_id: string | null;
   split_seed: number;
+  split_policy?: "internal" | "official";
+  generation_history?: { mode: string; model: string; sampled_chunks?: number; sample_ids: string[]; cost: number | null; created_at: string; by_type: Record<string, number> }[];
   created_at: string;
   frozen_at: string | null;
   case_count: number;
@@ -410,6 +412,9 @@ export interface EvalCaseItem {
   dataset_id: string;
   seq: number;
   question: string;
+  external_id?: string | null;
+  source_split?: SplitName | null;
+  answer_only?: boolean;
   answerable: boolean;
   gold_locators: Locator[];
   reference_answer: string | null;

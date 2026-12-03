@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs
+from rag_studio.runtime import llm
 from rag_studio.settings import Settings
 
 
@@ -258,3 +260,184 @@ def test_reviewed_case_demoted_when_gold_removed(client: TestClient, app):
     assert r.json()["data"]["added"] == 1
     last = client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"][-1]
     assert last["group_id"] == "conv1"
+
+
+def test_plain_question_import_and_original_json(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    r = client.post(f"{base}:import-questions", json={"text": "1. 연차는?\n2. 출장비는?", "format": "text"})
+    assert r.is_success, r.text
+    assert r.json()["data"]["added"] == 2
+    r = client.post(
+        f"{base}:import-question-file",
+        files={"file": ("questions.json", '{"questions":[{"query":"휴가는?","answer":"15일"}]}'.encode())},
+    )
+    assert r.is_success, r.text
+    cases = client.get(f"{base}/cases").json()["data"]
+    assert [c["question"] for c in cases] == ["연차는?", "출장비는?", "휴가는?"]
+    assert cases[-1]["reference_answer"] == "15일"
+    assert all(c["review_status"] == "draft" for c in cases)
+    assert all(not c["gold_locators"] for c in cases)
+
+
+def test_ai_questions_grounding_and_review(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    calls = []
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        calls.append(payload)
+        chunk = payload["sources"][0]
+        quote = chunk["text"][:20]
+        valid = {
+            "question": "자료의 첫 부분에 무엇이 쓰여 있나요?",
+            "reference_answer": quote,
+            "type": "fact",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": quote}],
+        }
+        invalid = {
+            **valid,
+            "question": "위조 근거",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": "원문에 절대로 없는 위조 인용 123XYZ"}],
+        }
+        return llm.LLMReply(json.dumps([valid, invalid], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {"purpose": "규정 검증", "provider_id": "ollama", "model": "fixture", "count": 2, "types": ["fact"]}
+    path = f"{base}/datasets/{did}:generate-ai"
+    assert client.post(path, json=req).status_code == 409
+    assert calls == []
+    pre = client.post(path + "-preflight", json=req)
+    assert pre.is_success, pre.text
+    req["plan_hash"] = pre.json()["data"]["plan_hash"]
+    r = client.post(path, json=req)
+    assert r.is_success, r.text
+    out = r.json()["data"]
+    assert out["added"] == 1 and out["rejected"] == 1
+    assert len(calls) == 1 and calls[0]["purpose"] == "규정 검증"
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    assert len(cases) == 1 and cases[0]["review_status"] == "draft"
+    assert cases[0]["origin"] == "generated"
+    assert text_at(client, pid, cases[0]["gold_locators"][0]) == cases[0]["reference_answer"]
+    r = client.post(path + "-preflight", json=req | {"provider_id": "unknown", "reuse_covered": True})
+    assert r.status_code == 422 and len(calls) == 1
+    second = client.post(path + "-preflight", json=req | {"reuse_covered": True})
+    assert second.is_success, second.text
+    assert second.json()["data"]["previously_sent"] == out["sampled_chunks"]
+    stale = client.post(path, json=req | {"reuse_covered": True})
+    assert stale.status_code == 409 and len(calls) == 1
+
+
+def test_official_dev_preserved_and_answer_only(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    rows = [{"id": f"DEV{i:02d}", "question": f"문항 {i}의 정답?", "answer": f"답 {i}"} for i in range(1, 11)]
+    r = client.post(f"{base}:import-questions", json={"format": "json", "text": json.dumps(rows), "preview": True})
+    assert r.is_success, r.text
+    assert client.get(f"{base}/cases").json()["data"] == []
+    normalized = r.json()["data"]["rows"]
+    assert client.post(f"{base}:commit-questions", json={"rows": normalized, "official_split": "dev"}).is_success
+    cases = client.get(f"{base}/cases").json()["data"]
+    assert [c["external_id"] for c in cases] == [row["id"] for row in rows]
+    assert all(c["source_split"] == "dev" for c in cases)
+    project = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/cases", json={"question": "자체 질문"}).status_code == 422
+    assert client.patch(f"{project}/cases/{cases[0]['id']}", json={"question": "변조"}).status_code == 422
+    for c in cases[:-1]:
+        r = client.patch(f"{project}/cases/{c['id']}", json={"answer_only": True, "review_status": "reviewed"})
+        assert r.is_success, r.text
+    assert client.post(f"{base}:freeze").status_code == 422
+    assert client.patch(
+        f"{project}/cases/{cases[-1]['id']}", json={"answer_only": True, "review_status": "reviewed"}
+    ).is_success
+    r = client.post(f"{base}:freeze")
+    assert r.is_success, r.text
+    assert r.json()["data"]["frozen"]["splits"] == {"train": 0, "dev": 10, "test": 0}
+    nxt = r.json()["data"]["next"]["id"]
+    cloned = client.get(f"{project}/datasets/{nxt}/cases").json()["data"]
+    assert [c["external_id"] for c in cloned] == [row["id"] for row in rows]
+
+
+def test_official_duplicate_ids_rejected(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    rows = [{"id": "1", "question": "첫 질문"}, {"id": "1", "question": "둘째 질문"}]
+    r = client.post(f"{base}:commit-questions", json={"rows": rows, "official_split": "dev"})
+    assert r.status_code == 422
+    assert client.get(f"{base}/cases").json()["data"] == []
+
+
+def test_ai_enrich_preserves_original_and_grounding(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+    rows = [
+        {"id": "DEV01", "question": "기존 질문 원문", "answer": "주최 측 정답"},
+        {"id": "TEST01", "question": "최종 검증 질문", "split": "test"},
+    ]
+    assert client.post(f"{path}:commit-questions", json={"rows": rows, "official_split": "dev"}).is_success
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        assert len(payload["targets"]) == 1
+        target = payload["targets"][0]
+        assert target["question"] == "기존 질문 원문"
+        chunk = payload["sources"][0]
+        row = {
+            **target,
+            "reference_answer": "AI 정답 후보",
+            "type": "fact",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": chunk["text"][:20]}],
+        }
+        return llm.LLMReply(json.dumps([row], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {
+        "purpose": "규정 검증",
+        "provider_id": "ollama",
+        "model": "fixture",
+        "mode": "enrich",
+        "types": ["fact"],
+    }
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    req["plan_hash"] = pre.json()["data"]["plan_hash"]
+    r = client.post(f"{path}:generate-ai", json=req)
+    assert r.is_success, r.text
+    assert r.json()["data"]["added"] == 1
+    cases = client.get(f"{path}/cases").json()["data"]
+    assert len(cases) == 2
+    assert cases[0]["question"] == "기존 질문 원문"
+    assert cases[0]["reference_answer"] == "주최 측 정답"
+    assert cases[0]["gold_locators"] and cases[0]["review_status"] == "draft"
+    assert not cases[1]["gold_locators"]
+    history = client.get(path).json()["data"]["generation_history"]
+    assert history[-1]["mode"] == "enrich"
+    assert history[-1]["model"] == "fixture"
+
+
+def test_generation_sampling_rotates_and_spreads_documents():
+    from types import SimpleNamespace
+
+    from rag_studio.application.ai_questions import _sample
+
+    rows = [
+        SimpleNamespace(id=f"{doc}-{i}", document_id=doc, text="프린터 매뉴얼", seq=i)
+        for doc in ("A", "B", "C")
+        for i in range(12)
+    ]
+    first = _sample(rows, "프린터", set(), [])
+    assert len(first) == 16 and len({c.document_id for c in first}) == 3
+    second = _sample(rows, "프린터", {c.id for c in first}, [])
+    assert len(second) == 16
+    assert not {c.id for c in first}.intersection(c.id for c in second)

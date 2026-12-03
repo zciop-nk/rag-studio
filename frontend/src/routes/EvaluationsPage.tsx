@@ -27,6 +27,8 @@ export const METRIC_LABEL: Record<string, string> = {
   abstention_accuracy: "보류 정확도",
   citation_validity: "인용 유효성",
   faithfulness_judge: "근거 충실성 · LLM 판정",
+  answer_exact_match: "정답 문자열 일치",
+  answer_char_f1: "정답 문자 F1",
 };
 
 function fmtTime(iso: string) {
