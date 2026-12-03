@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, type Project } from "../api/client";
 import { OwnerGate } from "./OwnerGate";
 import { CommandPalette } from "./CommandPalette";
+import { ThemeSync } from "./ThemeSync";
 
 interface NavItem {
   to: string;
@@ -72,6 +73,8 @@ function DesktopShell({ children }: { children?: ReactNode }) {
 
   return (
     <div className="shell">
+      <ThemeSync />
+      <a className="skip-link" href="#main">본문 바로가기</a>
       <aside className="shell__sidebar" aria-label="메뉴">
         <NavLink to="/" className="shell__brand">
           RAG Studio
@@ -98,7 +101,7 @@ function DesktopShell({ children }: { children?: ReactNode }) {
           </nav>
         )}
       </aside>
-      <main className="shell__main" id="main">
+      <main className="shell__main" id="main" tabIndex={-1}>
         {project.data?.is_sample && (
           <div className="sample-bar" role="note">
             샘플 데이터 — 직접 만든 가상 사내 규정이에요. 실제 회사·인물과 관계없어요.
