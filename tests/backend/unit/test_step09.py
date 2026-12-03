@@ -29,7 +29,7 @@ def app(tmp_path: Path, migrated_url: str):
         instance.state.db.engine.dispose()
 
 
-def setup(client: TestClient, app):
+def setup(client: TestClient, app, with_reference: bool = False):
     pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
     jobs.run_pending(app.state.db, app.state.files)
     base = f"/api/v1/projects/{pid}"
@@ -44,7 +44,10 @@ def setup(client: TestClient, app):
     did = client.post(f"{base}/datasets", json={"name": "기준"}).json()["data"]["id"]
     client.post(f"{base}/datasets/{did}:import-sample")
     for case in client.get(f"{base}/datasets/{did}/cases").json()["data"]:
-        client.patch(f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
+        patch = {"review_status": "reviewed"}
+        if with_reference and case["answerable"]:
+            patch["reference_answer"] = "테스트용 검수 정답"
+        assert client.patch(f"{base}/cases/{case['id']}", json=patch).is_success
     locked = client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]
     return base, vid, locked["id"]
 
@@ -279,7 +282,7 @@ def test_bm25_reindex_candidates_keep_baseline_and_apply_ready_index(app):
 
 def test_external_reference_answer_is_scored_without_retrieval(app):
     client = TestClient(app)
-    base, _, did = setup(client, app)
+    base, _, did = setup(client, app, with_reference=True)
     cases = client.get(f"{base}/datasets/{did}/cases", params={"split": "dev"}).json()["data"]
     case = next(c for c in cases if c["answerable"] and c.get("reference_answer"))
     payload = {

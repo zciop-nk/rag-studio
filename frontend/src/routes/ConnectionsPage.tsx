@@ -32,6 +32,17 @@ export function ConnectionsPage() {
   const [transfer, setTransfer] = useState(false);
   const [free, setFree] = useState(false);
   const [jsonl, setJsonl] = useState("");
+  const [fileError, setFileError] = useState("");
+  const packet = useMutation({ mutationFn: async (datasetId: string) => {
+    const cases = await api.get<{ id: string; question: string; review_status: string }[]>(`${base}/datasets/${datasetId}/cases?split=dev&status=reviewed`);
+    const lines = cases.filter((c) => c.review_status === "reviewed").map((c) => JSON.stringify({ case_id: c.id, question: c.question }));
+    if (!lines.length) throw new Error("검수된 dev 문항이 없어요.");
+    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = `${datasetId}-dev-questions.jsonl`;
+    document.body.appendChild(link); link.click(); link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } });
   const connection = list.data?.find((c) => c.id === cid) ?? list.data?.[0];
   const mapping = { answer_path: answerPath.trim() || null, candidates_path: candidatesPath.trim() || null, status_path: statusPath.trim() || null };
   const reset = () => { setTransfer(false); setFree(false); };
@@ -71,7 +82,20 @@ export function ConnectionsPage() {
         {evaluate.isError && <Notice tone="err">{errorMessage(evaluate.error)}</Notice>}
       </Card>
       <Card title="JSONL로 대신 평가">
+        <p>기존 Python RAG나 다른 프로그램을 직접 실행해 결과를 가져오세요. 평가 질문 파일에는 정답과 gold 근거가 들어가지 않아요.</p>
+        <Button disabled={!dataset || packet.isPending} onClick={() => packet.mutate(dataset)}>검수된 dev 질문 JSONL 받기</Button>
+        {packet.isError && <Notice tone="err">{errorMessage(packet.error)}</Notice>}
         <p>선택한 dev 문항 ID와 응답을 한 줄에 한 객체로 입력하세요. 위 응답 매핑을 사용하며 네트워크 호출은 없어요.</p>
+        <p className="field__hint">검수 정답 문자열이 있으면 일치율과 문자 F1을 계산해요. 사실성·의미 정확성은 별도 검토가 필요해요.</p>
+        <label htmlFor="ext-result-file">외부 실행 결과 파일 (JSONL, 최대 1MB)</label>
+        <input id="ext-result-file" type="file" accept=".jsonl,.ndjson,.txt" disabled={imp.isPending} onChange={async (e) => {
+          const file = e.target.files?.[0];
+          setFileError("");
+          if (!file) return;
+          if (file.size > 1000000) { setFileError("결과 파일은 1MB 이하여야 해요."); return; }
+          try { setJsonl(await file.text()); } catch { setFileError("파일을 읽지 못했어요."); }
+        }} />
+        {fileError && <Notice tone="err">{fileError}</Notice>}
         <p className="muted mono">{"{\"case_id\":\"case_...\",\"response\":{\"answer\":\"답변\"}}"}</p>
         <label htmlFor="ext-jsonl">JSONL 결과</label>
         <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} onChange={(e) => setJsonl(e.target.value)} />

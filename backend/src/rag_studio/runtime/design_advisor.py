@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-TASKS = {
+TASKS: dict[str, dict[str, Any]] = {
     "technical": {
         "label": "기술지원·매뉴얼",
         "signals": ("프린터", "매뉴얼", "고장", "오류 코드", "트러블슈팅", "기술지원", "maintenance", "troubleshoot"),
