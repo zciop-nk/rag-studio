@@ -78,7 +78,7 @@ describe("G01 모든 프로젝트", () => {
     const router = renderAt("/");
     await userEvent.click(await screen.findByRole("button", { name: "자료 추가하기" }));
     expect(router.state.location.pathname).toBe("/projects/prj_a/sources");
-    expect(await screen.findByRole("heading", { name: "자료", exact: true })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: /^자료$/ })).toBeVisible();
   });
 });
 
