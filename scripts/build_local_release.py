@@ -29,7 +29,8 @@ def build(out: Path) -> None:
     out.mkdir(parents=True)
     try:
         with tempfile.TemporaryDirectory(prefix="rs-wheel-") as tmp:
-            stage = Path(tmp)
+            stage = Path(tmp) / "source"
+            wheelhouse = Path(tmp) / "wheelhouse"
             package = stage / "backend" / "src" / "rag_studio"
             shutil.copytree(
                 ROOT / "backend" / "src" / "rag_studio",
@@ -40,7 +41,11 @@ def build(out: Path) -> None:
             (stage / "docs").mkdir()
             shutil.copy2(ROOT / "docs" / "glossary.yaml", stage / "docs" / "glossary.yaml")
             shutil.copy2(ROOT / "pyproject.toml", stage / "pyproject.toml")
-            subprocess.run(["uv", "build", "--wheel", "--out-dir", str(out), str(stage)], check=True, cwd=ROOT)
+            subprocess.run(
+                ["uv", "build", "--wheel", "--out-dir", str(wheelhouse), str(stage)], check=True, cwd=ROOT
+            )
+            (built_wheel,) = wheelhouse.glob("*.whl")
+            shutil.copy2(built_wheel, out / built_wheel.name)
         (wheel,) = out.glob("*.whl")
         with zipfile.ZipFile(wheel) as archive:
             names = archive.namelist()
@@ -59,6 +64,9 @@ def build(out: Path) -> None:
             shutil.copy2(ROOT / "deploy" / "local" / name, out / name)
         shutil.copy2(ROOT / "docs" / "LOCAL_RELEASE.md", out / "README.md")
         shutil.copy2(ROOT / "docs" / "DATA_MODEL_CARDS.md", out / "DATA_MODEL_CARDS.md")
+        expected = {wheel.name, "requirements.txt", "install.ps1", "run.ps1", "README.md", "DATA_MODEL_CARDS.md"}
+        if {p.name for p in out.iterdir()} != expected:
+            raise ValueError("릴리스 출력 파일 집합 불일치")
         manifest = {p.name: {"sha256": digest(p), "bytes": p.stat().st_size} for p in sorted(out.iterdir())}
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         print(f"LOCAL_RELEASE_BUILD: {wheel.name} / {wheel.stat().st_size} bytes")
