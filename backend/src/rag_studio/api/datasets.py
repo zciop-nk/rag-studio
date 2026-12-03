@@ -8,12 +8,15 @@ import json
 from importlib import resources
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
+from ..adapters import parsers
+from ..application import ai_questions
 from ..application import datasets as svc
 from ..application.projects import get_project
 from ..errors import DomainError
+from ..runtime import question_import
 from ..storage.files import FileStore
 from .deps import db_session, file_store
 
@@ -156,3 +159,37 @@ def freeze(pid: str, did: str, s: DB) -> dict[str, Any]:
 def generate(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
     """규칙 기반 빈칸형 질문 초안 생성(LLM 없음). 만든 문항은 draft — 검수해야 평가에 들어간다."""
     return {"data": svc.generate_questions(s, pid, did, body.get("snapshot_id"), int(body.get("count", 10)))}
+
+
+@router.post("/projects/{pid}/datasets/{did}:import-questions")
+def import_questions(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str, Any]:
+    rows = question_import.convert(str(body.get("text", "")), str(body.get("format", "text")))
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:import-question-file")
+def import_question_file(pid: str, did: str, s: DB, fs: FS, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+    svc.editable(svc.get_dataset(s, pid, did))
+    data = file.file.read(5_000_001)
+    if len(data) > 5_000_000:
+        raise DomainError("FILE_TOO_LARGE", "질문 파일은 5MB까지 지원해요", status_code=413)
+    name = file.filename or ""
+    ext = name.rsplit(".", 1)[-1].lower()
+    try:
+        if ext in ("jsonl", "csv", "json"):
+            text, fmt = parsers.decode_text(data), ext
+        else:
+            parsed = parsers.parse(parsers.detect_kind(name, data), data)
+            if parsed.needs_ocr_pages:
+                raise DomainError("OCR_REQUIRED", "OCR이 필요한 페이지가 있어요. 텍스트 변환 후 가져오세요", status_code=422)
+            text, fmt = parsed.text, "text"
+    except parsers.ParseError as exc:
+        raise DomainError(exc.code, exc.message, status_code=422) from exc
+    # 문서의 줄을 그대로 초안으로 변환한다. 제목·줄바꿈은 사람이 확인한다.
+    rows = question_import.convert(text, fmt)
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate-ai")
+def generate_ai(pid: str, did: str, s: DB, fs: FS, body: ai_questions.GenerateInput) -> dict[str, Any]:
+    return {"data": ai_questions.generate(s, _fs(fs), pid, did, body)}

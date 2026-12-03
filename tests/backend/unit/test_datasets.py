@@ -258,3 +258,22 @@ def test_reviewed_case_demoted_when_gold_removed(client: TestClient, app):
     assert r.json()["data"]["added"] == 1
     last = client.get(f"/api/v1/projects/{pid}/datasets/{did}/cases").json()["data"][-1]
     assert last["group_id"] == "conv1"
+
+
+def test_plain_question_import_and_original_json(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}/datasets/{did}"
+    r = client.post(f"{base}:import-questions", json={"text": "1. 연차는?\n2. 출장비는?", "format": "text"})
+    assert r.is_success, r.text
+    assert r.json()["data"]["added"] == 2
+    r = client.post(
+        f"{base}:import-question-file",
+        files={"file": ("questions.json", '{"questions":[{"query":"휴가는?","answer":"15일"}]}'.encode())},
+    )
+    assert r.is_success, r.text
+    cases = client.get(f"{base}/cases").json()["data"]
+    assert [c["question"] for c in cases] == ["연차는?", "출장비는?", "휴가는?"]
+    assert cases[-1]["reference_answer"] == "15일"
+    assert all(c["review_status"] == "draft" for c in cases)
+    assert all(not c["gold_locators"] for c in cases)
