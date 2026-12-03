@@ -22,6 +22,30 @@ from ..storage.models_data import IndexRow, Job, Pipeline, PipelineVersion
 MODEL = "onnx.e5_small_q8"
 MODEL_ID = "intfloat/multilingual-e5-small@onnx-q8"
 FILES = (OnnxE5Embedder.FILE, "tokenizer.json")
+MAX_BUNDLED_MODEL = 150 * 1024 * 1024
+
+
+def bundled_root() -> Path:
+    return Path(__file__).resolve().parents[1] / "bundled_models"
+
+
+def stage_bundled(root: Path, destination: Path) -> dict[str, Any]:
+    """명시적으로 선택한 설치 모델만 복사한다. 네트워크·모델 다운로드 없음."""
+    meta = installed(root, verify=True)
+    if meta is None:
+        raise ValueError("설치 모델의 manifest 또는 SHA-256 불일치")
+    if sum(meta["files"][name]["size"] for name in FILES) > MAX_BUNDLED_MODEL:
+        raise ValueError("경량 모델 번들 상한 초과")
+    source, target = root / MODEL, destination / MODEL
+    if target.exists():
+        raise ValueError("이미 모델 폴더가 존재해요")
+    for name in ("manifest.json", *FILES):
+        file = target / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / name, file)
+    if installed(destination, verify=True) != meta:
+        raise ValueError("모델 복사 후 SHA-256 불일치")
+    return meta
 
 
 def digest(path: Path) -> str:

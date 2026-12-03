@@ -295,15 +295,18 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
     uploaded: list[str] = []
     try:
         rewritten = _rewrite(rows, mapping)
-        local_model = model_library.installed(store.root / "models") if isinstance(store, LocalFileStore) else None
+        model_root = store.root / "models" if isinstance(store, LocalFileStore) else model_library.bundled_root()
+        local_model = model_library.installed(model_root, verify=True)
         for idx in rewritten["indexes"]:
             models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
             if (
-                idx["status"] == "ready"
+                idx["status"] in ("ready", "model_missing")
                 and models
                 and (not local_model or any(x.get("revision") != local_model["revision"] for x in models))
             ):
                 idx["status"] = "model_missing"
+            elif idx["status"] == "model_missing" and models and local_model:
+                idx["status"] = "ready"
         if dest is not None:
             dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent if dest else None, prefix=".restore-") as temp:

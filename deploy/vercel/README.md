@@ -33,3 +33,7 @@
 - 루트 README의 setup/start-local.ps1 및 --local로 Vercel 설정과 분리해 SQLite 실행. 설치 후 재실행은 네트워크 없이 가능. Windows/Linux 실제 CLI smoke를 CI에 추가.
 - 명시적 실행 버튼으로 열린 탭이 한 문항씩 순차 호출, 일시 정지·네트워크 실패 후 자동 추가 호출 없음. Queue/Workflow 실제 연동은 미검증이며 배포 환경에서 별도 확인. 원격 LLM 호출은 SSRF·비용 경계가 검증되기 전 차단, 로컬은 기존대로 지원.
 - 로컬 파일 기반 Blob SDK fixture 및 실제 PostgreSQL에서 인증·크기/해시·동일 ticket 재시도·가져온 pgvector 검색 순위를 검증하는 통합 테스트 추가. 실제 Blob SDK/서명 URL 네트워크 및 Vercel 계정은 여전히 별도 확인.
+
+### 선택적 경량 ONNX 배포
+- 로컬 모델 라이브러리에서 설치·검증한 경우에만 `uv run python deploy/vercel/prepare.py ../rag-studio-vercel-stage --model-dir runtime/models`로 모델 파일 2개와 manifest를 스테이징할 수 있다. 150 MiB 모델 파일 상한 및 SHA-256 검증. 미지정 시 모델 없음, BM25 또는 명시적 Hash 테스트만 사용. 번들 내 모델이 있어도 실제 추론·전체 함수 500MB 크기는 아직 실측해야 한다. 앱 모델 UI는 원격에서 읽기 전용.
+- 모델 파일·OCR/PyTorch 계열은 Git에 추가하지 않는다. 배포 스테이징은 별도 폴더이며 `.env` 등을 넣지 않는다. 실제 Vercel 배포는 소유자 확인 필요.

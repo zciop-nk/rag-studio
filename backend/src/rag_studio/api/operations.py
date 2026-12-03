@@ -52,6 +52,8 @@ def model_root(request: Request) -> Path:
 
 @router.get("/models")
 def list_models(s: DB, request: Request) -> dict[str, Any]:
+    if s.info.get("remote"):
+        return {"data": {**models.info(s, models.bundled_root()), "read_only": True}}
     return {"data": models.info(s, model_root(request))}
 
 
@@ -68,7 +70,8 @@ def download(mid: Literal["onnx.e5_small_q8"], body: Confirm, s: DB, request: Re
 @router.post("/models/{mid}:verify")
 def verify(mid: Literal["onnx.e5_small_q8"], s: DB, request: Request) -> dict[str, Any]:
     with model_lock:
-        return {"data": {"valid": models.installed(model_root(request), verify=True) is not None}}
+        root = models.bundled_root() if s.info.get("remote") else model_root(request)
+        return {"data": {"valid": models.installed(root, verify=True) is not None}}
 
 
 @router.delete("/models/{mid}")

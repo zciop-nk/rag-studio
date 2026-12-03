@@ -336,7 +336,9 @@ def test_remote_import_auth_hash_idempotency_and_pgvector_query(client: TestClie
         headers["X-CSRF-Token"] = rc.cookies[owner_auth.CSRF]
         slot = data(
             rc.post(
-                "/api/v1/remote/import/slot", headers=headers, json={"size": len(raw), "sha256": project_archive.sha(raw)}
+                "/api/v1/remote/import/slot",
+                headers=headers,
+                json={"size": len(raw), "sha256": project_archive.sha(raw)},
             )
         )
         ticket = slot["ticket"]
@@ -364,3 +366,24 @@ def test_remote_import_auth_hash_idempotency_and_pgvector_query(client: TestClie
                 [c["score"] for c in b["candidates"]], abs=1e-5
             )
         assert rc.post(endpoint, headers={"Origin": "https://studio.test"}).status_code == 403
+
+
+def test_stage_lightweight_model_validates_hash_and_copies_only_required(tmp_path: Path):
+    root = tmp_path / "models"
+    source = root / model_library.MODEL
+    entries = {}
+    for name in model_library.FILES:
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"explicit staging fixture")
+        entries[name] = {"size": path.stat().st_size, "sha256": model_library.digest(path)}
+    manifest = {"revision": "b" * 40, "files": entries}
+    (source / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (source / "unrelated.txt").write_text("not a model artifact")
+    dest = tmp_path / "bundled"
+    assert model_library.stage_bundled(root, dest) == manifest
+    assert model_library.installed(dest, verify=True) == manifest
+    assert not (dest / model_library.MODEL / "unrelated.txt").exists()
+    (source / model_library.FILES[0]).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="SHA-256"):
+        model_library.stage_bundled(root, tmp_path / "bad")

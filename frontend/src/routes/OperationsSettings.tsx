@@ -6,7 +6,7 @@ import { api, ApiError, csrfHeaders, errorMessage, type EvaluationListItem, type
 import { Badge, Button, Card, Checkbox, Notice, SelectField, Spinner, TextField } from "../components/ui";
 import { Modal } from "../components/Modal";
 
-type Model = { id: string; name: string; repository: string; status: "installed" | "missing"; test_model: string;
+type Model = { read_only?: boolean; id: string; name: string; repository: string; status: "installed" | "missing"; test_model: string;
   artifact: { revision: string; license: string | null; size: number; files: Record<string, { size: number; sha256: string }> } | null;
   usage: { project_id: string; name: string; drafts: string[]; versions: string[]; indexes: { id: string; status: string; revisions: string[] }[] }[] };
 type Db = { dialect: string; connected: boolean; journal_mode: string | null; integrity_ok: boolean | null; vector_extension: boolean; vector_backend: string };
@@ -52,13 +52,13 @@ function Library() {
   const busy = install.isPending || del.isPending || verify.isPending;
   return <>
     <Card title="모델 라이브러리">
-      <p>로컬에서 사용하는 임베딩 모델이에요. 설치된 모델만 Studio에서 실행해요.</p>
+      <p>{m.read_only ? "배포에 포함한 경량 모델이에요. 변경은 로컬에서 모델을 검증한 뒤 다시 배포해야 해요." : "로컬에서 사용하는 임베딩 모델이에요. 설치된 모델만 Studio에서 실행해요."}</p>
       <div className="row"><strong>{m.name}</strong><Badge tone={m.artifact ? "ok" : "warn"}>{m.artifact ? "설치됨" : "설치 필요"}</Badge></div>
       <dl className="kv"><dt>저장소</dt><dd>{m.repository}</dd><dt>용량</dt><dd>{bytes(m.artifact?.size ?? null)}</dd><dt>라이선스</dt><dd>{m.artifact?.license ?? "—"}</dd><dt>revision</dt><dd className="mono">{m.artifact?.revision ?? "—"}</dd></dl>
       <div className="row">
-        <Button variant="primary" disabled={busy} onClick={() => { setAgreed(false); setConfirm("install"); }}>{m.artifact ? "설치 파일 복구" : "모델 다운로드"}</Button>
+        <Button variant="primary" disabled={busy || m.read_only} onClick={() => { setAgreed(false); setConfirm("install"); }}>{m.artifact ? "설치 파일 복구" : "모델 다운로드"}</Button>
         <Button disabled={!m.artifact || busy} onClick={() => verify.mutate(m.id)}>SHA-256 검사</Button>
-        <Button variant="danger" disabled={!m.artifact || busy} onClick={() => { setAgreed(false); setConfirm("delete"); }}>모델 삭제</Button>
+        <Button variant="danger" disabled={!m.artifact || busy || m.read_only} onClick={() => { setAgreed(false); setConfirm("delete"); }}>모델 삭제</Button>
       </div>
       {verify.data && <Notice tone={verify.data.valid ? "ok" : "err"}>{verify.data.valid ? "설치 파일의 해시가 기록과 일치해요." : "해시가 일치하지 않아요. 설치 파일을 복구하세요."}</Notice>}
       <ErrorNotice error={verify.error} />

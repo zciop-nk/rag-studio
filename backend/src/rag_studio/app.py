@@ -74,15 +74,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .api import owner_auth
 
     owner_auth.install(app)
-    from .application import pipelines, settings_service
+    from .application import model_library, pipelines, settings_service
 
     if settings.mode == Mode.LOCAL:
         with db.session() as s:
             batch = settings_service.get_section(s, "compute")["embedding_batch"]
         pipelines.configure_models(settings.data_dir / "models", batch)
     else:
-        # Vercel에서 임의 Hugging Face 다운로드나 로컬 모델 경로를 사용하지 않는다.
-        pipelines.configure_models(settings.data_dir / "models")
+        # 배포 때 명시적으로 포함한 검증된 ONNX만 사용. 함수 안 다운로드 금지.
+        pipelines.configure_models(model_library.bundled_root())
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):  # type: ignore[no-untyped-def]
