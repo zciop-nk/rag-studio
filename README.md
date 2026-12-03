@@ -4,6 +4,8 @@
 
 ## Windows 로컬 실행
 
+릴리스 후보 패키지(검증 후 배포)는 UI가 포함된 wheel로 설치하며, 사용자 PC에 Node.js가 필요하지 않습니다. 현재 소스에서 실행하는 방법은 아래와 같습니다. [설치·이전·복구 가이드](docs/LOCAL_RELEASE.md)
+
 필수: uv, Node.js LTS, pnpm 9. Python 3.12는 uv가 관리합니다. 설치 방법: https://docs.astral.sh/uv/ 및 https://nodejs.org/ ; pnpm은 `npm install -g pnpm@9`.
 
 저장소 루트에서 처음 한 번:

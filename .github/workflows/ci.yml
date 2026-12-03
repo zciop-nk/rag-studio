@@ -97,8 +97,21 @@ jobs:
         working-directory: .
       - run: uv run --no-sync python scripts/local_smoke.py
         working-directory: .
+      - run: uv run --no-sync python scripts/build_local_release.py --out dist/local-release
+        working-directory: .
+      - if: runner.os == 'Linux'
+        run: pnpm exec playwright install --with-deps chromium
       - if: runner.os == 'Windows'
         run: pnpm exec playwright install chromium
+      - run: uv run --no-sync python scripts/release_smoke.py --bundle dist/local-release --report dist/release-smoke.json
+        working-directory: .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-release-${{ matrix.os }}
+          path: |
+            dist/local-release
+            dist/release-smoke.json
       - if: runner.os == 'Windows'
         run: pnpm exec playwright test step15.spec.ts
       - uses: actions/upload-artifact@v4

@@ -61,7 +61,7 @@
   --sidebar-w: 232px;
   --sidebar-w-collapsed: 64px;
   --topbar-h: 48px;
-  --font-sans: 'Pretendard', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
+  --font-sans: 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
   --font-mono: 'JetBrains Mono', Consolas, monospace;
   --focus-ring: 0 0 0 3px var(--color-accent-soft);
 }
