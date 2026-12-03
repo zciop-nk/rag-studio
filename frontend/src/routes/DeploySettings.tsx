@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { advanceUntilStopped, type ChunkProgress } from "./remoteChunks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../api/client";
 
@@ -32,7 +33,13 @@ export function DeploySettings() {
   const revoke = useMutation({ mutationFn: (id: string) => api.del(`/auth/sessions/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["owner-sessions"] }) });
   const logout = useMutation({ mutationFn: () => api.post("/auth/logout"), onSuccess: () => { qc.clear(); window.location.reload(); } });
   const pending = useQuery({ queryKey: ["remote-pending"], queryFn: () => api.get<string[]>("/remote/jobs/pending"), enabled: remote, refetchInterval: 10000 });
-  const advance = useMutation({ mutationFn: (id: string) => api.post(`/remote/jobs/${id}:advance`), onSuccess: () => qc.invalidateQueries({ queryKey: ["remote-pending"] }) });
+  const stop = useRef(false);
+  const [progress, setProgress] = useState<ChunkProgress | null>(null);
+  useEffect(() => () => { stop.current = true; }, []);
+  const advance = useMutation({ mutationFn: async (id: string) => {
+    stop.current = false; setProgress(null);
+    return advanceUntilStopped(() => api.post<ChunkProgress>(`/remote/jobs/${id}:advance`), () => stop.current, setProgress);
+  }, onSettled: () => { void qc.invalidateQueries({ queryKey: ["remote-pending"] }); void qc.invalidateQueries({ queryKey: ["jobs"] }); void qc.invalidateQueries({ queryKey: ["evaluations"] }); } });
   if (deploy.isPending) return <p>배포 상태 확인 중…</p>;
   if (deploy.isError) return <p role="alert">{errorMessage(deploy.error)}</p>;
   if (!remote) return <section><h2>배포 안 함 · 로컬 실행</h2><p>현재 이 PC에서 실행 중이에요. 원격 계정 연결은 소유자가 직접 진행해야 해요.</p><a href="https://vercel.com/docs/deployment-protection" target="_blank" rel="noreferrer">Vercel 배포 보호 안내</a></section>;
@@ -42,8 +49,10 @@ export function DeploySettings() {
     {usage.isError && <p role="alert">{errorMessage(usage.error)}</p>}
     <h3>백업</h3><pre>{JSON.stringify(deploy.data?.backup ?? "미확인", null, 2)}</pre>
     <h3>로컬 프로젝트 가져오기</h3><p>32 MiB 이하 .rsproj 파일을 Private Blob에 직접 올리고 해시를 확인해요.</p><input aria-label="프로젝트 파일" type="file" accept=".rsproj" disabled={!!finishTicket || upload.isPending} onChange={(e) => setFile(e.target.files?.[0] ?? null)} /><button disabled={(!file && !finishTicket) || upload.isPending} onClick={() => upload.mutate()}>{finishTicket ? "가져오기 완료 확인" : "가져오기"}</button>{finishTicket && !upload.isPending && <p>이미 업로드한 파일의 가져오기 결과만 다시 확인해요. 새 업로드 전 프로젝트 목록을 확인하세요. <button onClick={() => { rememberTicket(null); setFile(null); upload.reset(); }}>확인 중단</button></p>}{upload.isSuccess && <p>가져오기 완료</p>}{upload.isError && <p role="alert">{upload.error instanceof Error ? upload.error.message : "가져오기 실패"}</p>}
-    <h3>원격 작업</h3><p>현재 검색 평가만 한 문항씩 체크포인트를 남겨 재개할 수 있어요. 탭 기반 수동 진행이며 클라우드 큐는 검증되지 않았어요.</p>
-    {pending.data?.map((id) => <p key={id}>{id} <button disabled={advance.isPending} onClick={() => advance.mutate(id)}>다음 조각 실행</button></p>)}
+    <h3>원격 작업</h3><p>검색 평가만 문항별로 체크포인트를 저장해요. 시작하면 이 탭이 다음 조각을 순서대로 호출해요. 탭을 닫거나 일시 정지하면 현재 조각 이후 멈추고, 다시 열어 이어갈 수 있어요. 클라우드 큐는 미검증이에요.</p>
+    {pending.data?.map((id) => <p key={id}>{id} <button disabled={advance.isPending} onClick={() => advance.mutate(id)}>실행·이어가기</button></p>)}
+    {advance.isPending && <button onClick={() => { stop.current = true; }}>다음 문항부터 일시 정지</button>}
+    {progress && <p role="status">{progress.job_id} · {progress.done ?? "—"} / {progress.total ?? "—"} · {progress.status}</p>}
     {(pending.isError || advance.isError) && <p role="alert">{errorMessage(pending.error ?? advance.error)}</p>}
     <h3>접근 세션</h3><button disabled={logout.isPending} onClick={() => logout.mutate()}>로그아웃</button>
     {sessions.data?.map((s) => <p key={s.id}>{s.device} · 만료 {s.expires_at} {s.current ? "· 현재 기기" : <button disabled={revoke.isPending} onClick={() => revoke.mutate(s.id)}>세션 해제</button>}</p>)}

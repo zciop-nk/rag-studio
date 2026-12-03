@@ -375,6 +375,8 @@ def call(
     deadline: float | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
+    if s.info.get("remote"):
+        raise DomainError("REMOTE_LOCAL_REQUIRED", "LLM 호출은 현재 로컬에서만 지원해요", status_code=409)
     prompt = "\n".join(m["content"] for m in messages)
     cfg = llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env)
     llm.check_deadline(deadline)

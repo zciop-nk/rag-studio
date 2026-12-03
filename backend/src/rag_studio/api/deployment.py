@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from typing import Annotated, Any
@@ -94,7 +95,7 @@ def upload_slot(body: UploadRequest, request: Request, s: DB) -> dict[str, Any]:
 @router.post("/remote/import/{ticket}:finish")
 def finish_upload(ticket: str, request: Request, s: DB) -> dict[str, Any]:
     fs = remote_store(request)
-    if not ticket.startswith("up_") or len(ticket) != 35:
+    if not re.fullmatch(r"up_[a-f0-9]{32}", ticket):
         raise DomainError("UPLOAD_INVALID", "업로드 요청을 확인해 주세요", status_code=404)
     record = s.scalar(select(AppSetting).where(AppSetting.section == ticket).with_for_update())
     if record is None or record.value.get("owner") != request.state.owner_sid:
