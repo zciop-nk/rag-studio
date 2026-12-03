@@ -107,7 +107,7 @@ describe("G02 새 프로젝트", () => {
     const next = within(dialog).getByRole("button", { name: "다음: 자료 추가" });
     await waitFor(() => expect(next).toBeEnabled());
     await userEvent.dblClick(next);
-    await screen.findByText(/STEP 03/);
+    await screen.findByRole("button", { name: "자료 추가하기" });
     const posts = calls.filter((c) => c.url.endsWith("/projects") && c.init?.method === "POST");
     expect(posts.length).toBeGreaterThanOrEqual(1);
     const keys = new Set(posts.map((c) => (c.init?.headers as Record<string, string>)["Idempotency-Key"]));

@@ -60,12 +60,12 @@ function ProjectPlayground({ pid }: { pid: string }) {
   const cmp = useMutation({
     mutationFn: () => api.post<CompareResult>(`/projects/${pid}/query:compare`, { question, version_ids: compareIds, mode: retrieveOnly ? "retrieve" : "answer", history: useHistory ? history : [] }),
     onSuccess: setCompare,
-    onError: (e) => setFailure(e instanceof ApiError ? e : null),
+    onError: (e) => setFailure(e instanceof ApiError ? e : new ApiError(0, { code: "NETWORK", message: errorMessage(e), retryable: true, request_id: "-" })),
   });
 
   const versionOptions = [{ value: "", label: "활성 버전(없으면 초안)" }, ...(versions.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq}${v.active ? " · 활성" : ""}` }))];
   const submit = () => {
-    if (!question.trim()) return;
+    if (!question.trim() || run.isPending || cmp.isPending || versions.isError || costAsk) return;
     if (mode === "compare") cmp.mutate();
     else run.mutate(false);
   };
@@ -88,6 +88,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
         />
       </header>
 
+      {versions.isError && <Notice tone="err">{errorMessage(versions.error)} <Button size="sm" onClick={() => void versions.refetch()}>구성 다시 불러오기</Button></Notice>}
       <Card>
         <form
           className="row console"
@@ -97,7 +98,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           }}
         >
           <input className="input console__q" aria-label="질문" placeholder="예: 연차 휴가는 1년에 며칠인가요?" value={question} onChange={(e) => setQuestion(e.target.value)} />
-          <Button type="submit" variant="primary" disabled={!question.trim() || run.isPending || cmp.isPending}>
+          <Button type="submit" variant="primary" disabled={!question.trim() || run.isPending || cmp.isPending || versions.isError || !!costAsk}>
             {run.isPending || cmp.isPending ? "실행 중…" : "실행"}
           </Button>
         </form>

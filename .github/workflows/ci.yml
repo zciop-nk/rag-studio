@@ -97,6 +97,15 @@ jobs:
         working-directory: .
       - run: uv run --no-sync python scripts/local_smoke.py
         working-directory: .
+      - if: runner.os == 'Windows'
+        run: pnpm exec playwright install chromium
+      - if: runner.os == 'Windows'
+        run: pnpm exec playwright test step15.spec.ts
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: step15-windows-audit
+          path: frontend/e2e-results
 
   e2e:
     name: E2E (ubuntu, 실제 백엔드 + axe + 3폭 스크린샷)
@@ -127,7 +136,9 @@ jobs:
         if: always()
         with:
           name: e2e-screenshots
-          path: docs/screenshots
+          path: |
+            docs/screenshots
+            frontend/e2e-results
 
   repo-checks:
     name: 토큰·비밀 검사
