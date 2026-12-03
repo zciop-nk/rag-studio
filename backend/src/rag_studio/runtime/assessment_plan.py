@@ -57,9 +57,7 @@ def build_plan(brief: AssessmentInput) -> dict[str, object]:
             "scope": "내부 검색 실험이며 공식 점수나 제품 심사 총점이 아님",
         },
         "product_checks": (
-            ["과업 완료", "답변 사실성·근거", "사용성", "응답 시간·비용", "실패·보류", "재현 가능성"]
-            if product
-            else []
+            ["과업 완료", "답변 사실성·근거", "사용성", "응답 시간·비용", "실패·보류", "재현 가능성"] if product else []
         ),
         "steps": steps,
     }
