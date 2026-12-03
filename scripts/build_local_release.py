@@ -42,7 +42,9 @@ def build(out: Path) -> None:
             shutil.copy2(ROOT / "docs" / "glossary.yaml", stage / "docs" / "glossary.yaml")
             shutil.copy2(ROOT / "pyproject.toml", stage / "pyproject.toml")
             subprocess.run(
-                ["uv", "build", "--wheel", "--out-dir", str(wheelhouse), str(stage)], check=True, cwd=ROOT
+                ["uv", "build", "--wheel", "--out-dir", str(wheelhouse), str(stage)],
+                check=True,
+                cwd=ROOT,
             )
             (built_wheel,) = wheelhouse.glob("*.whl")
             shutil.copy2(built_wheel, out / built_wheel.name)
