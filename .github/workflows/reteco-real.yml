@@ -32,13 +32,26 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
+      - name: Resolve exact public data revision
+        id: dataset
+        run: |
+          revision="$(uv run --no-sync python -c 'from huggingface_hub import HfApi; print(HfApi().dataset_info("DataScience-UIBK/RETECO-SemEval2027", token=False).sha)')"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Cache representative public files
+        if: inputs.scope != 'full'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/reteco-data/${{ steps.dataset.outputs.revision }}
+          key: reteco-representative-v1-${{ steps.dataset.outputs.revision }}
       - name: Fetch official public scorer
         run: git clone --depth 1 https://github.com/DataScienceUIBK/RETECO.git "$RUNNER_TEMP/reteco-official"
       - name: Download public data and compare
         env:
           RS_SCOPE: ${{ inputs.scope || 'representative' }}
+          RS_REVISION: ${{ steps.dataset.outputs.revision }}
         run: |
-          uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real --cache "$RUNNER_TEMP/reteco-index" --workers 2
+          uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real --cache "$RUNNER_TEMP/reteco-index" --workers 2 --revision "$RS_REVISION"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -47,3 +60,4 @@ jobs:
             dist/reteco-real/summary.json
             dist/reteco-real/**/report.json
             dist/reteco-real/**/official.json
+            dist/reteco-real/**/*.trec
