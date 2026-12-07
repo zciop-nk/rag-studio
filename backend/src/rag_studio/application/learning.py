@@ -15,10 +15,12 @@ from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
 from ..runtime import design_advisor, improvement_graph
+from ..runtime.chunking import ChunkConfig
 from ..runtime.nodes import REGISTRY, validate_spec
-from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
-from . import budget, datasets, evaluations, experiments, jobs, pipelines
+from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion, Snapshot
+from . import budget, datasets, evaluations, experiments, jobs, pipelines, similarity, snapshots
 from .projects import get_project
+from .sources import read_text
 
 RULE_VERSION = "1.0"
 METRIC_FOR = {
@@ -316,6 +318,8 @@ def prepare_experiment(
     metrics: list[str] | None = None,
     limits: dict[str, Any] | None = None,
     mode: str = "retrieve",
+    experiment_id: str | None = None,
+    snapshot_variants: list[str] | None = None,
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -324,21 +328,28 @@ def prepare_experiment(
     if mode == "retrieve" and not any(c.answerable and c.gold_locators for c in cases):
         raise DomainError("NO_GOLD", "검색 비교에는 정답 근거를 지정한 문항이 필요해요", status_code=409)
     p = pipelines.get_pipeline(s, pid)
-    e = experiments.create(
-        s,
-        pid,
-        {
-            "name": name,
-            "dataset_id": d.id,
-            "split": split,
-            "snapshot_id": snapshot_id,
-            "mode": mode,
-            "k": k,
-            "primary_metric": primary_metric,
-            "metrics": metrics,
-            "limits": limits,
-        },
-    )
+    if experiment_id:
+        e = experiments.get(s, pid, experiment_id)
+    else:
+        e = experiments.create(
+            s,
+            pid,
+            {
+                "name": name,
+                "dataset_id": d.id,
+                "split": split,
+                "snapshot_id": snapshot_id,
+                "mode": mode,
+                "k": k,
+                "primary_metric": primary_metric,
+                "metrics": metrics,
+                "limits": limits,
+            },
+        )
+    if snapshot_variants is not None:
+        if len(snapshot_variants) != len(candidates):
+            raise DomainError("CONDITION_MISMATCH", "청킹 후보 수와 스냅샷 수가 달라요", status_code=409)
+        e.limits = {**e.limits, "chunking_snapshots": snapshot_variants}
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
     vids = []
     index_job_ids = []
@@ -346,9 +357,10 @@ def prepare_experiment(
     approved_providers: dict[str, Any] = {}
     for i, candidate in enumerate(candidates, 1):
         raw = copy.deepcopy(candidate["spec"])
+        sid = snapshot_variants[i - 1] if snapshot_variants is not None else snapshot_id
         for n in raw["nodes"]:
             if n["type"] == "source.snapshot":
-                n["params"]["snapshot_id"] = snapshot_id
+                n["params"]["snapshot_id"] = sid
         spec = pipelines.parse_spec(raw)
         if mode == "answer":
             approved_providers.update(_answer_providers(s, pid, raw))
@@ -367,11 +379,12 @@ def prepare_experiment(
         s.add(v)
         s.flush()
         vids.append(v.id)
-        if v.offline_hash not in hashes:
-            requested = pipelines.request_index(s, pid, raw, snapshot_id)
+        index_key = (sid, v.offline_hash)
+        if index_key not in hashes:
+            requested = pipelines.request_index(s, pid, raw, sid)
             if requested["job_id"] is not None:
                 index_job_ids.append(requested["job_id"])
-            hashes.add(v.offline_hash)
+            hashes.add(index_key)
     job = jobs.submit(
         s,
         pid,
@@ -440,13 +453,16 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
             for m in ("answer_exact_match", "answer_char_f1", "abstention_accuracy")
         )
     )
-    if strategy not in ("parameter", "architecture", "embedding"):
+    if strategy not in ("parameter", "architecture", "embedding", "chunking"):
         raise DomainError("VALIDATION_ERROR", "지원하지 않는 개선 전략이에요", status_code=422)
     if strategy != "parameter":
         candidates = [{"label": "기존 구성", "spec": v.spec}]
+        chunk_configs: list[dict[str, Any]] = []
+        snap = snapshots.get_snapshot(s, pid, ev.snapshot_id)
+        source_hashes: dict[str, str] = {}
         if strategy == "architecture":
             candidates.extend(improvement_graph.variants(v.spec, ev.k))
-        else:
+        elif strategy == "embedding":
             if pipelines.local_embedding_revision() is None:
                 raise DomainError("MODEL_UNAVAILABLE", "모델 라이브러리에서 E5 모델을 먼저 설치하세요", status_code=422)
             for node in v.spec["nodes"]:
@@ -458,6 +474,20 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
                 changed["params"]["embedder"] = "onnx.e5_small_q8" if current == "hash" else "hash"
                 candidates.append({"label": f"{node['id']} → {changed['params']['embedder']}", "spec": raw})
                 break
+        else:
+            cfg = ChunkConfig(**snap.chunk_config)
+            chunk_configs = [snap.chunk_config]
+            for rid in snap.revision_ids:
+                rev = s.get(DocumentRevision, rid)
+                if rev is None or not rev.text_hash or rev.parse_status != "parsed":
+                    raise DomainError("SOURCE_NOT_READY", "원문 파싱 및 해시 확인이 필요해요", status_code=409)
+                source_hashes[rid] = rev.text_hash
+            for size in sorted({max(50, round(cfg.max_chars * 0.75)), round(cfg.max_chars * 1.25)}):
+                if size == cfg.max_chars or cfg.overlap_chars > size // 2:
+                    continue
+                config = {**snap.chunk_config, "max_chars": size}
+                chunk_configs.append(config)
+                candidates.append({"label": f"청크 최대 {size}자", "spec": v.spec})
         if len(candidates) < 2:
             raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 구성 후보가 없어요", status_code=422)
         plan = {
@@ -473,6 +503,10 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
             "strategy": strategy,
             "approved_providers": approved_providers,
             "embedding_revision": pipelines.local_embedding_revision(),
+            "revision_ids": snap.revision_ids,
+            "source_hashes": source_hashes,
+            "snapshot_hash": snap.content_hash,
+            "chunk_configs": chunk_configs,
             "reason": "동일 DEV에서 구성 가설 비교",
             "candidates": candidates,
         }
@@ -533,12 +567,12 @@ def _with_plan_hash(plan: dict[str, Any]) -> dict[str, Any]:
     return {**plan, "plan_hash": digest}
 
 
-def improvement_submit(
-    s: Session, pid: str, eid: str, plan_hash: str, strategy: str = "parameter"
-) -> dict[str, Any]:
+def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str, strategy: str = "parameter") -> dict[str, Any]:
     plan = improvement_preview(s, pid, eid, strategy)
     if plan_hash != plan["plan_hash"]:
         raise DomainError("CONDITION_MISMATCH", "개선 계획이 변경됐어요. 다시 확인하세요", status_code=409)
+    if strategy == "chunking":
+        return _submit_chunk_compare(s, pid, plan)
     return prepare_experiment(
         s,
         pid,
@@ -556,3 +590,84 @@ def improvement_submit(
         limits=plan["limits"],
         mode=plan["mode"],
     )
+
+
+def _submit_chunk_compare(s: Session, pid: str, plan: dict[str, Any]) -> dict[str, Any]:
+    e = experiments.create(
+        s,
+        pid,
+        {
+            "name": "동일 원문 청킹 크기 비교",
+            "dataset_id": plan["dataset_id"],
+            "split": "dev",
+            "snapshot_id": plan["snapshot_id"],
+            "mode": plan["mode"],
+            "k": plan["k"],
+            "metrics": plan["metrics"],
+            "limits": plan["limits"],
+        },
+    )
+    job_ids = [
+        snapshots.request_snapshot(s, pid, cfg, plan["revision_ids"], experimental=True)
+        for cfg in plan["chunk_configs"][1:]
+    ]
+    job = jobs.submit(s, pid, "learning.chunk_compare", {"experiment_id": e.id, "plan": plan, "snapshot_jobs": job_ids})
+    return {"experiment_id": e.id, "job_id": job.id}
+
+
+@jobs.handler("learning.chunk_compare")
+def chunk_compare_job(ctx: jobs.JobContext) -> None:
+    plan = ctx.params["plan"]
+    if ctx.files is None:
+        raise DomainError("STORAGE_REQUIRED", "자료 저장소가 필요해요", status_code=409)
+    with ctx.db.session() as s:
+        ids = [plan["snapshot_id"]]
+        for jid in ctx.params["snapshot_jobs"]:
+            j = s.get(Job, jid)
+            snap = s.scalars(select(Snapshot).where(Snapshot.job_id == jid)).first()
+            if (
+                j is None
+                or j.status != "succeeded"
+                or snap is None
+                or snap.project_id != ctx.project_id
+                or sorted(snap.revision_ids) != sorted(plan["revision_ids"])
+                or snap.excluded
+            ):
+                raise DomainError("CONDITION_MISMATCH", "청킹 후보의 원문 범위가 달라 비교를 중단해요", status_code=409)
+            ids.append(snap.id)
+        baseline = snapshots.get_snapshot(s, ctx.project_id, plan["snapshot_id"])
+        if baseline.content_hash != plan["snapshot_hash"]:
+            raise DomainError("CONDITION_MISMATCH", "원본 스냅샷이 변경됐어요", status_code=409)
+        # 현재 파싱 원문 및 모든 후보의 실제 오프셋을 확인한다.
+        for rid, expected in plan["source_hashes"].items():
+            text = read_text(ctx.files, ctx.project_id, rid)
+            if similarity.text_hash(text) != expected:
+                raise DomainError("CONDITION_MISMATCH", "파싱 원문이 변경됐어요", status_code=409)
+            for sid in ids:
+                snap = snapshots.get_snapshot(s, ctx.project_id, sid)
+                rows = s.scalars(
+                    select(Chunk).where(Chunk.revision_id == rid, Chunk.config_hash == snap.chunk_config_hash)
+                )
+                if any(text[c.char_start : c.char_end] != c.text for c in rows):
+                    raise DomainError("CONDITION_MISMATCH", "청크와 원문 위치가 달라요", status_code=409)
+        if plan["embedding_revision"] and pipelines.local_embedding_revision() != plan["embedding_revision"]:
+            raise DomainError("MODEL_CHANGED", "승인한 임베딩 모델 리비전이 변경됐어요", status_code=409)
+        if plan["mode"] == "answer" and (
+            _answer_providers(s, ctx.project_id, plan["candidates"][0]["spec"]) != plan["approved_providers"]
+        ):
+            raise DomainError("PROVIDER_CHANGED", "승인한 제공자가 변경됐어요", status_code=409)
+        prepare_experiment(
+            s,
+            ctx.project_id,
+            plan["dataset_id"],
+            "dev",
+            plan["snapshot_id"],
+            plan["candidates"],
+            "동일 원문 청킹 크기 비교",
+            k=plan["k"],
+            metrics=plan["metrics"],
+            limits=plan["limits"],
+            mode=plan["mode"],
+            experiment_id=ctx.params["experiment_id"],
+            snapshot_variants=ids,
+        )

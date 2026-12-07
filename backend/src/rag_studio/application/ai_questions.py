@@ -21,7 +21,7 @@ from ..runtime import llm, question_profiles, question_quality
 from ..storage.db import BudgetReservation
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Dataset, EvalCaseRow, Job, Snapshot
-from . import budget, datasets, final_test, jobs
+from . import budget, datasets, final_test, jobs, snapshots
 from .projects import get_project
 from .sources import read_text
 
@@ -212,7 +212,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     snap = (
         s.get(Snapshot, req.snapshot_id)
         if req.snapshot_id
-        else s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+        else snapshots.latest_regular(s, pid)
     )
     if snap is None:
         raise DomainError("SNAPSHOT_REQUIRED", "자료 화면에서 스냅샷을 먼저 만드세요", status_code=422)

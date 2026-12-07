@@ -119,7 +119,7 @@ export function ExperimentPage() {
         <div>
           <h1 className="page__title">{e.name}</h1>
           <p className="cond-bar" aria-label="고정 조건">
-            <strong>고정</strong> 평가셋 v{f.dataset_version} · split {f.split ?? "전체"} · 스냅샷 <span className="mono">{f.snapshot_id}</span> · {f.mode === "answer" ? "답변까지" : "검색만"} · k={f.k} · 지표 정의 v{f.metric_def_version} · seed {f.seed} · 문항당 {f.limits.timeout_s}초
+            <strong>고정</strong> 평가셋 v{f.dataset_version} · split {f.split ?? "전체"} · {f.chunking_snapshots?.length ? `동일 원문 청킹 ${f.chunking_snapshots.length}개 스냅샷 비교 · 기준` : "스냅샷"} <span className="mono">{f.snapshot_id}</span> · {f.mode === "answer" ? "답변까지" : "검색만"} · k={f.k} · 지표 정의 v{f.metric_def_version} · seed {f.seed} · 문항당 {f.limits.timeout_s}초
             <span className="muted"> / 변경: 구성 버전</span>
           </p>
         </div>

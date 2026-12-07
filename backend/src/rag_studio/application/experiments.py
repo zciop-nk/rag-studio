@@ -23,6 +23,7 @@ from ..storage.models_data import (
     ExperimentRow,
     Job,
     PipelineVersion,
+    Snapshot,
 )
 from . import datasets, evaluations, jobs, pipelines
 from .projects import get_project
@@ -151,13 +152,19 @@ def add_candidate(
         )
     pf = evaluations.preflight(s, pid, _eval_body(e, version_id, confirm_cost))
     got = pf["conditions"].get("snapshot_id")
-    if got != e.snapshot_id:
+    allowed = e.limits.get("chunking_snapshots") or [e.snapshot_id]
+    if got not in allowed:
         raise DomainError(
             "CONDITION_MISMATCH",
             f"이 버전은 다른 스냅샷({got or '없음'})을 써서 실험 조건(스냅샷 {e.snapshot_id})과 달라 비교할 수 없어요",
             status_code=409,
             details={"expected_snapshot": e.snapshot_id, "got_snapshot": got},
         )
+    if got != e.snapshot_id:
+        base = s.get(Snapshot, e.snapshot_id)
+        candidate = s.get(Snapshot, got)
+        if base is None or candidate is None or sorted(base.revision_ids) != sorted(candidate.revision_ids):
+            raise DomainError("CONDITION_MISMATCH", "청킹 실험의 원문 리비전이 달라요", status_code=409)
     # 이전 런타임의 평가 이력과 신규 대화 맥락 조건을 섞지 않는다.
     for old in existing:
         prior = s.get(EvaluationRow, old.evaluation_id)
@@ -219,6 +226,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "label": c.label,
                 "version_id": c.version_id,
                 "version_seq": v.seq if v else None,
+                "snapshot_id": ev.snapshot_id,
                 "evaluation_id": ev.id,
                 "job_id": ev.job_id,
                 "status": status,
@@ -241,6 +249,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
             "dataset_version": datasets.get_dataset(s, pid, e.dataset_id).version,
             "split": e.split,
             "snapshot_id": e.snapshot_id,
+            "chunking_snapshots": e.limits.get("chunking_snapshots", []),
             "mode": e.mode,
             "k": e.k,
             "metrics": e.metrics,

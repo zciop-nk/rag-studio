@@ -745,3 +745,29 @@ def test_architecture_improvement_keeps_dev_and_source(client: TestClient, app):
     assert result["fixed"]["k"] == 3
     assert result["fixed"]["snapshot_id"] == plan["snapshot_id"]
     assert all(c["status"] == "succeeded" for c in result["candidates"])
+
+
+def test_chunk_improvement_keeps_default_snapshot_and_revisions(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(client, app, pid, dataset_id=did, split="dev", k=3, metrics=["recall", "ndcg"])
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path, params={"strategy": "chunking"})
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert len(plan["candidates"]) >= 2
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"], "strategy": "chunking"})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    ids = result["fixed"]["chunking_snapshots"]
+    assert len(set(ids)) == len(plan["candidates"])
+    assert len(result["candidates"]) == len(ids)
+    assert all(c["status"] == "succeeded" for c in result["candidates"])
+    snapshots = client.get(f"{base}/snapshots").json()["data"]
+    assert snapshots[0]["id"] == original["conditions"]["snapshot_id"]
+    assert all(s["revision_ids"] == plan["revision_ids"] for s in snapshots if s["id"] in ids)
+    assert sum(s["experimental"] for s in snapshots if s["id"] in ids) == len(ids) - 1
+    repeat = pf(client, pid, repeat_of=original["id"], version_id=original["conditions"]["target"])
+    assert not repeat["blockers"], repeat

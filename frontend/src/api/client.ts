@@ -631,6 +631,7 @@ export interface ExperimentSummary {
     dataset_version: number;
     split: string | null;
     snapshot_id: string;
+    chunking_snapshots?: string[];
     mode: "retrieve" | "answer";
     k: number;
     metrics: string[];

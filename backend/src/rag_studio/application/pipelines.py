@@ -24,7 +24,7 @@ from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
 from ..storage.files import BlobFileStore, FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
-from . import jobs, model_library
+from . import jobs, model_library, snapshots
 from .projects import get_project
 
 DEFAULT_NAME = "기본 파이프라인"
@@ -194,7 +194,7 @@ def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
 
 
 def latest_snapshot(s: Session, pid: str) -> Snapshot:
-    snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+    snap = snapshots.latest_regular(s, pid)
     if snap is None:
         raise DomainError(
             "SNAPSHOT_REQUIRED", "스냅샷이 없어요 — 자료 화면에서 스냅샷을 먼저 만드세요", status_code=422

@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ..errors import DomainError, NotFoundError
 from ..runtime.chunking import BlockSpan, ChunkConfig, chunk
 from ..storage.files import FileStore
-from ..storage.models_data import Chunk, Document, DocumentRevision, QualityIssue, Snapshot
+from ..storage.models_data import Chunk, Document, DocumentRevision, Job, QualityIssue, Snapshot
 from . import jobs, similarity
 from .projects import get_project
 from .sources import read_blocks, read_text
@@ -241,7 +241,14 @@ def snapshot_hash(entries: list[tuple[str, list[str]]], cfg_hash: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def request_snapshot(s: Session, pid: str, chunk_config: dict[str, Any] | None, revision_ids: list[str] | None) -> str:
+def request_snapshot(
+    s: Session,
+    pid: str,
+    chunk_config: dict[str, Any] | None,
+    revision_ids: list[str] | None,
+    *,
+    experimental: bool = False,
+) -> str:
     get_project(s, pid)
     try:
         cfg = ChunkConfig(**(chunk_config or {}))
@@ -270,7 +277,11 @@ def request_snapshot(s: Session, pid: str, chunk_config: dict[str, Any] | None, 
         s,
         pid,
         "snapshot.create",
-        {"revision_ids": sorted(set(revision_ids)), "chunk_config": json.loads(cfg.canonical())},
+        {
+            "revision_ids": sorted(set(revision_ids)),
+            "chunk_config": json.loads(cfg.canonical()),
+            "experimental": experimental,
+        },
     ).id
 
 
@@ -357,11 +368,24 @@ def snapshot_out(sn: Snapshot) -> dict[str, Any]:
     }
 
 
+def experimental_snapshot(s: Session, snap: Snapshot) -> bool:
+    job = s.get(Job, snap.job_id) if snap.job_id else None
+    return bool(job and job.params.get("experimental"))
+
+
+def latest_regular(s: Session, pid: str) -> Snapshot | None:
+    rows = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc()))
+    return next((sn for sn in rows if not experimental_snapshot(s, sn)), None)
+
+
 def list_snapshots(s: Session, pid: str) -> list[dict[str, Any]]:
     get_project(s, pid)
+    rows = list(s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())))
+    rows.sort(key=lambda sn: experimental_snapshot(s, sn))
     return [
         {
             **snapshot_out(x),
+            "experimental": experimental_snapshot(s, x),
             "documents": [
                 {"id": doc.id, "name": doc.name, "revision_id": rev.id}
                 for rev, doc in s.execute(
@@ -371,5 +395,5 @@ def list_snapshots(s: Session, pid: str) -> list[dict[str, Any]]:
                 )
             ],
         }
-        for x in s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc()))
+        for x in rows
     ]
