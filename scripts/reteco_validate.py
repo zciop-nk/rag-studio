@@ -86,9 +86,7 @@ def _validate(
     resolved = revision or prior.get("dataset_revision") or HfApi().dataset_info(DATASET, token=False).sha
     if not isinstance(resolved, str) or len(resolved) != 40 or any(c not in "0123456789abcdef" for c in resolved):
         raise ValueError("dataset revision must be an exact commit SHA")
-    official_commit = subprocess.check_output(
-        ["git", "-C", str(official), "rev-parse", "HEAD"], text=True
-    ).strip()
+    official_commit = subprocess.check_output(["git", "-C", str(official), "rev-parse", "HEAD"], text=True).strip()
     identity = {"scope": scope, "dataset_revision": resolved, "official_commit": official_commit}
     if resume and any(prior.get(key) != value for key, value in identity.items()):
         raise ValueError("resume scope or revision changed")
