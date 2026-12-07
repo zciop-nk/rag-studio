@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, apiUpload, errorMessage, type DatasetInfo, type EvalCaseItem, type ImportResult, type LeakReport } from "../api/client";
+import { api, apiUpload, errorMessage, type DatasetInfo, type EvalCaseItem, type ImportResult, type JobInfo, type LeakReport } from "../api/client";
 import { Modal } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { Badge, Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField, type Tone } from "../components/ui";
@@ -29,6 +29,9 @@ export const QTYPE_LABEL: Record<string, string> = {
   numerical: "수치 계산",
   causal: "인과",
   cross_document: "문서 간 결합",
+  unanswerable: "답변 불가 후보",
+  false_premise: "잘못된 전제",
+  adversarial: "적대적 입력",
 };
 export const ORIGIN_LABEL = { human: "사람 작성", generated: "자동 생성", imported: "가져옴" } as const;
 
@@ -70,6 +73,8 @@ export function DatasetsPage() {
     qc.invalidateQueries({ queryKey: ["leaks", pid] });
   };
   const onErr = (e: unknown) => toast({ tone: "err", message: errorMessage(e) });
+  const [recoverConfirm, setRecoverConfirm] = useState(false);
+  const recover = useMutation({mutationFn:()=>api.post(`/projects/${pid}/datasets/${did}:recover-ai`,{confirmed:recoverConfirm}),onSuccess:()=>{setRecoverConfirm(false);refresh();},onError:onErr});
 
   const create = useMutation({
     mutationFn: () => api.post<DatasetInfo>(`/projects/${pid}/datasets`, { name: newName }),
@@ -189,7 +194,8 @@ export function DatasetsPage() {
             )}
           </div>
 
-          {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
+          {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.status ?? "succeeded"} · {h.error ?? ""} · {h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
+          {ds?.generation_history?.slice(-1)[0]?.status === "running" && <Card title="중단된 AI 호출 확인"><p>5분 이상 지난 실행만 복구할 수 있어요. 제공자 사용량 및 앱의 미정산 비용을 먼저 확인하세요.</p><label className="checkbox"><input type="checkbox" checked={recoverConfirm} onChange={(e)=>setRecoverConfirm(e.target.checked)} />기존 호출이 종료됐고 사용량을 확인했어요.</label><Button disabled={!recoverConfirm || recover.isPending} onClick={()=>recover.mutate()}>중단 기록으로 전환</Button></Card>}
           {ds?.split_policy === "official" && <Notice tone="neutral">공식 평가셋 · 원본 ID·순서·split 유지. 자체 문항은 별도 평가셋에 추가하세요.</Notice>}
           {ds?.frozen && <Notice tone="neutral">잠긴 버전이에요. 고치려면 평가셋 목록에서 다음 버전을 고르세요.</Notice>}
           {ds?.final_test?.state === "used" && <Notice tone="warn">최종 평가 접수 이력이 있어요. 같은 test는 다시 사용할 수 없어요. {ds.final_test.evaluation_id && <Link to={`/projects/${pid}/evaluations/${ds.final_test.evaluation_id}`}>최종 평가 보기</Link>}</Notice>}
@@ -393,7 +399,7 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
 }
 
 
-const AI_TYPES = ["fact", "procedure", "comparison", "temporal", "table", "multi_hop", "reasoning", "conflict", "context", "troubleshooting", "condition", "exception", "numerical", "causal", "cross_document"];
+const AI_TYPES = ["fact", "procedure", "comparison", "temporal", "table", "multi_hop", "reasoning", "conflict", "context", "troubleshooting", "condition", "exception", "numerical", "causal", "cross_document", "unanswerable", "false_premise", "adversarial"];
 type AIPreflight = { plan_hash: string; destination: string; model: string; sampled_chunks: number; total_chunks: number; previously_sent: number; input_characters: number; targets: number; quota: Record<string, number>; budget: { paid: boolean; estimate: number } };
 type AIResult = { added: number; rejected: number; requested: number; by_type: Record<string, number>; missing_by_type: Record<string, number>; sampled_chunks: number; total_chunks: number; covered_chunks: number; cost: number | null };
 function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; official: boolean; onDone: () => void }) {
@@ -406,6 +412,10 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
   const [types, setTypes] = useState(["fact", "procedure", "comparison", "reasoning"]);
   const [confirm, setConfirm] = useState(false);
   const [reuseCovered, setReuseCovered] = useState(false);
+  const [maxBatches, setMaxBatches] = useState(10);
+  const [maxCost, setMaxCost] = useState(0);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [batchConfirm, setBatchConfirm] = useState(false);
   const [profile, setProfile] = useState("custom");
   const [snapshot, setSnapshot] = useState("");
   const [documentIds, setDocumentIds] = useState<string[]>([]);
@@ -427,9 +437,17 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
     onSuccess: () => { setConfirm(false); plan.reset(); onDone(); },
     onError: () => { setConfirm(false); plan.reset(); },
   });
-  const busy = run.isPending || plan.isPending;
+  const batch = useMutation({
+    mutationFn: () => api.post<{job_id: string}>(`/projects/${pid}/datasets/${did}:generate-ai-batch`, {request: {...request, plan_hash: checked?.plan_hash, confirm_cost: confirm}, max_batches: maxBatches, max_cost: maxCost}),
+    onSuccess: (r) => { setJobId(r.job_id); setConfirm(false); setBatchConfirm(false); plan.reset(); onDone(); },
+  });
+  const job = useQuery({queryKey:["job",jobId],enabled:!!jobId,queryFn:() => api.get<JobInfo>(`/jobs/${jobId}`),refetchInterval: (q) => ["queued","running"].includes(q.state.data?.status ?? "queued") ? 1000 : false});
+  const active = !!jobId && (!job.data || ["queued","running"].includes(job.data.status));
+  const cancel = useMutation({mutationFn:() => api.post(`/jobs/${jobId}:cancel`,{}),onSuccess:()=>{job.refetch();onDone();}});
+  const busy = run.isPending || plan.isPending || batch.isPending || active;
+
   const valid = !!selectedSnapshot && !!selected && !!purpose.trim() && !!model.trim() && types.length > 0 && Number.isInteger(count) && count >= 1 && count <= 20;
-  const reset = () => { setConfirm(false); plan.reset(); };
+  const reset = () => { setConfirm(false); setBatchConfirm(false); plan.reset(); };
   return <Modal open={open} onOpenChange={(o) => { if (!busy) { if (!o) reset(); onOpenChange(o); } }} title="목적별 AI 질문 생성" description="자료 스냅샷의 청크를 배치별로 선택하고 원문 인용을 검증해요. 기존 질문 보완은 질문을 바꾸지 않습니다." footer={<><Button disabled={busy || !valid} onClick={() => plan.mutate()}>호출 조건 확인</Button><Button variant="primary" disabled={busy || !valid || !checked || (!!checked.budget.paid && !confirm)} onClick={() => run.mutate()}>AI 문항 생성·보완</Button></>}>
     <SelectField id="ai-question-mode" label="작업" value={mode} onChange={(e) => { setMode(e.target.value as "generate" | "enrich"); reset(); }} options={official ? [{value:"enrich",label:"기존 공식 질문의 정답·근거 보완"}] : [{value:"generate",label:"새 질문 생성"},{value:"enrich",label:"기존 질문의 정답·근거 보완"}]} />
     <label htmlFor="ai-question-purpose">RAG 목적 및 평가 요구사항</label>
@@ -443,12 +461,23 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
     <TextField id="ai-question-model" label="모델 이름" value={model} disabled={busy} onChange={(e) => { setModel(e.target.value); reset(); }} />
     <TextField id="ai-question-count" label="문항 수 (1~20)" type="number" min={1} max={20} value={count} disabled={busy} onChange={(e) => { setCount(Number(e.target.value)); reset(); }} />
     {mode === "generate" && <label className="checkbox"><input type="checkbox" checked={reuseCovered} disabled={busy} onChange={(e) => { setReuseCovered(e.target.checked); reset(); }} />이미 사용한 청크도 다시 검증 (다른 질문 유형 생성)</label>}
-    {mode === "generate" && <SelectField id="ai-question-profile" label="출제 프로필" value={profile} onChange={(e) => { setProfile(e.target.value); reset(); }} options={[{value:"custom",label:"직접 유형·비율 설정"},{value:"general",label:"일반 지식 검색"},{value:"technical",label:"절차·기술지원"},{value:"structure",label:"표·조건·수치"},{value:"reasoning",label:"복합 추론"},{value:"temporal",label:"시간·규정"},{value:"conversation",label:"대화 맥락"}]} />}
+    {mode === "generate" && <SelectField id="ai-question-profile" label="출제 프로필" value={profile} onChange={(e) => { setProfile(e.target.value); reset(); }} options={[{value:"custom",label:"직접 유형·비율 설정"},{value:"general",label:"일반 지식 검색"},{value:"technical",label:"절차·기술지원"},{value:"structure",label:"표·조건·수치"},{value:"reasoning",label:"복합 추론"},{value:"temporal",label:"시간·규정"},{value:"conversation",label:"대화 맥락"},{value:"robustness",label:"보류·잘못된 전제·적대적 입력"}]} />}
     {mode === "generate" && profile === "custom" && <fieldset disabled={busy}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); reset(); }} />{QTYPE_LABEL[t]}</label>)}</div>{types.map((t) => <TextField key={t} id={`weight-${t}`} label={`${QTYPE_LABEL[t]} 상대 비중`} type="number" min={1} max={100} value={weights[t] ?? 1} onChange={(e) => { setWeights((old) => ({...old,[t]:Math.max(1,Math.min(100,Math.floor(Number(e.target.value) || 1)))})); reset(); }} />)}</fieldset>}
+    <p className="field__hint">답변 불가 후보·잘못된 전제·적대적 입력은 전체 자료 부재를 자동 확정하지 않아요. 사람이 검수하세요.</p>
     <p className="field__hint">생성은 미사용 청크를 우선하며 한 번 최대 16개 청크·20문항이에요. 보완은 최대 8개 기존 질문이며 공식 test는 전송하지 않아요.</p>
     {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 청크 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>
       {checked.budget.paid && <label className="checkbox"><input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} />표시된 API로 자료·목적·평가 기준을 전송하고 예상 비용을 확인했어요.</label>}
     </Card>}
+    {checked && mode === "generate" && !reuseCovered && <Card title="자료 자동 배치 생성">
+      <TextField id="ai-max-batches" label="최대 배치 수 (1~100)" type="number" min={1} max={100} value={maxBatches} onChange={(e)=>{setMaxBatches(Number(e.target.value));setBatchConfirm(false);}} />
+      {checked.budget.paid && <TextField id="ai-batch-cost" label="전체 자동 호출 비용 상한 (원)" type="number" min={0} value={maxCost} onChange={(e)=>{setMaxCost(Number(e.target.value));setBatchConfirm(false);}} />}
+      <p className="field__hint">한 배치 최대 {count}문항·16청크. 선택 자료의 미사용 청크 또는 배치/비용 한도까지 반복해요. 실제 생성 수는 검증 탈락에 따라 달라져요.</p>
+      <label className="checkbox"><input type="checkbox" checked={batchConfirm} onChange={(e)=>setBatchConfirm(e.target.checked)} />선택 자료 범위와 최대 배치·비용 한도 내 반복 호출을 확인했어요.</label>
+      <Button disabled={busy || !batchConfirm || !Number.isInteger(maxBatches) || maxBatches<1 || maxBatches>100 || (checked.budget.paid && (!confirm || maxCost<=0 || maxCost<checked.budget.estimate))} onClick={()=>batch.mutate()}>자동 배치 시작</Button>
+    </Card>}
+    {jobId && <Card title="자동 생성 작업"><p>{job.data?.status ?? "queued"} · {job.data?.progress_done ?? 0}/{job.data?.progress_total ?? maxBatches} 배치</p>{job.data?.error && <Notice tone="warn">{job.data.error.message}</Notice>}{active && <Button disabled={cancel.isPending || job.data?.cancel_requested} onClick={()=>cancel.mutate()}>다음 배치부터 취소</Button>}{!active && <Button onClick={()=>{onDone();setJobId(null);}}>결과 새로고침</Button>}<p className="field__hint">완료한 문항은 보존되며 모두 미검수 상태예요.</p></Card>}
+    {batch.isError && <Notice tone="err">{errorMessage(batch.error)}</Notice>}
+    {cancel.isError && <Notice tone="err">{errorMessage(cancel.error)}</Notice>}
     {busy && <Spinner label="AI 문항 처리 중" />}
     {plan.isError && <Notice tone="err">{errorMessage(plan.error)}</Notice>}
     {run.isError && <Notice tone="err">{errorMessage(run.error)}</Notice>}

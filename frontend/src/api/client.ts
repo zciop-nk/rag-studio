@@ -396,7 +396,7 @@ export interface DatasetInfo {
   parent_id: string | null;
   split_seed: number;
   split_policy?: "internal" | "official";
-  generation_history?: { mode: string; model: string; sampled_chunks?: number; sample_ids: string[]; cost: number | null; created_at: string; by_type: Record<string, number> }[];
+  generation_history?: { status?: string; error?: string; mode: string; model: string; sampled_chunks?: number; sample_ids: string[]; cost: number | null; created_at: string; by_type: Record<string, number> }[];
   created_at: string;
   frozen_at: string | null;
   case_count: number;

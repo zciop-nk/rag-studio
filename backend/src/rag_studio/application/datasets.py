@@ -472,6 +472,7 @@ def record_preview(
     d.import_manifest = {
         "status": "preview",
         "source_sha256": source_hash,
+        "source_path": f"assessment-originals/{source_hash}",
         "source_name": source_name,
         "rows": rows,
         "count": len(rows),

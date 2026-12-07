@@ -25,6 +25,7 @@ PROFILES: dict[str, dict[str, int]] = {
     },
     "temporal": {"temporal": 40, "comparison": 20, "condition": 15, "exception": 15, "conflict": 10},
     "conversation": {"fact": 30, "context": 40, "procedure": 15, "condition": 15},
+    "robustness": {"unanswerable": 40, "false_premise": 30, "adversarial": 30},
 }
 
 
