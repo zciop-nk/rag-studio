@@ -246,3 +246,57 @@ def test_every_node_glossary_term_exists():
     terms = yaml.safe_load((Path(__file__).resolve().parents[3] / "docs" / "glossary.yaml").read_text(encoding="utf-8"))
     missing = [n.type for n in REGISTRY.values() if n.glossary and n.glossary not in terms]
     assert missing == []
+
+
+def test_changed_passages_only_reembedded(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid = ready_project(client, app)
+    calls = []
+
+    class CountingEmbedder(HashEmbedder):
+        def embed(self, texts, kind="passage"):
+            if kind == "passage":
+                calls.extend(texts)
+            return super().embed(texts, kind)
+
+    monkeypatch.setattr(svc, "embedder_factory", lambda name: CountingEmbedder())
+    assert put(client, pid, hash_spec()).is_success
+    first = build(client, app, pid)
+    before = len(calls)
+    assert before > 1
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(
+        f"{base}/sources", files={"files": ("출장.md", DOCS["출장.md"].replace("12만 원", "15만 원").encode())}
+    ).is_success
+    jobs.run_pending(app.state.db, app.state.files)
+    assert client.post(f"{base}/snapshots", json={"chunk_config": {"max_chars": 200}}).is_success
+    jobs.run_pending(app.state.db, app.state.files)
+    second = build(client, app, pid)
+    assert first["index_id"] != second["index_id"]
+    rows = client.get(f"{base}/indexes").json()["data"]
+    row = next(r for r in rows if r["id"] == second["index_id"])
+    assert row["status"] == "ready"
+    dense = next(m for m in row["models"] if m["kind"] == "dense")
+    assert dense["reused_passages"] > 0
+    assert dense["embedded_unique_passages"] == len(calls) - before
+    assert 0 < dense["embedded_unique_passages"] < before
+    assert any("15만 원" in text for text in calls[before:])
+    assert dry(client, pid)["status"] == "ok"
+
+
+def test_incremental_model_identity_and_exact_text():
+    import numpy as np
+
+    from rag_studio.runtime.dense import VectorIndex
+    from rag_studio.runtime.incremental import PassageReuse
+
+    model = HashEmbedder()
+    old = VectorIndex.build(["old"], ["동일 원문"], model)
+    reuse = PassageReuse(model, {"동일 원문", "동일 원문 "})
+    reuse.seed(old, {"old": "동일 원문"})
+    changed = VectorIndex.build(["a", "b"], ["동일 원문", "동일 원문 "], reuse)
+    full = VectorIndex.build(["a", "b"], ["동일 원문", "동일 원문 "], model)
+    assert np.allclose(changed.matrix, full.matrix)
+    assert reuse.stats() == {"reused_passages": 1, "embedded_unique_passages": 1}
+    other = PassageReuse(HashEmbedder(dim=64), {"동일 원문"})
+    other.seed(old, {"old": "동일 원문"})
+    assert not other.cached

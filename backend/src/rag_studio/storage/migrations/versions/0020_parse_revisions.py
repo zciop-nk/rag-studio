@@ -21,12 +21,8 @@ def downgrade() -> None:
     if cfg is not None and cfg.attributes.get("drop_all_tables"):
         return
     bind = op.get_bind()
-    duplicates = bind.execute(
-        sa.text(
-            "SELECT project_id, sha256 FROM document_revisions "
-            "GROUP BY project_id, sha256 HAVING COUNT(*) > 1 LIMIT 1"
-        )
-    ).first()
+    sql = "SELECT project_id, sha256 FROM document_revisions GROUP BY project_id, sha256 HAVING COUNT(*) > 1 LIMIT 1"
+    duplicates = bind.execute(sa.text(sql)).first()
     if duplicates:
         raise RuntimeError("재파싱 리비전이 있어 무손실 다운그레이드할 수 없습니다. 백업을 사용하세요.")
     with op.batch_alter_table("document_revisions") as batch:
