@@ -140,6 +140,24 @@ test("P17: native 대회 지표 계산과 이력 재조회", async ({ page }) =>
   const rows = (await (await page.request.get(`/api/v1/projects/${pid}/official-scores`)).json()).data;
   expect(rows).toHaveLength(1);
   expect(rows[0].organizer_verified).toBe(false);
+
+  await page.getByLabel("채점 정책").selectOption("release");
+  await page.getByLabel("데이터 릴리스").fill("synthetic-release-policy");
+  await page.getByLabel("도메인 1", { exact: true }).fill("fixture-a");
+  await page.getByLabel("qrels 1 (qid 0 docid rel)").fill("q1 0 d1 1\nq2 0 d1 1");
+  await page.getByLabel("TREC run 1 (qid Q0 docid rank score tag)").fill("q1 Q0 d1 1 2 fixture\nq1 Q0 d1 2 1 fixture\nq1 Q0 unknown 3 99 fixture");
+  await page.getByLabel("전체 corpus 문서 ID 1 (한 줄에 하나)").fill("d1");
+  await page.getByRole("button", { name: "도메인 추가" }).click();
+  await page.getByLabel("도메인 2", { exact: true }).fill("fixture-b");
+  await page.getByLabel("qrels 2 (qid 0 docid rel)").fill("q3 0 d1 1");
+  await page.getByLabel("전체 corpus 문서 ID 2 (한 줄에 하나)").fill("d1");
+  await page.getByRole("button", { name: "로컬 공식 지표 계산" }).click();
+  await expect(page.getByText("입력 도메인 macro nDCG@10: 0.2500", { exact: true })).toBeVisible();
+  await expect(page.getByText(/duplicate_documents 1/)).toBeVisible();
+  await expect(page.getByText(/unknown_documents 1/)).toBeVisible();
+  await verifyScreen(page, "P17-release-scorer");
+  await page.reload();
+  await expect(page.getByText("입력 도메인 macro nDCG@10: 0.2500", { exact: true })).toBeVisible();
 });
 
 
