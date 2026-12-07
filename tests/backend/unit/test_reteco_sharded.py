@@ -1,12 +1,15 @@
 """Verify the full-coverage gate without downloading any public corpus."""
 
 import hashlib
+import importlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from rag_studio.runtime.reteco_local import run_release
 
 
 def dump(path: Path, value: dict) -> None:
@@ -96,3 +99,36 @@ def test_full_aggregation_requires_every_domain_and_intact_run(tmp_path: Path):
     assert result["partial_scores"] is True
     assert result["results"]["1a-current"]["domains"] == 12
     assert result["missing_or_failed"][0]["domain"] == "d0"
+
+
+def test_history_query_partitions_match_unsplit_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts"))
+    recovery = importlib.import_module("reteco_history_recovery")
+    monkeypatch.setattr(recovery, "download", lambda *args: None)
+    data = tmp_path / "data"
+    folder = data / "track1_tempo/history"
+    folder.mkdir(parents=True)
+    documents = [
+        {"id": "a", "content": "history government"},
+        {"id": "b", "content": "history government"},
+        {"id": "z", "content": "science history"},
+    ]
+    queries = [
+        {"id": "q1", "query": "history"},
+        {"id": "q2", "query": "government"},
+        {"id": "q3", "query": "unmatched"},
+        {"id": "q4", "query": "science"},
+    ]
+    for filename, records in (("documents.jsonl", documents), ("examples_dev.jsonl", queries)):
+        (folder / filename).write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    (folder / "qrels_dev.txt").write_text("q1 0 z 1\nq2 0 b 1\nq3 0 a 1\nq4 0 z 1\n", encoding="utf-8")
+    direct = run_release(data, tmp_path / "direct", "1a", "dev")
+    parts = tmp_path / "parts"
+    for i in range(3):
+        recovery.run_part(data, parts / f"history-1a-{i}", "1a", i, 3, "a" * 40)
+    merged = recovery.merge_parts(data, parts, tmp_path / "merged", "1a", 3, "a" * 40)
+    assert merged["macro_ndcg_cut_10"] == direct["macro_ndcg_cut_10"]
+    assert merged["per_domain"]["history"]["run_sha256"] == direct["per_domain"]["history"]["run_sha256"]
+    (parts / "history-1a-0/part.trec").write_text("corrupt", encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid history partition"):
+        recovery.merge_parts(data, parts, tmp_path / "damaged", "1a", 3, "a" * 40)
