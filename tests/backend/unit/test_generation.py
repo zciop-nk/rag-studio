@@ -7,6 +7,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
+from typing import Any
 
 import httpx
 import pytest
@@ -454,7 +455,7 @@ def test_actual_ollama_pipeline(client: TestClient, app):
     )
     report_path = Path(os.environ.get("RS_OLLAMA_REPORT", "dist/real-ollama.json"))
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    report = {"model": model, "scope": "synthetic_smoke", "status": "failed", "cases": []}
+    report: dict[str, Any] = {"model": model, "scope": "synthetic_smoke", "status": "failed", "cases": []}
     try:
         for question, expected in [
             ("연차 휴가는 1년에 며칠인가요?", "15"),
@@ -470,7 +471,7 @@ def test_actual_ollama_pipeline(client: TestClient, app):
                 "answer_status": run.answer_status.value if run.answer_status else None,
                 "citations": len(run.citations),
                 "tokens": run.tokens.model_dump(mode="json") if run.tokens else None,
-                "error": run.error,
+                "error": run.error.model_dump(mode="json") if run.error else None,
                 "quality_match": (
                     expected in (run.answer or "") if expected is not None else run.answer_status == "abstained"
                 ),
