@@ -108,10 +108,38 @@ class Plan:
     digest: str
     prior: set[str]
     history_length: int
+    approved_price: dict[str, Any] | None
 
 
 def _terms(text: str) -> set[str]:
     return set(re.findall(r"[\w-]{2,}", text.casefold()))
+
+
+def _segments(rows: list[Chunk]) -> list[Chunk]:
+    # 긴 청크는 전송 가능한 원문 범위로 분리. 원래 DB 청크는 수정하지 않는다.
+    out = []
+    for row in rows:
+        if len(row.text) <= 1500:
+            out.append(row)
+            continue
+        for offset in range(0, len(row.text), 1500):
+            part = row.text[offset : offset + 1500]
+            out.append(
+                Chunk(
+                    id=f"{row.id}:{offset}",
+                    project_id=row.project_id,
+                    document_id=row.document_id,
+                    revision_id=row.revision_id,
+                    config_hash=row.config_hash,
+                    seq=row.seq,
+                    page=row.page,
+                    char_start=row.char_start + offset,
+                    char_end=row.char_start + offset + len(part),
+                    content_hash=hashlib.sha256(part.encode()).hexdigest(),
+                    text=part,
+                )
+            )
+    return out
 
 
 def _sample(rows: list[Chunk], purpose: str, prior: set[str], targets: list[EvalCaseRow]) -> list[Chunk]:
@@ -186,6 +214,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
         rows = [c for c in rows if c.document_id in req.document_ids]
     if not rows:
         raise DomainError("SNAPSHOT_EMPTY", "검색 자료 스냅샷이 비어 있어요", status_code=422)
+    rows = _segments(rows)
     cases = datasets.cases_of(s, did)
     attempts = Counter(
         cid for record in d.generation_history if record.get("mode") == req.mode for cid in record.get("target_ids", [])
@@ -321,7 +350,20 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
             ensure_ascii=False,
         ).encode()
     ).hexdigest()
-    return Plan(d, snap, provider, rows, sample, targets, quotas, messages, digest, prior, len(d.generation_history))
+    return Plan(
+        d,
+        snap,
+        provider,
+        rows,
+        sample,
+        targets,
+        quotas,
+        messages,
+        digest,
+        prior,
+        len(d.generation_history),
+        price.model_dump(mode="json") if price else None,
+    )
 
 
 def preflight(s: Session, pid: str, did: str, req: GenerateInput) -> dict[str, Any]:
@@ -409,7 +451,14 @@ def _finish_failed(
 
 
 def generate(
-    s: Session, files: FileStore, pid: str, did: str, req: GenerateInput, *, batch_job_id: str | None = None
+    s: Session,
+    files: FileStore,
+    pid: str,
+    did: str,
+    req: GenerateInput,
+    *,
+    batch_job_id: str | None = None,
+    remaining_batch_cost: float | None = None,
 ) -> dict[str, Any]:
     final_test.lock(s)
     plan = prepare(s, pid, did, req)
@@ -449,6 +498,8 @@ def generate(
             req.confirm_cost,
             deadline=monotonic() + 60,
             reservation_id=reservation_id,
+            approved_price=plan.approved_price,
+            reservation_limit=remaining_batch_cost,
         )
     except (llm.LLMError, DomainError) as exc:
         _finish_failed(s, plan, exc.code)
@@ -646,6 +697,9 @@ def generate(
         "provider": plan.provider.id,
         "model": req.model,
         "sample_ids": [c.id for c in plan.sample],
+        "source_ranges": [
+            {"revision_id": c.revision_id, "start": c.char_start, "end": c.char_end} for c in plan.sample
+        ],
         "quota": plan.quotas,
         "by_type": actual,
         "case_ids": added,
@@ -672,6 +726,7 @@ def generate(
         "sampled_chunks": len(plan.sample),
         "total_chunks": len(plan.rows),
         "covered_chunks": len((plan.prior | {c.id for c in plan.sample}) & {c.id for c in plan.rows}),
+        "coverage_unit": "source_segment",
         "snapshot_id": plan.snapshot.id,
         "method": PROMPT_VERSION,
         "cost": cost,
@@ -769,6 +824,7 @@ def run_batch(ctx: jobs.JobContext) -> None:
                     did,
                     req.model_copy(update={"plan_hash": plan.digest}),
                     batch_job_id=ctx.job_id,
+                    remaining_batch_cost=float(ctx.params["max_cost"]) - total_cost if plan.provider.paid else None,
                 )
                 paid = plan.provider.paid
         except DomainError as exc:
@@ -787,6 +843,11 @@ def run_batch(ctx: jobs.JobContext) -> None:
                 DomainError("AI_COST_UNKNOWN", "호출 비용 확인이 필요해요", status_code=409), completed=True
             )
         total_cost += float(result["cost"] or 0)
+        if paid and total_cost > float(ctx.params["max_cost"]):
+            raise jobs.PolicyStopped(
+                DomainError("AI_BATCH_COST", "실제 정산 비용이 예상 상한을 초과했어요", status_code=402),
+                completed=True,
+            )
         if result["covered_chunks"] >= result["total_chunks"]:
             ctx.event("log", "선택 자료의 미사용 청크 전송 완료")
             break

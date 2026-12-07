@@ -87,6 +87,21 @@ def _block(code: str, message: str) -> dict[str, str]:
 
 def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     """{conditions, eligible_counts, est_time_s, est_cost, blockers[]}. 여기서 본 분모 = 결과 분모."""
+    prior = None
+    if body.get("repeat_of"):
+        prior = get_evaluation(s, pid, str(body["repeat_of"]))
+        if prior.split != "dev" or prior.preflight.get("conditions", {}).get("external") or not prior.ended_at:
+            raise DomainError("REPEAT_INVALID", "완료된 내부 DEV 평가만 반복할 수 있어요", status_code=422)
+        body = {
+            **body,
+            "dataset_id": prior.dataset_id,
+            "split": prior.split,
+            "mode": prior.mode,
+            "metrics": prior.metrics,
+            "k": prior.k,
+            "limits": prior.limits,
+            "judge": prior.preflight.get("conditions", {}).get("judge"),
+        }
     d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
     split = body.get("split") or None
     if split is not None and split not in datasets.SPLITS:
@@ -166,6 +181,13 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             )
         if mode == "answer" and ans is not None and ans.type == "answer.llm" and cases:
             est_cost = _cost_check(s, pid, params_of(spec, ans.id), len(cases), body, limits, blockers)
+    if prior is not None and (
+        snap_id != prior.snapshot_id
+        or [c.id for c in cases] != prior.case_ids
+        or prior.metric_def_version != M.METRIC_DEF_VERSION
+        or conversation_context(cases) != prior.preflight.get("conversation", {})
+    ):
+        blockers.append(_block("CONDITION_MISMATCH", "기존 평가의 자료·문항·지표 조건과 달라요"))
     judge_cfg = _judge_cfg(body) if "faithfulness_judge" in wanted else None
     if "faithfulness_judge" in wanted and judge_cfg is None:
         blockers.append(
@@ -667,6 +689,8 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and bool(e.preflight.get("conditions", {}).get("external"))
             == bool(ev.preflight.get("conditions", {}).get("external"))
             and set(e.metrics) == set(ev.metrics)
+            and e.limits == ev.limits
+            and e.preflight.get("conditions", {}).get("judge") == ev.preflight.get("conditions", {}).get("judge")
             and len(results_of(s, e.id)) == len(e.case_ids)
             and len(rows) == len(ev.case_ids)
         ],

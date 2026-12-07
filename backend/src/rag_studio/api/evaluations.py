@@ -9,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..application import evaluations as svc
-from ..application import rubric_scoring
+from ..application import learning, rubric_scoring
 from ..application.projects import get_project
 from ..errors import DomainError
 from .deps import db_session
@@ -91,3 +91,15 @@ def cases_csv(pid: str, eid: str, s: DB) -> PlainTextResponse:
 @router.post("/projects/{pid}/evaluations/{eid}/rubric-score")
 def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) -> dict[str, Any]:
     return {"data": rubric_scoring.score(s, pid, eid, body)}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/improvement")
+def improvement_preview(pid: str, eid: str, s: DB) -> dict[str, Any]:
+    return {"data": learning.improvement_preview(s, pid, eid)}
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/improvement", status_code=202)
+def improvement_submit(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
+    if body.get("confirmed") is not True:
+        raise DomainError("CONFIRM_REQUIRED", "비교할 설정을 먼저 확인하세요", status_code=422)
+    return {"data": learning.improvement_submit(s, pid, eid, str(body.get("plan_hash", "")))}

@@ -134,15 +134,18 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
         parent_id=d.id,
         split_seed=d.split_seed,
         split_policy=d.split_policy,
-        generation_history=list(d.generation_history),
+        generation_history=[],
         import_manifest=d.import_manifest,
     )
     s.add(nxt)
     s.flush()
+    copied_ids: dict[str, str] = {}
     for c in cases_of(s, d.id):
+        new_id = jobs.new_id("case")
+        copied_ids[c.id] = new_id
         s.add(
             EvalCaseRow(
-                id=jobs.new_id("case"),
+                id=new_id,
                 project_id=pid,
                 dataset_id=nxt.id,
                 seq=c.seq,
@@ -162,6 +165,23 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
                 reviewed_at=c.reviewed_at,
             )
         )
+    history = []
+    for record in d.generation_history:
+        copied = dict(record)
+        for key in ("target_ids", "unresolved_ids", "case_ids"):
+            if key in copied:
+                copied[key] = [copied_ids[cid] for cid in copied[key] if cid in copied_ids]
+        for key in ("quality_flags", "quality_reviews"):
+            if key in copied:
+                copied[key] = {copied_ids[cid]: value for cid, value in copied[key].items() if cid in copied_ids}
+        for cid, verdict in copied.get("quality_reviews", {}).items():
+            copied["quality_reviews"][cid] = {
+                **verdict,
+                "case_id": cid,
+                "duplicate_of": copied_ids.get(verdict.get("duplicate_of")),
+            }
+        history.append(copied)
+    nxt.generation_history = history
     s.flush()
     return {"frozen": dataset_out(s, d), "next": dataset_out(s, nxt)}
 
@@ -239,6 +259,21 @@ def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCa
     editable(d)
     if d.split_policy == "official" and "question" in patch and str(patch["question"]).strip() != c.question:
         raise DomainError("OFFICIAL_IMMUTABLE", "공식 질문 원문은 변경할 수 없어요", status_code=422)
+    if d.split_policy == "official":
+        if "answerable" in patch and patch["answerable"] != c.answerable:
+            raise DomainError("OFFICIAL_IMMUTABLE", "공식 답변 가능 여부는 자체 평가셋에서 변경하세요", status_code=422)
+        if c.reference_answer and "reference_answer" in patch and patch["reference_answer"] != c.reference_answer:
+            manifest = d.import_manifest or {}
+            original = next(
+                (
+                    r
+                    for i, r in enumerate(manifest.get("rows", []), 1)
+                    if str(r.get("external_id") or f"row-{i}") == c.external_id
+                ),
+                {},
+            )
+            if original.get("reference_answer") is not None:
+                raise DomainError("OFFICIAL_IMMUTABLE", "공식 정답은 변경할 수 없어요", status_code=422)
     if "answer_only" in patch and not isinstance(patch["answer_only"], bool):
         raise DomainError("VALIDATION_ERROR", "answer_only는 참·거짓으로 지정하세요", status_code=422)
     # 검수 상태는 다른 필드 변경 후 검사한다.

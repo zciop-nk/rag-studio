@@ -61,7 +61,7 @@ def score(s: Session, pid: str, eid: str, body: RubricInput) -> dict[str, Any]:
             answer = (run.payload or {}).get("run", {}).get("answer") if run else None
             if result.failed or result.answer_status == "error":
                 answer_score = 0.0 if facts or not case.answerable else None
-            elif not case.answerable:
+            elif not original.get("answerable", case.answerable):
                 answer_score = result.values.get("abstention_accuracy", {}).get("value")
             elif result.answer_status == "abstained" and facts:
                 answer_score = 0.0
@@ -70,7 +70,7 @@ def score(s: Session, pid: str, eid: str, body: RubricInput) -> dict[str, Any]:
             # 후보 위치가 제공되지 않았다면 N/A. 검색 후보 페이지와 실제 답변 인용은 구분한다.
             if result.candidates:
                 candidate_pages = set()
-                for cand in result.candidates:
+                for cand in result.candidates[: ev.k]:
                     loc = cand.get("locator") or {}
                     doc = s.get(Document, loc.get("document_id")) if loc.get("document_id") else None
                     if doc and doc.project_id == pid and isinstance(loc.get("page"), int):
@@ -86,7 +86,7 @@ def score(s: Session, pid: str, eid: str, body: RubricInput) -> dict[str, Any]:
             {
                 "case_id": cid,
                 "external_id": case.external_id,
-                "answer_eligible": bool(facts) or not case.answerable,
+                "answer_eligible": bool(facts) or not original.get("answerable", case.answerable),
                 "evidence_eligible": bool(expected),
                 "answer": answer_score,
                 "evidence": evidence_score,

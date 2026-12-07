@@ -255,6 +255,8 @@ def reserve(
     *,
     evaluation_id: str | None = None,
     reservation_id: str | None = None,
+    approved_price: dict[str, Any] | None = None,
+    reservation_limit: float | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """독립 트랜잭션에서 검사+예약을 원자적으로 커밋한다. 실패 시 호출 금지."""
     if not p.paid:
@@ -273,6 +275,10 @@ def reserve(
             price = price_of(ledger, current, model)
             assert price is not None
             amount = info["tokens_in_est"] / 1000 * price.input_per_1k + max_tokens / 1000 * price.output_per_1k
+            if approved_price is not None and price.model_dump(mode="json") != approved_price:
+                raise DomainError("PRICE_CHANGED", "승인된 API 단가가 변경됐어요", status_code=409)
+            if reservation_limit is not None and amount > reservation_limit:
+                raise DomainError("AI_BATCH_COST", "남은 배치 비용으로 예약할 수 없어요", status_code=402)
             if evaluation_id is not None:
                 ev = ledger.get(EvaluationRow, evaluation_id)
                 if ev is None or ev.project_id != project_id:
@@ -375,6 +381,8 @@ def call(
     evaluation_id: str | None = None,
     deadline: float | None = None,
     reservation_id: str | None = None,
+    approved_price: dict[str, Any] | None = None,
+    reservation_limit: float | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     if s.info.get("remote"):
@@ -398,6 +406,8 @@ def call(
         confirmed,
         evaluation_id=evaluation_id,
         reservation_id=reservation_id,
+        approved_price=approved_price,
+        reservation_limit=reservation_limit,
     )
     try:
         cfg.timeout = llm.remaining_timeout(deadline)

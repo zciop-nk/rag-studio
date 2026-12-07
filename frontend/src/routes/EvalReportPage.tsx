@@ -1,9 +1,9 @@
 // P13 평가 결과 리포트: 해석 문장(규칙 기반) → 요약 지표(분모 포함) → 유형별 성능 → 실패 원인 분류 → 비교 가능 여부 → 보고서
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, errorMessage, type CaseResultInfo, type EvaluationSummary, type JobInfo, type MetricResultInfo } from "../api/client";
-import { Badge, Button, Card, EmptyState, Notice, Segmented, Spinner, TextField } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 import { QTYPE_LABEL } from "./DatasetsPage";
 import { METRIC_LABEL } from "./EvaluationsPage";
 import { formatMetric, HelpButton } from "../features/learning/Learning";
@@ -105,6 +105,7 @@ export function EvalReportPage() {
         </Card>
       )}
 
+      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove pid={pid} eid={eid} target={c.target} mode={c.mode} />}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
@@ -122,7 +123,6 @@ export function EvalReportPage() {
                   실패 {failedCases.length}건 보기
                 </Link>
               )}
-              {!s.final && !s.external && !running && c?.dataset_id && c.split === "dev" && <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/evaluations?new=1&ds=${c.dataset_id}&split=dev`}>같은 DEV로 다시 평가</Link>}
               {s.external ? <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/connections`}>외부 연결 확인</Link> : <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/experiments`}>실험으로 비교하기</Link>}
             </div>
           </Card>
@@ -346,5 +346,27 @@ function RubricPanel({pid,eid}:{pid:string;eid:string}) {
       {run.isError && <Notice tone="warn">{errorMessage(run.error)}</Notice>}
       {run.data && <><p>자체 가중 점수: {run.data.weighted_proxy===null?"N/A":run.data.weighted_proxy.toFixed(2)} / 100 · 공식 점수 미측정</p><p>핵심 사실 {run.data.answer.value===null?"N/A":(run.data.answer.value*100).toFixed(1)+"%"} ({run.data.answer.scored}/{run.data.answer.eligible}) · 페이지 {run.data.evidence.value===null?"N/A":(run.data.evidence.value*100).toFixed(1)+"%"} ({run.data.evidence.scored}/{run.data.evidence.eligible})</p>{run.data.notes.map((n)=><p key={n} className="field__hint">{n}</p>)}</>}
     </>}
+  </Card>;
+}
+
+
+function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:string;mode:string}) {
+  const navigate=useNavigate();
+  const [version,setVersion]=useState(target);
+  const [confirmed,setConfirmed]=useState(false);
+  const versions=useQuery({queryKey:["versions",pid],queryFn:()=>api.get<{id:string;seq:number;note?:string}[]>(`/projects/${pid}/pipelines/default/versions`)});
+  const request={repeat_of:eid,version_id:version,confirm_cost:confirmed};
+  const pf=useMutation({mutationFn:()=>api.post<import("../api/client").PreflightInfo>(`/projects/${pid}/evaluations:preflight`,request)});
+  const run=useMutation({mutationFn:()=>api.post<{evaluation_id:string}>(`/projects/${pid}/evaluations`,request),onSuccess:r=>navigate(`/projects/${pid}/evaluations/${r.evaluation_id}`)});
+  const preview=useMutation({mutationFn:()=>api.get<{plan_hash:string;node:string;parameter:string;candidates:{label:string}[]}>(`/projects/${pid}/evaluations/${eid}/improvement`)});
+  const compare=useMutation({mutationFn:()=>api.post<{experiment_id:string}>(`/projects/${pid}/evaluations/${eid}/improvement`,{confirmed:true,plan_hash:preview.data?.plan_hash}),onSuccess:r=>navigate(`/projects/${pid}/experiments/${r.experiment_id}`)});
+  return <Card title="같은 DEV로 다시 평가 및 개선 실험">
+    <p className="field__hint">기존 문항·자료·K·지표·모드·제한·판정 조건을 유지하고 RAG 버전만 선택해요. 자료가 다르면 실행을 차단해요.</p>
+    <SelectField id="repeat-version" label="비교할 RAG 버전" value={version} options={(versions.data??[]).map(v=>({value:v.id,label:`v${v.seq} ${v.note??""}`}))} onChange={e=>{setVersion(e.target.value);pf.reset();setConfirmed(false);}} />
+    <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);pf.reset();}}/>외부 전송과 비용이 필요한 경우 실행 전 확인</label>
+    <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>
+    {pf.data&&<><p>예상 비용 {pf.data.est_cost??"미측정"}원 · {pf.data.eligible_counts.total}문항</p>{pf.data.blockers.map(b=><Notice key={b.code} tone="warn">{b.message}</Notice>)}<Button disabled={!!pf.data.blockers.length||run.isPending} onClick={()=>run.mutate()}>재평가 실행</Button></>}
+    {mode==="retrieve"&&<><Button disabled={preview.isPending||compare.isPending} onClick={()=>preview.mutate()}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}<Button disabled={compare.isPending} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
+    {[pf.error,run.error,preview.error,compare.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
   </Card>;
 }

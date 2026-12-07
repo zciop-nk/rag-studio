@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 from functools import lru_cache
@@ -287,6 +288,8 @@ def prepare_experiment(
     *,
     k: int = 5,
     primary_metric: str = "ndcg",
+    metrics: list[str] | None = None,
+    limits: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -306,6 +309,8 @@ def prepare_experiment(
             "mode": "retrieve",
             "k": k,
             "primary_metric": primary_metric,
+            "metrics": metrics,
+            "limits": limits,
         },
     )
     seq = s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0
@@ -358,3 +363,73 @@ def compare_job(ctx: jobs.JobContext) -> None:
             experiments.get(s, ctx.project_id, eid)
             if not any(c.version_id == vid for c in experiments.candidates_of(s, eid)):
                 experiments.add_candidate(s, ctx.project_id, eid, vid)
+
+
+def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
+    ev = evaluations.get_evaluation(s, pid, eid)
+    d = datasets.get_dataset(s, pid, ev.dataset_id)
+    if (
+        ev.split != "dev"
+        or ev.mode != "retrieve"
+        or not d.frozen
+        or not ev.ended_at
+        or ev.preflight.get("conditions", {}).get("external")
+        or len(evaluations.results_of(s, eid)) != len(ev.case_ids)
+    ):
+        raise DomainError("IMPROVEMENT_UNSUPPORTED", "잠긴 내부 DEV 검색 평가 완료 후 실행하세요", status_code=422)
+    v = s.get(PipelineVersion, ev.target)
+    if v is None or not _local_only(v.spec) or not ev.snapshot_id:
+        raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
+    causes = {r.confirmed_cause or r.cause for r in evaluations.results_of(s, eid)}
+    if not causes.intersection({"retrieval_miss", "rerank_drop", "rank_low"}):
+        raise DomainError("IMPROVEMENT_UNSUPPORTED", "검색 누락·순위 저하가 확인된 평가에서 지원해요", status_code=422)
+    for node in v.spec["nodes"]:
+        if not node["type"].startswith(("retrieve.", "rerank.", "fuse.")):
+            continue
+        for param in ("k", "top"):
+            try:
+                variants = parameter_variants(v.spec, node["id"], param)
+            except DomainError:
+                continue
+            current = node["params"].get(param, REGISTRY[node["type"]].schema()["properties"][param].get("default"))
+            candidates = [{"label": "기존 구성", "spec": v.spec}]
+            for candidate in variants:
+                value = next(n for n in candidate["spec"]["nodes"] if n["id"] == node["id"])["params"][param]
+                if value != current and value >= ev.k:
+                    candidates.append(candidate)
+            if len(candidates) < 2:
+                continue
+            plan = {
+                "evaluation_id": eid,
+                "dataset_id": d.id,
+                "snapshot_id": ev.snapshot_id,
+                "k": ev.k,
+                "metrics": ev.metrics,
+                "limits": ev.limits,
+                "node": node["id"],
+                "parameter": param,
+                "current": current,
+                "candidates": candidates,
+            }
+            digest = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            return {**plan, "plan_hash": digest}
+    raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 숫자 설정이 없어요", status_code=422)
+
+
+def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str) -> dict[str, Any]:
+    plan = improvement_preview(s, pid, eid)
+    if plan_hash != plan["plan_hash"]:
+        raise DomainError("CONDITION_MISMATCH", "개선 계획이 변경됐어요. 다시 확인하세요", status_code=409)
+    return prepare_experiment(
+        s,
+        pid,
+        plan["dataset_id"],
+        "dev",
+        plan["snapshot_id"],
+        plan["candidates"],
+        "실패 진단 기반 검색 후보 비교",
+        k=plan["k"],
+        primary_metric="ndcg" if "ndcg" in plan["metrics"] else plan["metrics"][0],
+        metrics=plan["metrics"],
+        limits=plan["limits"],
+    )

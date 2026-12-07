@@ -601,3 +601,16 @@ def test_paid_question_same_plan_is_not_called_twice(client: TestClient, app, mo
     assert history[-1]["reservation_id"]
     assert history[-1]["cost_status"] == "settled"
     assert history[-1]["cost"] == pytest.approx(0.3)
+
+
+def test_long_question_source_segments_cover_entire_chunk():
+    from rag_studio.application.ai_questions import _segments
+    from rag_studio.storage.models_data import Chunk
+
+    text = "가" * 1500 + "나" * 1500 + "다"
+    row = Chunk(id="c", document_id="d", revision_id="r", seq=1, char_start=100, text=text)
+    parts = _segments([row])
+    assert "".join(c.text for c in parts) == text
+    assert [c.char_start for c in parts] == [100, 1600, 3100]
+    assert [c.char_end for c in parts] == [1600, 3100, 3101]
+    assert len({c.id for c in parts}) == 3
