@@ -1,9 +1,5 @@
 name: RETECO sharded public dev evaluation
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/reteco-sharded.yml'
-      - 'scripts/reteco_sharded.py'
   workflow_dispatch:
 permissions:
   contents: read
