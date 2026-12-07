@@ -54,6 +54,42 @@ jobs:
           name: real-e5-model-smoke
           path: dist/model-quality-smoke.json
 
+  real-ollama:
+    name: 실제 로컬 Ollama 생성 (공개 합성 자료)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      RS_REAL_OLLAMA: "1"
+      RS_OLLAMA_REPORT: dist/real-ollama.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start local CPU model
+        run: |
+          docker run -d --name rs-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.17
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:11434/api/version
+          docker exec rs-ollama ollama pull qwen2.5:1.5b
+          mkdir -p dist
+          curl -fsS http://127.0.0.1:11434/api/tags > dist/ollama-model-manifest.json
+      - run: uv run --no-sync pytest tests/backend/unit/test_generation.py -k test_actual_ollama_pipeline -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-ollama-smoke
+          path: |
+            dist/real-ollama.json
+            dist/ollama-model-manifest.json
+      - if: always()
+        run: docker logs rs-ollama || true
+
   backend-postgres:
     name: 백엔드 (ubuntu, Postgres + pgvector)
     runs-on: ubuntu-latest
