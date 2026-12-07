@@ -85,6 +85,12 @@ def rows_of(s: Session, pid: str) -> dict[str, list[dict[str, Any]]]:
 
 def capture(s: Session, store: FileStore, pid: str) -> bytes:
     rows = rows_of(s, pid)
+    if any(
+        h.get("status") == "running"
+        for d in rows["datasets"]
+        for h in (d.get("generation_history") or [])
+    ):
+        raise DomainError("PROJECT_BUSY", "AI 문항 호출을 끝내거나 복구한 뒤 백업해 주세요", status_code=423)
     raw = encode(rows)
     if any(p.search(raw.decode()) for p in PATTERNS.values()):
         raise DomainError("ARCHIVE_SECRET", "프로젝트 메타데이터에서 비밀값 패턴을 찾았어요. 제거 후 백업하세요")

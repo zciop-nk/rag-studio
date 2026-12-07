@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -534,3 +536,63 @@ def test_auto_batch_queue_cancel_and_execute(client: TestClient, app, monkeypatc
     assert job["status"] == "succeeded", job["error"]
     assert 1 <= len(calls) <= 2 and len(calls) == len(set(calls))
     assert len(client.get(f"{path}/cases").json()["data"]) == len(calls)
+
+
+def test_paid_question_same_plan_is_not_called_twice(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+    monkeypatch.setenv("RS_EXT_KEY", "fixture-not-a-real-key")
+    provider = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    assert client.patch("/api/v1/settings/providers", json={"items": [provider]}).is_success
+    assert client.patch("/api/v1/settings/security", json={"external_transfer": "ask"}).is_success
+    assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success
+    assert client.patch(base, json={"budget_limit": 3000}).is_success
+    price = {
+        "provider_kind": "openai_compat",
+        "model": "fixture",
+        "input_per_1k": 1.0,
+        "output_per_1k": 4.0,
+        "updated_at": "2026-12-01",
+    }
+    assert client.patch("/api/v1/settings/pricing", json={"items": [price]}).is_success
+    entered, release = Event(), Event()
+    calls = []
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        calls.append(1)
+        entered.set()
+        assert release.wait(15)
+        return llm.LLMReply("malformed response", 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {
+        "purpose": "규정 검증",
+        "provider_id": "ext",
+        "model": "fixture",
+        "count": 1,
+        "types": ["fact"],
+        "confirm_cost": True,
+    }
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    req["plan_hash"] = pre.json()["data"]["plan_hash"]
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first = executor.submit(TestClient(app).post, f"{path}:generate-ai", json=req)
+        try:
+            assert entered.wait(15)
+            second = client.post(f"{path}:generate-ai", json=req)
+            assert second.status_code == 409, second.text
+        finally:
+            release.set()
+        result = first.result(timeout=20)
+    assert result.status_code == 422 and len(calls) == 1
+    history = client.get(path).json()["data"]["generation_history"]
+    assert history[-1]["status"] == "failed"
+    assert history[-1]["error"] == "AI_OUTPUT_INVALID"
+    assert history[-1]["reservation_id"]
+    assert history[-1]["cost_status"] == "settled"
+    assert history[-1]["cost"] == pytest.approx(0.3)

@@ -28,9 +28,7 @@ def fact_coverage(answer: str | None, facts: list[str]) -> float | None:
     return sum(fact in text for fact in expected) / len(expected)
 
 
-def page_coverage(
-    expected: set[tuple[str, int]], candidates: set[tuple[str, int]] | None
-) -> float | None:
+def page_coverage(expected: set[tuple[str, int]], candidates: set[tuple[str, int]] | None) -> float | None:
     if not expected or candidates is None:
         return None
     return len(expected & candidates) / len(expected)
