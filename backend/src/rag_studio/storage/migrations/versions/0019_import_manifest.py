@@ -14,5 +14,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("datasets") as batch:
-        batch.drop_column("import_manifest")
+    # 참조 중인 datasets 테이블을 재생성하지 않는다.
+    op.drop_column("datasets", "import_manifest")

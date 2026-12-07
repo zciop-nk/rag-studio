@@ -18,10 +18,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("eval_cases") as batch:
-        batch.drop_column("answer_only")
-        batch.drop_column("source_split")
-        batch.drop_column("external_id")
-    with op.batch_alter_table("datasets") as batch:
-        batch.drop_column("generation_history")
-        batch.drop_column("split_policy")
+    # SQLite 3.35+ 및 PostgreSQL의 native DROP COLUMN: 참조 테이블 재생성 금지.
+    op.drop_column("eval_cases", "answer_only")
+    op.drop_column("eval_cases", "source_split")
+    op.drop_column("eval_cases", "external_id")
+    op.drop_column("datasets", "generation_history")
+    op.drop_column("datasets", "split_policy")
