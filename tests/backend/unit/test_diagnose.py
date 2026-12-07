@@ -103,3 +103,27 @@ def test_recovered_gold_is_classified_at_final_rank_or_last_loss():
 def test_context_expansion_can_find_gold_not_seen_by_retrievers():
     stages = [S("b:retrieve.bm25", X[0]), S("x:context.expand", X[0], G1)]
     assert D.classify(trace(stages))["cause"] is None
+
+
+def test_dag_excludes_unrelated_branch_from_failure_cause():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("d:retrieve.dense", X[0]),
+        S("m:filter.meta", X[0]),
+        S("d:selected_candidates", X[0]),
+    ]
+    result = D.classify(trace(stages, edges=[("b", "m")]))
+    assert result["cause"] == "retrieval_miss"
+    assert result["verdicts"][0]["lost_at"] is None
+
+
+def test_dag_identifies_connected_loss_not_adjacent_stage():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("d:retrieve.dense", X[0]),
+        S("m:filter.meta", X[0]),
+        S("f:fuse.rrf", X[0]),
+    ]
+    result = D.classify(trace(stages, edges=[("b", "m"), ("m", "f"), ("d", "f")]))
+    assert result["cause"] == "filter_drop"
+    assert result["verdicts"][0]["lost_at"] == "m:filter.meta"
