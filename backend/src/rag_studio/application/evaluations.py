@@ -21,6 +21,7 @@ from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
 from ..errors import DomainError, NotFoundError
 from ..runtime import answer_metrics, diagnose, judge, llm
 from ..runtime import metrics as M
+from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import params_of
 from ..storage.models_data import (
     CaseResultRow,
@@ -128,6 +129,9 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     if limits["max_cost"] is not None and (not math.isfinite(limits["max_cost"]) or limits["max_cost"] < 0):
         raise DomainError("VALIDATION_ERROR", "비용 한도는 유한한 0 이상의 숫자여야 해요", status_code=422)
     blockers: list[dict[str, str]] = []
+    cache_enabled = body.get("execution_cache") is True
+    if cache_enabled and (s.info.get("remote") or split == "test"):
+        blockers.append(_block("CACHE_NOT_ALLOWED", "캐시 가속은 로컬 train/dev 평가에서만 지원해요"))
     if s.info.get("remote") and (mode != "retrieve" or "faithfulness_judge" in wanted):
         blockers.append(
             _block("REMOTE_LOCAL_REQUIRED", "원격에서는 검색 평가만 지원해요 — 답변 평가는 로컬에서 진행하세요")
@@ -238,6 +242,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "metric_def_version": M.METRIC_DEF_VERSION,
             "limits": limits,
             "judge": judge_cfg,
+            "execution_cache": cache_enabled,
         },
         "case_ids": [c.id for c in cases],
         "conversation": conversation_context(cases),
@@ -355,7 +360,14 @@ def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
     }
 
 
-def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confirm_cost: bool) -> CaseResultRow:
+def run_case(
+    s: Session,
+    files: Any,
+    ev: EvaluationRow,
+    case: EvalCaseRow,
+    confirm_cost: bool,
+    execution_cache: ExecutionCache | None = None,
+) -> CaseResultRow:
     """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
     gold = [Locator.model_validate(g) for g in case.gold_locators]
     t0 = llm.monotonic()
@@ -376,6 +388,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             kind="eval_case",
             deadline=deadline,
             history=ev.preflight.get("conversation", {}).get(case.id, {}).get("history", []),
+            execution_cache=execution_cache,
         )
         if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
             sys_err = "TIMEOUT"
@@ -513,7 +526,11 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         answer_status=answer_status,
         values=values,
         cause=dg["cause"],
-        diagnosis={"verdicts": dg["verdicts"], "hypotheses": dg["hypotheses"]},
+        diagnosis={
+            "verdicts": dg["verdicts"],
+            "hypotheses": dg["hypotheses"],
+            "execution_cache": (out or {}).get("execution_cache"),
+        },
         latency_ms=round(latency, 3),
     )
     s.add(row)
@@ -585,6 +602,13 @@ def _run(ctx: jobs.JobContext) -> None:
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]
+        cache = (
+            ExecutionCache()
+            if ev.preflight.get("conditions", {}).get("execution_cache")
+            and ev.split != "test"
+            and not s.info.get("remote")
+            else None
+        )
     if done:
         ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
     try:
@@ -596,7 +620,10 @@ def _run(ctx: jobs.JobContext) -> None:
                 if case is None:
                     ctx.item_failed()
                     continue
-                row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
+                if cache is None:
+                    row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
+                else:
+                    row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True, cache)
                 failed = row.failed
             if failed:
                 ctx.item_failed()
@@ -658,6 +685,16 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             e["confirmed"] += 1 if r.confirmed_cause else 0
     lat = [r.latency_ms for r in rows if r.latency_ms is not None]
     by_type = breakdown(s, ev, rows)
+    completed = len(rows)
+    observed = [float(x) for x in lat if math.isfinite(x) and x >= 0]
+    remaining = max(0, len(ev.case_ids) - completed)
+    eta = round(sum(observed) / len(observed) * remaining / 1000, 1) if observed else None
+    if remaining == 0:
+        eta = 0.0
+    cache_totals = {
+        key: sum(int((r.diagnosis.get("execution_cache") or {}).get(key, 0)) for r in rows)
+        for key in ("hits", "misses", "evictions")
+    }
     return {
         "id": ev.id,
         "conditions": ev.preflight.get("conditions"),
@@ -666,6 +703,14 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "executed": len(rows),
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
+        "execution": {
+            "remaining": remaining,
+            "eta_s": eta,
+            "observed_cases": len(observed),
+            "eta_is_estimate": True,
+            "cache_enabled": bool(ev.preflight.get("conditions", {}).get("execution_cache")),
+            "cache": cache_totals,
+        },
         "final": ev.split == "test",
         "external": bool(ev.preflight.get("conditions", {}).get("external")),
         "cost": {
@@ -702,6 +747,8 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             == bool(ev.preflight.get("conditions", {}).get("external"))
             and set(e.metrics) == set(ev.metrics)
             and e.limits == ev.limits
+            and bool(e.preflight.get("conditions", {}).get("execution_cache"))
+            == bool(ev.preflight.get("conditions", {}).get("execution_cache"))
             and e.preflight.get("conditions", {}).get("judge") == ev.preflight.get("conditions", {}).get("judge")
             and len(results_of(s, e.id)) == len(e.case_ids)
             and len(rows) == len(ev.case_ids)
