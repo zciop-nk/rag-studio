@@ -271,6 +271,7 @@ export interface SnapshotInfo {
   chunk_config: { method: string; max_chars: number; overlap_chars: number; respect_pages: boolean };
   chunk_config_hash: string;
   content_hash: string;
+  provenance_hash?: string | null;
   chunk_count: number;
   excluded: { revision_id: string; document_id?: string; reason: string }[];
   created_at: string;

@@ -22,4 +22,6 @@ def upgrade(url: str, revision: str = "head") -> None:
 
 
 def downgrade(url: str, revision: str = "base") -> None:
-    command.downgrade(alembic_config(url), revision)
+    cfg = alembic_config(url)
+    cfg.attributes["drop_all_tables"] = revision == "base"
+    command.downgrade(cfg, revision)

@@ -141,6 +141,14 @@ def test_reparse_csv_without_header(client: TestClient, app):
     drain(app)
     d = client.get(f"/api/v1/projects/{pid}/sources").json()["data"][0]
     assert d["current_revision"]["block_count"] == 1
+    old = d["current_revision"]
+    path = f"/api/v1/projects/{pid}/sources/{d['id']}/revisions/{old['id']}"
+    before = client.get(f"{path}/text").json()["data"]
+    blocks = client.get(f"{path}/blocks").json()["data"]["blocks"]
+    snap_job = client.post(f"/api/v1/projects/{pid}/snapshots", json={}).json()["data"]["job_id"]
+    drain(app)
+    assert job(client, snap_job)["status"] == "succeeded"
+    snap = client.get(f"/api/v1/projects/{pid}/snapshots").json()["data"][0]
     jid = client.post(f"/api/v1/projects/{pid}/sources/{d['id']}:reparse", json={"csv_header": False}).json()["data"][
         "job_id"
     ]
@@ -150,6 +158,16 @@ def test_reparse_csv_without_header(client: TestClient, app):
     assert d2["current_revision"]["block_count"] == 2 and d2["current_revision"]["parse_options"] == {
         "csv_header": False
     }
+    assert d2["current_revision"]["id"] != old["id"]
+    assert d2["current_revision"]["sha256"] == old["sha256"]
+    assert d2["revision_count"] == 2
+    assert client.get(f"{path}/text").json()["data"] == before
+    assert client.get(f"{path}/blocks").json()["data"]["blocks"] == blocks
+    assert client.get(f"/api/v1/projects/{pid}/snapshots").json()["data"][0] == snap
+    retry = client.post(f"/api/v1/jobs/{jid}:retry").json()["data"]["id"]
+    drain(app)
+    assert job(client, retry)["status"] == "succeeded"
+    assert client.get(f"{path}/text").json()["data"] == before
 
 
 def test_isolation_between_projects(client: TestClient, app):

@@ -74,3 +74,56 @@ def test_unanswerable_and_citation_cases():
     no_data = trace(good, gold_in_snapshot=False)
     assert D.classify(no_data)["cause"] == "no_data"
     assert D.classify(trace(good))["cause"] is None  # 검색만 평가 + 성공
+
+
+def test_recovered_gold_is_not_a_failure():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("r:rerank.lexical", X[0]),
+        S("d:retrieve.dense", G1),
+        S("f:fuse.rrf", G1, X[0]),
+    ]
+    result = D.classify(trace(stages))
+    assert result["cause"] is None
+    assert result["verdicts"][0]["final_rank"] == 1
+
+
+def test_recovered_gold_is_classified_at_final_rank_or_last_loss():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("r:rerank.lexical", X[0]),
+        S("d:retrieve.dense", G1),
+    ]
+    assert D.classify(trace([*stages, S("f:fuse.rrf", X[0], X[1], G1)], k=2))["cause"] == "rank_low"
+    result = D.classify(trace([*stages, S("m:filter.meta", X[0])]))
+    assert result["cause"] == "filter_drop"
+    assert result["verdicts"][0]["lost_at"] == "m:filter.meta"
+
+
+def test_context_expansion_can_find_gold_not_seen_by_retrievers():
+    stages = [S("b:retrieve.bm25", X[0]), S("x:context.expand", X[0], G1)]
+    assert D.classify(trace(stages))["cause"] is None
+
+
+def test_dag_excludes_unrelated_branch_from_failure_cause():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("d:retrieve.dense", X[0]),
+        S("m:filter.meta", X[0]),
+        S("d:selected_candidates", X[0]),
+    ]
+    result = D.classify(trace(stages, edges=[("b", "m")]))
+    assert result["cause"] == "retrieval_miss"
+    assert result["verdicts"][0]["lost_at"] is None
+
+
+def test_dag_identifies_connected_loss_not_adjacent_stage():
+    stages = [
+        S("b:retrieve.bm25", G1),
+        S("d:retrieve.dense", X[0]),
+        S("m:filter.meta", X[0]),
+        S("f:fuse.rrf", X[0]),
+    ]
+    result = D.classify(trace(stages, edges=[("b", "m"), ("m", "f"), ("d", "f")]))
+    assert result["cause"] == "filter_drop"
+    assert result["verdicts"][0]["lost_at"] == "m:filter.meta"

@@ -66,40 +66,60 @@ class CaseTrace:
     citations: Sequence[Locator] = ()
     evidence: Sequence[Locator] = ()  # 생성 입력(근거)
     notes: dict[str, Any] = field(default_factory=dict)
+    edges: Sequence[tuple[str, str]] = ()  # 실제 버전의 DAG 연결
 
 
 def _rank(cands: Sequence[Locator], g: Locator) -> int | None:
     return next((i for i, c in enumerate(cands, 1) if g.matches(c)), None)
 
 
+def _graph_loss(t: CaseTrace, ranks: dict[str, int | None]) -> StageView | None:
+    """최종 선택 후보의 조상 노드에서 실제 연결된 후보 손실만 찾는다."""
+    if not t.edges or not t.stages:
+        return None
+    by_id = {st.name.split(":", 1)[0]: st for st in t.stages if st.type != "selected_candidates"}
+    target = t.stages[-1].name.split(":", 1)[0]
+    ancestors = {target}
+    while True:
+        expanded = ancestors | {a for a, b in t.edges if b in ancestors}
+        if expanded == ancestors:
+            break
+        ancestors = expanded
+    losses = []
+    for a, b in t.edges:
+        if a in by_id and b in by_id and b in ancestors:
+            parent, child = by_id[a], by_id[b]
+            if ranks[parent.name] is not None and ranks[child.name] is None:
+                losses.append(child)
+    return next((st for st in reversed(t.stages) if st in losses), None)
+
+
 def gold_verdicts(t: CaseTrace) -> list[dict[str, Any]]:
-    """gold마다 단계별 순위와 판정. lost_at = 처음 빠진 단계."""
+    """gold마다 단계별 순위와 판정. DAG가 있으면 실제 연결의 손실만 진단한다."""
     out = []
-    retrieve = [st for st in t.stages if st.type.startswith("retrieve.")]
-    downstream = [st for st in t.stages if not st.type.startswith("retrieve.")]
     final = t.stages[-1].candidates if t.stages else []
     for gi, g in enumerate(t.gold):
         ranks = {st.name: _rank(st.candidates, g) for st in t.stages}
-        v: dict[str, Any] = {"gold_index": gi, "ranks": ranks, "lost_at": None, "verdict": "ok"}
-        if not any(ranks[st.name] for st in retrieve):
-            v["verdict"] = "retrieval_miss"
+        fr = _rank(final, g)
+        v: dict[str, Any] = {"gold_index": gi, "ranks": ranks, "lost_at": None, "verdict": "ok", "final_rank": fr}
+        # 병렬 분기나 인접 문맥 확장에서 근거가 다시 등장하면 앞 단계 누락을 실패로 집계하지 않는다.
+        if fr is not None:
+            if fr > t.k:
+                v["verdict"] = "rank_low"
         else:
-            for st in downstream:
-                if ranks[st.name] is None:
-                    v["lost_at"] = st.name
-                    v["verdict"] = (
-                        "filter_drop"
-                        if st.type.startswith("filter.")
-                        else "rerank_drop"
-                        if st.type.startswith("rerank.")
-                        else "rank_low"
-                    )
-                    break
+            observed = [i for i, st in enumerate(t.stages) if ranks[st.name] is not None]
+            lost = _graph_loss(t, ranks) if t.edges else t.stages[observed[-1] + 1] if observed else None
+            if lost is None:
+                v["verdict"] = "retrieval_miss"
             else:
-                fr = _rank(final, g)
-                if fr is None or fr > t.k:
-                    v["verdict"] = "rank_low"
-        v["final_rank"] = _rank(final, g)
+                v["lost_at"] = lost.name
+                v["verdict"] = (
+                    "filter_drop"
+                    if lost.type.startswith("filter.")
+                    else "rerank_drop"
+                    if lost.type.startswith("rerank.")
+                    else "rank_low"
+                )
         out.append(v)
     return out
 

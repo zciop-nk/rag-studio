@@ -56,6 +56,8 @@ class OnnxE5Embedder:
 
     REPO = "Xenova/multilingual-e5-small"
     FILE = "onnx/model_quantized.onnx"
+    LEGACY_MODEL_ID = "intfloat/multilingual-e5-small@onnx-q8"
+    MODEL_ID = "intfloat/multilingual-e5-small@onnx-q8-single-v2"
 
     def __init__(
         self,
@@ -75,8 +77,10 @@ class OnnxE5Embedder:
         else:
             model = hf_hub_download(self.REPO, self.FILE, revision=revision, cache_dir=cache_dir)
             tok = hf_hub_download(self.REPO, "tokenizer.json", revision=revision, cache_dir=cache_dir)
-        self._batch_size = batch_size
-        self.model_id, self.dim = "intfloat/multilingual-e5-small@onnx-q8", 384
+        # 기존 batch_size 입력은 호환용. 동적 양자화의 배치 의존성을 제거하기 위해 단일 문장으로 추론한다.
+        if batch_size < 1:
+            raise ValueError("batch_size는 1 이상이어야 해요")
+        self.model_id, self.dim = self.MODEL_ID, 384
         self.revision = revision or Path(model).parent.parent.name  # snapshot 해시
         self._tok = Tokenizer.from_file(tok)
         self._tok.enable_truncation(512)
@@ -89,8 +93,8 @@ class OnnxE5Embedder:
             return np.zeros((0, self.dim), dtype=np.float32)
         prefix = "query: " if kind == "query" else "passage: "
         out = []
-        for start in range(0, len(texts), self._batch_size):
-            enc = self._tok.encode_batch([prefix + t for t in texts[start : start + self._batch_size]])
+        for text in texts:
+            enc = self._tok.encode_batch([prefix + text])
             ids = np.array([e.ids for e in enc], dtype=np.int64)
             mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
             feeds: dict[str, Any] = {"input_ids": ids, "attention_mask": mask}

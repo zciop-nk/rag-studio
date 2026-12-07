@@ -138,21 +138,44 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
     revisions = {r["id"]: r for r in rows["document_revisions"]}
     documents = {r["id"] for r in rows["documents"]}
     for rev in revisions.values():
-        if rev["parse_status"] == "parsed" and any(
-            f"parsed/{rev['id']}/{name}" not in files for name in ("text.txt", "blocks.json")
-        ):
+        if rev["parse_status"] not in ("parsed", "needs_ocr"):
+            continue
+        prefix = f"parsed/{rev['id']}/"
+        if any(prefix + name not in files for name in ("text.txt", "blocks.json")):
             raise ValueError("missing parsed artifact")
+        text = files[prefix + "text.txt"].decode("utf-8")
+        blocks = json.loads(files[prefix + "blocks.json"])
+        if not isinstance(blocks, list) or len(blocks) != rev["block_count"] or len(text) != rev["char_count"]:
+            raise ValueError("parsed artifact count")
+        for block in blocks:
+            loc = block["locator"]
+            start, end = loc["char_start"], loc["char_end"]
+            if (
+                loc["document_id"] != rev["document_id"]
+                or loc["revision_id"] != rev["id"]
+                or loc.get("page") != block.get("page")
+                or type(start) is not int
+                or type(end) is not int
+                or not 0 <= start <= end <= len(text)
+                or text[start:end] != block["text"]
+            ):
+                raise ValueError("block source span")
     chunks = rows["chunks"]
     for c in chunks:
         if c["document_id"] not in documents or revisions[c["revision_id"]]["document_id"] != c["document_id"]:
             raise ValueError("chunk scope")
         if sha(c["text"].encode()) != c["content_hash"]:
             raise ValueError("chunk hash")
+        text = files[f"parsed/{c['revision_id']}/text.txt"].decode("utf-8")
+        start, end = c["char_start"], c["char_end"]
+        if not 0 <= start <= end <= len(text) or text[start:end] != c["text"]:
+            raise ValueError("chunk source span")
     for sn in rows["snapshots"]:
         cfg = ChunkConfig(**sn["chunk_config"])
         if cfg.hash() != sn["chunk_config_hash"]:
             raise ValueError("chunk config")
         entries = []
+        provenance = []
         count = 0
         for rid in sn["revision_ids"]:
             matching = sorted(
@@ -160,7 +183,25 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
                 key=lambda c: c["seq"],
             )
             count += len(matching)
-            entries.append((revisions[rid]["sha256"], [c["content_hash"] for c in matching]))
+            rev = revisions[rid]
+            entries.append((rev["sha256"], [c["content_hash"] for c in matching]))
+            if sn.get("provenance_hash") is not None:
+                prefix = f"parsed/{rid}/"
+                provenance.append(
+                    snapshots.revision_provenance(
+                        rev["sha256"],
+                        rev["parser"],
+                        rev["parse_options"] or {},
+                        files[prefix + "text.txt"].decode("utf-8"),
+                        json.loads(files[prefix + "blocks.json"]),
+                        matching,
+                    )
+                )
+        if (
+            sn.get("provenance_hash") is not None
+            and snapshots.provenance_hash(provenance, cfg.hash()) != sn["provenance_hash"]
+        ):
+            raise ValueError("snapshot provenance")
         if count != sn["chunk_count"] or snapshots.snapshot_hash(entries, cfg.hash()) != sn["content_hash"]:
             raise ValueError("snapshot hash")
     snapshot_ids = {sn["id"] for sn in rows["snapshots"]}
@@ -216,6 +257,8 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
                     row.setdefault("split_policy", "internal")
                     row.setdefault("generation_history", [])
                     row.setdefault("import_manifest", None)
+                elif t.name == "snapshots":
+                    row.setdefault("provenance_hash", None)
                 elif t.name == "eval_cases":
                     row.setdefault("external_id", None)
                     row.setdefault("source_split", None)
@@ -328,6 +371,10 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
         local_model = model_library.installed(model_root, verify=True)
         for idx in rewritten["indexes"]:
             models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
+            legacy = any(x.get("model_id") == model_library.LEGACY_MODEL_ID for x in idx["models"])
+            if legacy and idx["status"] in ("ready", "model_missing"):
+                idx["status"] = "model_missing"
+                continue
             if (
                 idx["status"] in ("ready", "model_missing")
                 and models
@@ -358,6 +405,8 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
                 new_rel = _path(rel, mapping)
                 if rel == "project.json":
                     data = encode({"id": pid, "schema_version": 1})
+                elif rel.startswith("parsed/") and rel.endswith("/blocks.json"):
+                    data = encode(_remap(json.loads(data), mapping))
                 elif rel.startswith("indexes/") and rel.endswith(".dense.npz"):
                     with zipfile.ZipFile(io.BytesIO(data)) as z:
                         if sum(i.file_size for i in z.infolist()) > MAX_EXPANDED:

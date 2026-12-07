@@ -83,6 +83,7 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
         a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
         b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
         assert a.content_hash == b.content_hash and a.id != b.id
+        assert a.provenance_hash and a.provenance_hash == b.provenance_hash
         original_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == pid)))
         restored_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == new)))
         assert original_seq and original_seq == restored_seq
@@ -411,3 +412,39 @@ def test_remote_metadata_backup_recovers_new_local_database_and_query(client: Te
         with pytest.raises(ValueError, match="새 복구 폴더"):
             recovery.recover_local(app.state.files, target)
     assert data(client.get(f"/api/v1/projects/{pid}"))["id"] == pid
+
+
+@pytest.mark.parametrize("damage", ["text", "offset", "revision", "missing"])
+def test_archive_rejects_corrupted_parsing_without_chunks(client: TestClient, app, damage: str):
+    pid = data(client.post("/api/v1/projects:sample"))["id"]
+    drain(app)
+    rev = data(client.get(f"/api/v1/projects/{pid}/sources"))[0]["current_revision"]["id"]
+    key = f"parsed/{rev}/blocks.json"
+    files = app.state.files
+    blocks = json.loads(files.get(pid, key))
+    assert blocks
+    if damage == "text":
+        blocks[0]["text"] += "corrupted"
+    elif damage == "offset":
+        blocks[0]["locator"]["char_start"] = -1
+    elif damage == "revision":
+        blocks[0]["locator"]["revision_id"] = "wrong"
+    else:
+        blocks.pop()
+    files.put(pid, key, json.dumps(blocks, ensure_ascii=False).encode("utf-8"))
+    response = client.post(f"/api/v1/projects/{pid}:backup")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ARCHIVE_CONTENT"
+
+
+def test_restored_archive_can_be_exported_again(client: TestClient, app):
+    pid = sample(client, app)
+    raw = client.post(f"/api/v1/projects/{pid}:export-project").content
+    new = data(client.post("/api/v1/projects:import", files={"file": ("project.rsproj", raw)}))["project_id"]
+    response = client.post(f"/api/v1/projects/{new}:export-project")
+    assert response.is_success, response.text
+    _, rows, files = project_archive.read(response.content)
+    for rev in rows["document_revisions"]:
+        blocks = json.loads(files[f"parsed/{rev['id']}/blocks.json"])
+        assert all(b["locator"]["revision_id"] == rev["id"] for b in blocks)
+        assert all(b["locator"]["document_id"] == rev["document_id"] for b in blocks)

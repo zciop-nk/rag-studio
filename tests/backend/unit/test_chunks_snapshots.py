@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -175,6 +176,8 @@ def test_snapshot_reproducible_immutable_and_excluded(client: TestClient, app):
     assert s2["seq"] == 2 and s2["id"] != s1["id"] and s2["content_hash"] == s1["content_hash"]  # 재현성
     s3 = snapshot(client, app, pid, chunk_config={"max_chars": 120})
     assert s3["content_hash"] != s1["content_hash"]
+    assert s1["provenance_hash"] == s2["provenance_hash"]
+    assert s1["provenance_hash"] != s3["provenance_hash"]
 
     before = client.get(f"/api/v1/projects/{pid}/chunks", params={"snapshot_id": s1["id"]}).json()["data"]
     assert before["total"] == s1["chunk_count"]
@@ -230,3 +233,19 @@ def test_ocr_reparse_without_docling_reports_not_installed(client: TestClient, a
     assert d["status"] == "error" and d["current_revision"]["parse_error"]["code"] == "OCR_NOT_INSTALLED"
     assert "uv sync --extra ocr" in d["current_revision"]["parse_error"]["message"]
     assert client.get(f"/api/v1/jobs/{jid}").json()["data"]["status"] == "failed"
+
+
+def test_snapshot_provenance_detects_changed_page_without_text_change(client: TestClient, app):
+    pid = setup_project(client, app, ("p.pdf", fx.pdf_two_pages()))
+    before = snapshot(client, app, pid)
+    assert len(before["provenance_hash"]) == 64
+    rid = before["revision_ids"][0]
+    key = f"parsed/{rid}/blocks.json"
+    files = app.state.files
+    blocks = json.loads(files.get(pid, key))
+    blocks[0]["page"] = 99
+    blocks[0]["locator"]["page"] = 99
+    files.put(pid, key, json.dumps(blocks, ensure_ascii=False).encode())
+    response = client.post(f"/api/v1/projects/{pid}:backup")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "ARCHIVE_CONTENT"

@@ -20,9 +20,10 @@ from sqlalchemy.orm import Session
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime import artifacts, engine
-from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to_bytes
+from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
+from ..runtime.incremental import PassageReuse
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
-from ..storage.files import BlobFileStore, FileStore
+from ..storage.files import BlobFileStore, FileStore, StorageError
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
 from . import jobs, model_library, snapshots
 from .projects import get_project
@@ -238,7 +239,7 @@ def corpus_of(s: Session, snap: Snapshot) -> list[engine.ChunkRecord]:
 
 
 def find_index(s: Session, pid: str, snapshot_id: str, offline_hash: str) -> IndexRow | None:
-    return s.scalars(
+    rows = s.scalars(
         select(IndexRow)
         .where(
             IndexRow.project_id == pid,
@@ -247,7 +248,12 @@ def find_index(s: Session, pid: str, snapshot_id: str, offline_hash: str) -> Ind
             IndexRow.status == "ready",
         )
         .order_by(IndexRow.created_at.desc())
-    ).first()
+    )
+    return next((r for r in rows if not legacy_e5(r)), None)
+
+
+def legacy_e5(row: IndexRow) -> bool:
+    return any(m.get("model_id") == model_library.LEGACY_MODEL_ID for m in row.models)
 
 
 def request_index(s: Session, pid: str, raw_spec: dict[str, Any], snapshot_id: str | None) -> dict[str, Any]:
@@ -291,13 +297,61 @@ def _build(ctx: jobs.JobContext) -> None:
         spec = PipelineSpec.model_validate(row.offline_spec)
         snap = s.get(Snapshot, row.snapshot_id)
         assert snap is not None
+        try:
+            snapshots.verify_provenance(s, files, snap)
+        except DomainError:
+            # 세션이 rollback되지 않도록 오류 상태 기록은 아래 job 오류 처리와 분리한다.
+            row.status = "failed"
+            s.commit()
+            raise
         corpus = corpus_of(s, snap)
+        # 기존 프로젝트의 최근 준비 완료 색인만 참조한다. 다른 프로젝트·실패 색인은 사용하지 않는다.
+        prior = list(
+            s.scalars(
+                select(IndexRow)
+                .where(IndexRow.project_id == ctx.project_id, IndexRow.status == "ready", IndexRow.id != row.id)
+                .order_by(IndexRow.created_at.desc(), IndexRow.id.desc())
+                .limit(3)
+            )
+        )
     if not corpus:
         raise DomainError("SNAPSHOT_EMPTY", "스냅샷에 청크가 없어요", stage="index", retryable=False)
     art = engine.new_artifacts(spec, corpus)
+    reuse_stats: dict[str, dict[str, Any]] = {}
+    wanted = {c.text for c in corpus}
     try:
         for nid in ctx.items(engine.offline_order(spec)):  # 노드 단위 진행·취소·체크포인트
-            engine.build_node(spec, nid, art, embedder_factory)
+            node = next(n for n in spec.nodes if n.id == nid)
+            if node.type != "index.dense":
+                engine.build_node(spec, nid, art, embedder_factory)
+                continue
+            model = embedder_factory(str(node.params.get("embedder", model_library.MODEL)))
+            reuse = PassageReuse(model, wanted)
+            for previous in prior:
+                matches = [
+                    m
+                    for m in previous.models
+                    if m.get("kind") == "dense"
+                    and (m.get("model_id"), m.get("revision"), m.get("dim"))
+                    == (model.model_id, model.revision, model.dim)
+                ]
+                if not matches:
+                    continue
+                try:
+                    old_corpus = json.loads(files.get(ctx.project_id, _key(previous.id, "corpus.json")))
+                    texts = {c["id"]: c["text"] for c in old_corpus}
+                    for m in matches:
+                        vi = index_from_bytes(files.get(ctx.project_id, _key(previous.id, f"{m['node']}.dense.npz")))
+                        if set(vi.ids) == set(texts):
+                            reuse.seed(vi, texts)
+                except (OSError, StorageError, ValueError, KeyError, TypeError):
+                    # 재사용 불가한 이전 산출물은 새 임베딩으로 대체한다.
+                    continue
+                if wanted <= reuse.cached.keys():
+                    break
+            engine.build_node(spec, nid, art, lambda _name, reuse=reuse: reuse)
+            reuse_stats[nid] = reuse.stats()
+            ctx.event("log", f"{nid}: 변경분 임베딩", reuse_stats[nid])
     except Exception:
         with ctx.db.session() as s:
             r = s.get(IndexRow, ctx.params["index_id"])
@@ -305,6 +359,9 @@ def _build(ctx: jobs.JobContext) -> None:
                 r.status = "failed"
         raise
     models = save_artifacts(files, ctx.project_id, ctx.params["index_id"], art)
+    for m in models:
+        if m["node"] in reuse_stats:
+            m.update(reuse_stats[m["node"]])
     with ctx.db.session() as s:
         r = s.get(IndexRow, ctx.params["index_id"])
         assert r is not None
@@ -355,7 +412,7 @@ def index_out(r: IndexRow) -> dict[str, Any]:
         "id": r.id,
         "snapshot_id": r.snapshot_id,
         "offline_hash": r.offline_hash,
-        "status": r.status,
+        "status": "model_missing" if r.status == "ready" and legacy_e5(r) else r.status,
         "models": r.models,
         "chunk_count": r.chunk_count,
         "job_id": r.job_id,

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base, utcnow
@@ -24,10 +24,10 @@ class Document(Base):
 
 
 class DocumentRevision(Base):
-    """원문 리비전. 불변(파싱 결과만 갱신). sha256으로 같은 내용을 감지한다."""
+    """원문·파싱 리비전. 완료된 파싱은 불변이며 재파싱은 새 리비전이다."""
 
     __tablename__ = "document_revisions"
-    __table_args__ = (UniqueConstraint("project_id", "sha256", name="uq_revision_project_sha"),)
+    __table_args__ = (Index("ix_revision_project_sha", "project_id", "sha256"),)
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     project_id: Mapped[str] = mapped_column(String(40), ForeignKey("projects.id"), index=True)
@@ -141,6 +141,7 @@ class Snapshot(Base):
     chunk_config: Mapped[dict[str, Any]] = mapped_column(JSON)
     chunk_config_hash: Mapped[str] = mapped_column(String(64))
     content_hash: Mapped[str] = mapped_column(String(64))
+    provenance_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer)
     excluded: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)

@@ -83,7 +83,8 @@ class ImportInput(_Input):
 class ScorerDomain(_Input):
     name: str = Field(min_length=1, max_length=80)
     qrels: str = Field(min_length=1, max_length=1000000)
-    run: str = Field(min_length=1, max_length=1000000)
+    run: str = Field(max_length=1000000)
+    corpus_ids: str | None = Field(default=None, min_length=1, max_length=1000000)
 
 
 class OfficialScorerInput(_Input):
