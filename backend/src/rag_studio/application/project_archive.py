@@ -384,6 +384,8 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
                 new_rel = _path(rel, mapping)
                 if rel == "project.json":
                     data = encode({"id": pid, "schema_version": 1})
+                elif rel.startswith("parsed/") and rel.endswith("/blocks.json"):
+                    data = encode(_remap(json.loads(data), mapping))
                 elif rel.startswith("indexes/") and rel.endswith(".dense.npz"):
                     with zipfile.ZipFile(io.BytesIO(data)) as z:
                         if sum(i.file_size for i in z.infolist()) > MAX_EXPANDED:
