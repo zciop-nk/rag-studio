@@ -546,6 +546,7 @@ export interface EvaluationSummary {
   by_type: TypeBreakdown[];
   by_turn?: { turn: number; n: number; metrics: Record<string, MetricResultInfo> }[];
   interpretation: { sentences: string[]; next_actions: string[] };
+  diagnostic_priorities?: { cause: string; label: string; count: number; confirmed: number; case_result_ids: string[]; stages: string[]; strategy: string; action: string }[];
   comparable_with: string[];
   created_at: string;
   ended_at: string | null;
