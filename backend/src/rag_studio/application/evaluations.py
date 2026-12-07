@@ -453,7 +453,10 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
 
     with s.no_autoflush:
         snap_revs = set(_snapshot_revs(s, ev))
+    version = s.get(PipelineVersion, ev.target)
+    edges = [(str(a), str(b)) for a, b in version.spec.get("edges", [])] if version else []
     trace = diagnose.CaseTrace(
+        edges=edges,
         answerable=case.answerable,
         gold=gold,
         stages=stages,
