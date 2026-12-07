@@ -256,6 +256,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
     return {
         "id": e.id,
         "name": e.name,
+        "approval_locked": approval is not None,
         "approval": {**approval, **budget.experiment_cost(s, eid)} if approval and approval["paid"] else None,
         "fixed": {
             "dataset_id": e.dataset_id,

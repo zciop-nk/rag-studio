@@ -607,6 +607,7 @@ export interface ExperimentListItem {
 }
 
 export interface ExperimentCandidate {
+  snapshot_id?: string;
   id: string;
   label: string;
   version_id: string;
@@ -624,6 +625,8 @@ export interface ExperimentCandidate {
 }
 
 export interface ExperimentSummary {
+  approval_locked?: boolean;
+  approval?: { max_total: number; settled_est: number; reserved_est: number } | null;
   id: string;
   name: string;
   fixed: {

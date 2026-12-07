@@ -94,9 +94,7 @@ def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) ->
 
 
 @router.get("/projects/{pid}/evaluations/{eid}/improvement")
-def improvement_preview(
-    pid: str, eid: str, s: DB, strategy: str = "parameter", max_cost: float = 0
-) -> dict[str, Any]:
+def improvement_preview(pid: str, eid: str, s: DB, strategy: str = "parameter", max_cost: float = 0) -> dict[str, Any]:
     return {"data": learning.improvement_preview(s, pid, eid, strategy, max_cost)}
 
 
