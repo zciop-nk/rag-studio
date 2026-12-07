@@ -85,9 +85,10 @@ export function EvalReportPage() {
 
       {running && (
         <Notice tone="progress">
-          평가 중이에요 — {job.data!.progress_done} / {job.data!.progress_total || s.total}문항. 끝나면 결과가 채워져요.
+          평가 중이에요 — {s.executed} / {s.total}문항. 끝나면 결과가 채워져요.
         </Notice>
       )}
+      {s.execution && !s.external && <Card title="평가 실행 현황"><p>{s.executed} / {s.total}문항 · 남은 {s.execution.remaining}문항</p>{running && <p className="muted">예상 남은 시간 {s.execution.eta_s === null ? "측정 중" : `약 ${Math.ceil(s.execution.eta_s)}초`} · 실측 {s.execution.observed_cases}문항 기준 (추정)</p>}{s.execution.cache_enabled && <><p>연산 재사용 {s.execution.cache.hits}회 · 새 연산 {s.execution.cache.misses}회 · 캐시 제거 {s.execution.cache.evictions}회</p><p className="muted">캐시 적용 작업의 지연 시간은 비적용 평가와 구분해 비교하세요. LLM 응답은 캐싱하지 않아요.</p></>}</Card>}
       {!running && s.partial && (
         <Notice tone="warn">
           {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}.
