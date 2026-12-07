@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import math
 from types import SimpleNamespace
 from typing import Any
@@ -67,6 +69,14 @@ def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
         for c in datasets.cases_of(s, did)
         if c.review_status == "reviewed" and (c.split != "test" if split is None else c.split == split)
     ]
+
+
+def case_digest(cases: list[EvalCaseRow]) -> str:
+    payload = [
+        [c.id, c.seq, c.question, c.answerable, c.gold_locators, c.reference_answer, c.group_id, c.split]
+        for c in cases
+    ]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def conversation_context(cases: list[EvalCaseRow]) -> dict[str, dict[str, Any]]:
@@ -196,6 +206,10 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         or [c.id for c in cases] != prior.case_ids
         or prior.metric_def_version != M.METRIC_DEF_VERSION
         or conversation_context(cases) != prior.preflight.get("conversation", {})
+        or (
+            prior.preflight.get("case_input_sha256") is not None
+            and case_digest(cases) != prior.preflight["case_input_sha256"]
+        )
     ):
         blockers.append(_block("CONDITION_MISMATCH", "기존 평가의 자료·문항·지표 조건과 달라요"))
     judge_cfg = _judge_cfg(body) if "faithfulness_judge" in wanted else None
@@ -246,6 +260,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "execution_cache": cache_enabled,
         },
         "case_ids": [c.id for c in cases],
+        "case_input_sha256": case_digest(cases),
         "conversation": conversation_context(cases),
         "question_hashes": sorted(final_test.hashes(cases)),
         "eligible_counts": counts,
@@ -741,6 +756,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.k == ev.k
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
+            and e.preflight.get("case_input_sha256") == ev.preflight.get("case_input_sha256")
             and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
             and e.mode == ev.mode
             and e.snapshot_id == ev.snapshot_id
