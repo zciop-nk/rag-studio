@@ -332,7 +332,7 @@ def reserve(
                         )
                     )
                     if member is None:
-                        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "실험 후보 연결을 확인하세요", status_code=409)
+                        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "실험 후보를 확인하세요", status_code=409)
                     used_group = experiment_cost(ledger, scope)
                     if used_group["settled_est"] + used_group["reserved_est"] + amount > approval["max_total"]:
                         raise DomainError(

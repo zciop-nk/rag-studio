@@ -595,7 +595,7 @@ def _approved_plan(
             provider = budget.provider(s, call["provider_id"])
             providers[provider.id] = provider.model_dump(mode="json")
             if provider.paid and max_cost <= 0:
-                raise DomainError("EXPERIMENT_COST_REQUIRED", "유료 비교 전체 예상 비용 한도를 지정하세요", status_code=422)
+                raise DomainError("EXPERIMENT_COST_REQUIRED", "유료 비교 비용 한도를 입력하세요", status_code=422)
             info = budget.gate(s, pid, provider, call["model"], "x" * 3000, call["max_tokens"], True)
             if provider.paid:
                 price = budget.price_of(s, provider, call["model"])

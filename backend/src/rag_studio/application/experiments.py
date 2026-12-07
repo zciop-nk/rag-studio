@@ -150,7 +150,7 @@ def add_candidate(
     _guard_split(s, e.dataset_id, e.split)
     approval = e.limits.get("auto_approval")
     if approval and (not automatic or version_id not in approval["version_ids"] or rerun_of):
-        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "승인된 후보 외 실행은 새 실험으로 시작하세요", status_code=409)
+        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "새 승인 실험에서 실행하세요", status_code=409)
     v = s.get(PipelineVersion, version_id)
     if v is None or v.project_id != pid:
         raise NotFoundError("파이프라인 버전")
