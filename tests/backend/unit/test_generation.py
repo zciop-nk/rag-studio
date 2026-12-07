@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
@@ -440,3 +441,49 @@ def test_http_read_timeout_on_loopback():
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+@pytest.mark.skipif(os.environ.get("RS_REAL_OLLAMA") != "1", reason="실제 로컬 Ollama opt-in")
+def test_actual_ollama_pipeline(client: TestClient, app):
+    """MockTransport 없이 실제 검색 → 생성 → 인용 검증 → Run 저장을 실행한다."""
+    model = "qwen2.5:1.5b"
+    pid = ready(
+        client,
+        app,
+        spec_with({"type": "answer.llm", "params": {"provider_id": "ollama", "model": model, "evidence_k": 3}}),
+    )
+    report_path = Path(os.environ.get("RS_OLLAMA_REPORT", "dist/real-ollama.json"))
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report = {"model": model, "scope": "synthetic_smoke", "status": "failed", "cases": []}
+    try:
+        for question, expected in [
+            ("연차 휴가는 1년에 며칠인가요?", "15"),
+            ("출장비는 어떻게 정산하나요?", "실비"),
+            ("회사 주차장 요금은 얼마인가요?", None),
+        ]:
+            response = q(client, pid, question)
+            assert response.is_success, response.text
+            run = Run.model_validate(response.json()["data"]["run"])
+            item = {
+                "question": question,
+                "answer": run.answer,
+                "answer_status": run.answer_status.value if run.answer_status else None,
+                "citations": len(run.citations),
+                "tokens": run.tokens.model_dump(mode="json") if run.tokens else None,
+                "error": run.error,
+                "quality_match": (
+                    expected in (run.answer or "") if expected is not None else run.answer_status == "abstained"
+                ),
+            }
+            report["cases"].append(item)
+            assert run.tokens and run.tokens.tokens_in and run.tokens.tokens_out
+            assert run.cited_chunk_ids_valid()
+            if run.answer_status == "error":
+                assert run.answer is None and not run.citations
+            saved = client.get(f"/api/v1/projects/{pid}/traces/{run.run_id}")
+            assert saved.is_success and saved.json()["data"]["run"] == response.json()["data"]["run"]
+            assert run.cost is None
+        report["status"] = "passed"
+        report["quality_matches"] = sum(bool(item["quality_match"]) for item in report["cases"])
+    finally:
+        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
