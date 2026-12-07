@@ -38,6 +38,10 @@ def test_local_release_two_domains_includes_missing_topics(tmp_path: Path):
     assert (out / "track1_tempo/a/run_1a_dev.trec").read_text().startswith("q1 Q0 gold 1 ")
     assert json.loads((out / "report.json").read_text()) == result
     assert not list(out.glob("rs-reteco-*"))
+    parallel = run_release(data, tmp_path / "parallel", "1a", "dev", workers=2)
+    assert parallel["macro_ndcg_cut_10"] == result["macro_ndcg_cut_10"]
+    for domain in ("a", "b"):
+        assert parallel["per_domain"][domain]["run_sha256"] == result["per_domain"][domain]["run_sha256"]
     with pytest.raises(FileExistsError):
         run_release(data, out, "1a", "dev")
 
