@@ -125,6 +125,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs, initialSplit }: {
   const costError = costLimit !== null && (!Number.isFinite(costLimit) || costLimit < 0) ? "0 이상의 숫자를 입력하세요" : undefined;
   const [judge, setJudge] = useState({ provider_id: "", model: "" });
   const [confirmCost, setConfirmCost] = useState(false);
+  const [executionCache, setExecutionCache] = useState(false);
 
   const vid = versionId ?? versions.data?.find((v) => v.active)?.id ?? versions.data?.[0]?.id ?? "";
   const did = datasetId ?? usable[0]?.id ?? "";
@@ -140,6 +141,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs, initialSplit }: {
     limits: { timeout_s: Number(timeout) || 30, max_cost: costLimit },
     judge: metrics.includes("faithfulness_judge") ? judge : undefined,
     confirm_cost: confirmCost,
+    execution_cache: split !== "test" && executionCache,
   };
   const pf = useQuery({
     queryKey: ["preflight", pid, body],
@@ -277,6 +279,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs, initialSplit }: {
                   hint="비워 두면 앱·프로젝트 한도만 적용해요. 0원은 유료 호출 금지예요. 생성·판정 추정 비용을 합산해 검사해요." />
               )}
 
+              {split !== "test" && <><Checkbox id="ev-execution-cache" label="로컬 반복 연산 재사용 (실험 가속)" checked={executionCache} onChange={(e) => setExecutionCache(e.target.checked)} /><p className="field__hint">동일한 검색·재순위·추출 답변만 이번 작업 안에서 재사용해요. LLM 호출은 재사용하지 않아요. 캐시를 사용하지 않은 평가와 지연 시간을 직접 비교하지 마세요.</p></>}
               <section className="preflight" aria-label="실행 전 점검">
                 <h3 className="preflight__title">실행 전 점검</h3>
                 {pf.isLoading ? (
