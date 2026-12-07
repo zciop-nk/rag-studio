@@ -670,3 +670,37 @@ def test_batch_audit_pins_each_target_once(client: TestClient, app, monkeypatch)
     assert job["status"] == "succeeded", job["error"]
     assert sorted(called) == sorted(ids)
     assert all(c["review_status"] == "draft" for c in client.get(f"{path}/cases").json()["data"])
+
+
+def test_semantic_scan_all_pairs_and_stale(client: TestClient, app, monkeypatch):
+    import numpy as np
+
+    from rag_studio.application import pipelines
+
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    path = f"{base}/datasets/{did}"
+    ids = []
+    for question in ("출장비 규정", "출장 경비 규칙", "재택근무 규정"):
+        ids.append(client.post(f"{path}/cases", json={"question": question}).json()["data"]["id"])
+
+    class FixtureEmbedder:
+        model_id = "fixture-semantic"
+        revision = "a" * 40
+
+        def embed(self, texts, kind="query"):
+            return np.array([[1, 0] if "출장" in text else [0, 1] for text in texts], dtype=np.float32)
+
+    monkeypatch.setattr(pipelines, "local_embedding_revision", lambda: "a" * 40)
+    monkeypatch.setattr(pipelines, "embedder_factory", lambda name: FixtureEmbedder())
+    r = client.post(f"{path}/semantic-scan", json={"threshold": 0.9})
+    assert r.status_code == 202, r.text
+    drain(app)
+    out = client.get(f"{path}/semantic-scan").json()["data"]
+    assert out["status"] == "succeeded" and not out["stale"]
+    assert out["result"]["pairs_examined"] == out["result"]["pairs_expected"] == 3
+    assert out["result"]["matches"] == 1
+    assert {out["result"]["candidates"][0]["a"], out["result"]["candidates"][0]["b"]} == set(ids[:2])
+    assert client.patch(f"{base}/cases/{ids[0]}", json={"question": "변경된 질문"}).is_success
+    assert client.get(f"{path}/semantic-scan").json()["data"]["stale"]

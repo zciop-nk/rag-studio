@@ -13,7 +13,7 @@ from fastapi import APIRouter, Body, Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
 from ..adapters import parsers
-from ..application import ai_questions
+from ..application import ai_questions, semantic_scan
 from ..application import datasets as svc
 from ..application.projects import get_project
 from ..errors import DomainError
@@ -230,3 +230,17 @@ def generate_ai_batch(pid: str, did: str, s: DB, body: ai_questions.BatchInput) 
 @router.post("/projects/{pid}/datasets/{did}:recover-ai")
 def recover_ai(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
     return {"data": ai_questions.recover(s, pid, did, body.get("confirmed") is True)}
+
+
+@router.get("/projects/{pid}/datasets/{did}/semantic-scan")
+def semantic_scan_status(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": semantic_scan.status(s, pid, did)}
+
+
+@router.post("/projects/{pid}/datasets/{did}/semantic-scan", status_code=202)
+def semantic_scan_submit(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    try:
+        threshold = float(body.get("threshold", 0.9))
+    except (TypeError, ValueError) as exc:
+        raise DomainError("VALIDATION_ERROR", "유사도 기준을 숫자로 입력하세요", status_code=422) from exc
+    return {"data": {"job_id": semantic_scan.submit(s, pid, did, threshold).id}}

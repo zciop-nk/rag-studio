@@ -193,6 +193,7 @@ export function DatasetsPage() {
             )}
           </div>
 
+          {ds && <SemanticScanPanel key={did} pid={pid} did={did} cases={cases.data ?? []}/>}
           {!!ds?.generation_totals && Object.keys(ds.generation_totals.requested).length>0 && <Card title="누적 AI 출제 목표 및 결과"><p className="muted">실제 저장 이력 기준이며, 검수 완료 문항 수와 다릅니다.</p><table className="table"><thead><tr><th>유형</th><th>요청</th><th>생성</th><th>부족</th></tr></thead><tbody>{Object.entries(ds.generation_totals.requested).map(([t,n])=><tr key={t}><td>{QTYPE_LABEL[t]??t}</td><td>{n}</td><td>{ds.generation_totals?.generated[t]??0}</td><td>{ds.generation_totals?.missing[t]??0}</td></tr>)}</tbody></table></Card>}
           {!!ds?.active_ai_jobs?.length && <Notice tone="neutral">자동 문항 작업 진행 중 · <Link to={`/projects/${pid}/jobs`}>실행 이력에서 진행률·취소 확인</Link></Notice>}
           {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.status ?? "succeeded"} · {h.error ?? ""} · {h.mode === "audit" ? "의미 검토" : h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
@@ -489,4 +490,28 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
     {run.data?.quality_reviews && <Card title={`AI 의미 검토 후보 · ${run.data.reviewed_candidates ?? 0}개`}>{Object.entries(run.data.quality_reviews).map(([id,v])=><div key={id}><p>{cases.find((c)=>c.id===id)?.question ?? id}</p><p className="muted">{v.support} · {v.context} · {v.reason}{v.duplicate_of ? ` · 유사 문항 ${v.duplicate_of}` : ""}</p></div>)}</Card>}
     {run.data && !run.data.quality_reviews && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 원문 구간 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
   </Modal>;
+}
+
+
+type SemanticScanInfo = {job_id:string;status:string;error?:{message:string}|null;progress_done:number;progress_total:number;threshold:number;model_revision:string;stale:boolean;result?:{cases:number;pairs_examined:number;pairs_expected:number;matches:number;truncated:boolean;model_id:string;candidates:{a:string;b:string;similarity:number}[]}|null};
+function SemanticScanPanel({pid,did,cases}:{pid:string;did:string;cases:EvalCaseItem[]}) {
+  const [threshold,setThreshold]=useState(0.9);
+  const path=`/projects/${pid}/datasets/${did}/semantic-scan`;
+  const scan=useQuery({queryKey:["semantic-scan",pid,did],queryFn:()=>api.get<SemanticScanInfo|null>(path),refetchInterval:q=>["queued","running"].includes(q.state.data?.status??"")?1000:false});
+  const start=useMutation({mutationFn:()=>api.post(path,{threshold}),onSuccess:()=>scan.refetch()});
+  const cancel=useMutation({mutationFn:()=>api.post(`/jobs/${scan.data?.job_id}:cancel`,{}),onSuccess:()=>scan.refetch()});
+  const active=["queued","running"].includes(scan.data?.status??"");
+  const byId=new Map(cases.map(c=>[c.id,c.question]));
+  return <Card title="전체 문항 의미 유사도 검사">
+    <p className="field__hint">설치된 로컬 E5로 적격 문항 최대 2,000개의 모든 쌍을 비교해요. test·제외 문항은 대상이 아니며 유사도는 의미 중복의 후보이지 확정 판정이 아니에요.</p>
+    <TextField id="semantic-threshold" label="코사인 유사도 기준" type="number" min={0.5} max={1} step={0.01} value={threshold} onChange={e=>setThreshold(Number(e.target.value))}/>
+    <Button disabled={active||start.isPending||!Number.isFinite(threshold)||threshold<0.5||threshold>1} onClick={()=>start.mutate()}>전체 쌍 비교 실행</Button>
+    {active&&<Button disabled={cancel.isPending} onClick={()=>cancel.mutate()}>비교 취소</Button>}
+    {scan.data&&<p>{scan.data.status} · {scan.data.progress_done}/{scan.data.progress_total} · 실행 기준 {scan.data.threshold}</p>}
+    {scan.data?.stale&&<Notice tone="warn">문항이 변경됐어요. 기존 결과는 현재 평가셋에 적용하지 말고 다시 비교하세요.</Notice>}
+    {scan.data?.error&&<Notice tone="warn">{scan.data.error.message}</Notice>}
+    {scan.data?.result&&<><p>{scan.data.result.cases}문항 · {scan.data.result.pairs_examined.toLocaleString()}/{scan.data.result.pairs_expected.toLocaleString()}쌍 비교 · 유사 후보 {scan.data.result.matches.toLocaleString()}쌍{scan.data.result.truncated?" (상위 200쌍 표시)":""}</p>
+      <details><summary>유사 후보 확인</summary>{scan.data.result.candidates.map(p=><p key={p.a+p.b}>{(p.similarity*100).toFixed(1)}% · {byId.get(p.a)??p.a} / {byId.get(p.b)??p.b}</p>)}</details></>}
+    {[start.error,cancel.error,scan.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
+  </Card>;
 }
