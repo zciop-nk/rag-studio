@@ -197,9 +197,10 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
                         matching,
                     )
                 )
-        if sn.get("provenance_hash") is not None and snapshots.provenance_hash(
-            provenance, cfg.hash()
-        ) != sn["provenance_hash"]:
+        if (
+            sn.get("provenance_hash") is not None
+            and snapshots.provenance_hash(provenance, cfg.hash()) != sn["provenance_hash"]
+        ):
             raise ValueError("snapshot provenance")
         if count != sn["chunk_count"] or snapshots.snapshot_hash(entries, cfg.hash()) != sn["content_hash"]:
             raise ValueError("snapshot hash")
