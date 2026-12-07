@@ -23,10 +23,12 @@ from typing import Any
 from ..application.official_scorer import parse_release
 from ..domain.step09 import ScorerDomain
 
-TRACKS = {"1a": ("track1_tempo", "id", "examples", "qrels"),
-          "1b": ("track1_tempo", "id", "steps", "qrels_steps"),
-          "2a": ("track2_recor", "doc_id", "benchmark", "qrels"),
-          "2c": ("track2_recor", "doc_id", "benchmark", "qrels")}
+TRACKS = {
+    "1a": ("track1_tempo", "id", "examples", "qrels"),
+    "1b": ("track1_tempo", "id", "steps", "qrels_steps"),
+    "2a": ("track2_recor", "doc_id", "benchmark", "qrels"),
+    "2c": ("track2_recor", "doc_id", "benchmark", "qrels"),
+}
 MAX_QUERY_TERMS = 256
 
 
@@ -154,7 +156,7 @@ def run_release(
             started = time.perf_counter()
             folder = root / domain
             corpus = folder / "documents.jsonl"
-            task_file = folder / f"{task}_{split}.{ 'json' if task == 'benchmark' else 'jsonl'}"
+            task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
             qrels_file = folder / f"{qrels_key}_{split}.txt"
             hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
             target = out / track / domain
@@ -173,8 +175,10 @@ def run_release(
                                 stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
             # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
             inp = ScorerDomain.model_construct(
-                name=domain, qrels=qrels_file.read_text(encoding="utf-8"),
-                run=run_path.read_text(encoding="utf-8"), corpus_ids="\n".join(sorted(ids)),
+                name=domain,
+                qrels=qrels_file.read_text(encoding="utf-8"),
+                run=run_path.read_text(encoding="utf-8"),
+                corpus_ids="\n".join(sorted(ids)),
             )
             qrels, run, warnings = parse_release(inp)
             if not set(qrels) <= seen:
@@ -182,9 +186,14 @@ def run_release(
             evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
             score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
             report["per_domain"][domain] = {
-                "documents": len(ids), "topics": len(qrels), "topics_with_results": len(run),
-                "ndcg_cut_10": score_value, "warnings": warnings, "input_sha256": hashes,
-                "run_sha256": _file_hash(run_path), "seconds": round(time.perf_counter() - started, 3),
+                "documents": len(ids),
+                "topics": len(qrels),
+                "topics_with_results": len(run),
+                "ndcg_cut_10": score_value,
+                "warnings": warnings,
+                "input_sha256": hashes,
+                "run_sha256": _file_hash(run_path),
+                "seconds": round(time.perf_counter() - started, 3),
             }
             _write_json(report_path, report)
         report["macro_ndcg_cut_10"] = mean(d["ndcg_cut_10"] for d in report["per_domain"].values())
