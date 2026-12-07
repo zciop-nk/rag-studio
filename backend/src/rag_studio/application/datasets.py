@@ -21,7 +21,7 @@ from ..domain.schemas import Locator
 from ..errors import DomainError, NotFoundError
 from ..runtime import qgen
 from ..storage.files import FileStore
-from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
+from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Job, Snapshot
 from . import final_test, jobs, similarity
 from .projects import get_project
 from .sources import read_text
@@ -106,7 +106,15 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
     final_test.lock(s)
     d = get_dataset(s, pid, did)
     editable(d)
-    if any(h.get("status") == "running" for h in d.generation_history):
+    queued = any(
+        j.params.get("dataset_id") == did
+        for j in s.scalars(
+            select(Job).where(
+                Job.project_id == pid, Job.kind == "questions.batch", Job.status.in_(("queued", "running"))
+            )
+        )
+    )
+    if queued or any(h.get("status") == "running" for h in d.generation_history):
         raise DomainError("AI_BUSY", "AI 문항 작업이 끝난 뒤 평가셋을 잠그세요", status_code=409)
     reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
     if not reviewed:

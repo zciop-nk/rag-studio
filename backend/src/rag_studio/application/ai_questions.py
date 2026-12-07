@@ -7,6 +7,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any, Literal
 
@@ -18,7 +19,7 @@ from ..domain.providers import Provider
 from ..errors import DomainError, NotFoundError
 from ..runtime import llm, question_profiles
 from ..storage.files import FileStore
-from ..storage.models_data import Chunk, Dataset, EvalCaseRow, Snapshot
+from ..storage.models_data import Chunk, Dataset, EvalCaseRow, Job, Snapshot
 from . import budget, datasets, final_test, jobs
 from .projects import get_project
 from .sources import read_text
@@ -161,10 +162,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
         raise DomainError("SNAPSHOT_EMPTY", "검색 자료 스냅샷이 비어 있어요", status_code=422)
     cases = datasets.cases_of(s, did)
     attempts = Counter(
-        cid
-        for record in d.generation_history
-        if record.get("mode") == "enrich"
-        for cid in record.get("target_ids", [])
+        cid for record in d.generation_history if record.get("mode") == "enrich" for cid in record.get("target_ids", [])
     )
     eligible = (
         [
@@ -346,15 +344,20 @@ def _finish_failed(
         s.commit()
 
 
-def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInput) -> dict[str, Any]:
+def generate(
+    s: Session, files: FileStore, pid: str, did: str, req: GenerateInput, *, batch_job_id: str | None = None
+) -> dict[str, Any]:
     final_test.lock(s)
     plan = prepare(s, pid, did, req)
+    if active_batch(s, pid, did, exclude=batch_job_id):
+        raise DomainError("AI_BUSY", "이 평가셋의 자동 생성 작업이 진행 중이에요", status_code=409)
     if any(h.get("status") == "running" for h in plan.dataset.generation_history):
         raise DomainError("AI_BUSY", "이미 실행 중이거나 중단된 호출이 있어요. 이력을 확인하세요", status_code=409)
     if req.plan_hash != plan.digest:
         raise DomainError("AI_PLAN_CHANGED", "호출 조건을 다시 확인하고 실행하세요", status_code=409)
     reservation = {
         "status": "running",
+        "job_id": batch_job_id,
         "mode": req.mode,
         "plan_hash": plan.digest,
         "snapshot_id": plan.snapshot.id,
@@ -404,7 +407,11 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
     if d.frozen:
         _finish_failed(s, plan, "DATASET_FROZEN", cost, info)
         raise DomainError("DATASET_FROZEN", "호출 중 평가셋이 잠겼어요", status_code=409)
-    if len(d.generation_history) != plan.history_length + 1 or d.generation_history[-1].get("plan_hash") != plan.digest:
+    if (
+        len(d.generation_history) != plan.history_length + 1
+        or d.generation_history[-1].get("plan_hash") != plan.digest
+        or d.generation_history[-1].get("status") != "running"
+    ):
         raise DomainError("AI_PLAN_CHANGED", "생성 이력이 변경됐어요", status_code=409)
     allowed = {c.id: c for c in plan.sample}
     existing = {final_test.fingerprint(c.question) for c in datasets.cases_of(s, did)}
@@ -496,6 +503,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         actual[draft.type] = actual.get(draft.type, 0) + 1
     record = {
         "status": "succeeded",
+        "job_id": batch_job_id,
         "target_ids": [c.id for c in plan.targets],
         "unresolved_ids": [c.id for c in plan.targets if c.id not in added],
         "reservation_id": info.get("reservation_id"),
@@ -536,3 +544,134 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         "cost": cost,
         "budget": info,
     }
+
+
+def active_batch(s: Session, pid: str, did: str, *, exclude: str | None = None) -> bool:
+    return any(
+        j.id != exclude and j.params.get("dataset_id") == did
+        for j in s.scalars(
+            select(Job).where(
+                Job.project_id == pid,
+                Job.kind == "questions.batch",
+                Job.status.in_(("queued", "running")),
+            )
+        )
+    )
+
+
+class BatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: GenerateInput
+    max_batches: int = Field(ge=1, le=100)
+    max_cost: float = Field(default=0, ge=0, allow_inf_nan=False)
+
+
+def _configuration(plan: Plan, req: GenerateInput, s: Session) -> str:
+    # 샘플·대상·할당량은 배치마다 바뀌어도 제공자, 단가, 목적, 평가 기준, 스냅샷은 고정한다.
+    payload = json.loads(plan.messages[-1]["content"])
+    price = budget.price_of(s, plan.provider, req.model) if plan.provider.paid else None
+    stable = {
+        "provider": plan.provider.model_dump(mode="json"),
+        "price": price.model_dump(mode="json") if price else None,
+        "snapshot": plan.snapshot.id,
+        "request": req.model_dump(mode="json", exclude={"plan_hash", "snapshot_id"}),
+        "criteria": payload["criteria"],
+        "rules": payload["rules_excerpt"],
+        "version": PROMPT_VERSION,
+    }
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def submit_batch(s: Session, pid: str, did: str, body: BatchInput) -> Job:
+    final_test.lock(s)
+    req = body.request
+    plan = prepare(s, pid, did, req)
+    if req.plan_hash != plan.digest:
+        raise DomainError("AI_PLAN_CHANGED", "첫 배치의 실행 조건부터 확인하세요", status_code=409)
+    if active_batch(s, pid, did) or any(h.get("status") == "running" for h in plan.dataset.generation_history):
+        raise DomainError("AI_BUSY", "이미 실행 중인 문항 작업이 있어요", status_code=409)
+    if req.mode != "generate" or req.reuse_covered:
+        raise DomainError("AI_BATCH_MODE", "자동 배치는 미사용 청크 신규 생성에만 지원해요", status_code=422)
+    prompt = "\n".join(m["content"] for m in plan.messages)
+    info = budget.gate(s, pid, plan.provider, req.model, prompt, MAX_TOKENS, req.confirm_cost)
+    if plan.provider.paid and (body.max_cost <= 0 or info["estimate"] > body.max_cost):
+        raise DomainError("AI_BATCH_COST", "자동 작업의 총 비용 한도를 확인하세요", status_code=402)
+    pinned = req.model_copy(update={"snapshot_id": plan.snapshot.id})
+    return jobs.submit(
+        s,
+        pid,
+        "questions.batch",
+        {
+            "dataset_id": did,
+            "request": pinned.model_dump(mode="json"),
+            "configuration": _configuration(plan, pinned, s),
+            "max_batches": body.max_batches,
+            "max_cost": body.max_cost,
+        },
+    )
+
+
+@jobs.handler("questions.batch")
+def run_batch(ctx: jobs.JobContext) -> None:
+    if ctx.files is None:
+        raise DomainError("STORAGE_REQUIRED", "자료 저장소가 필요해요", status_code=409)
+    req = GenerateInput.model_validate(ctx.params["request"])
+    did = str(ctx.params["dataset_id"])
+    total_cost = 0.0
+    completed = 0
+    for _ in ctx.items(str(i) for i in range(int(ctx.params["max_batches"]))):
+        try:
+            with ctx.db.session() as s:
+                plan = prepare(s, ctx.project_id, did, req)
+                if _configuration(plan, req, s) != ctx.params["configuration"]:
+                    raise DomainError("AI_PLAN_CHANGED", "배치 실행 조건이 변경됐어요", status_code=409)
+                prompt = "\n".join(m["content"] for m in plan.messages)
+                info = budget.gate(s, ctx.project_id, plan.provider, req.model, prompt, MAX_TOKENS, req.confirm_cost)
+                if plan.provider.paid and total_cost + info["estimate"] > float(ctx.params["max_cost"]):
+                    raise DomainError("AI_BATCH_COST", "자동 생성 비용 한도에 도달했어요", status_code=402)
+                result = generate(
+                    s,
+                    ctx.files,
+                    ctx.project_id,
+                    did,
+                    req.model_copy(update={"plan_hash": plan.digest}),
+                    batch_job_id=ctx.job_id,
+                )
+                paid = plan.provider.paid
+        except DomainError as exc:
+            if exc.code == "COVERAGE_COMPLETE" and completed:
+                ctx.event("log", "선택 자료의 미사용 청크 전송 완료")
+                return
+            raise jobs.PolicyStopped(exc, completed=bool(completed)) from exc
+        completed += 1
+        ctx.event(
+            "log",
+            "문항 생성 배치 완료",
+            {k: result[k] for k in ("added", "rejected", "covered_chunks", "total_chunks", "cost")},
+        )
+        if paid and result["cost"] is None:
+            raise jobs.PolicyStopped(
+                DomainError("AI_COST_UNKNOWN", "호출 비용 확인이 필요해요", status_code=409), completed=True
+            )
+        total_cost += float(result["cost"] or 0)
+        if result["covered_chunks"] >= result["total_chunks"]:
+            ctx.event("log", "선택 자료의 미사용 청크 전송 완료")
+            return
+
+
+def recover(s: Session, pid: str, did: str, confirmed: bool) -> dict[str, Any]:
+    final_test.lock(s)
+    d = datasets.get_dataset(s, pid, did)
+    datasets.editable(d)
+    history = list(d.generation_history)
+    if not confirmed or not history or history[-1].get("status") != "running":
+        raise DomainError("AI_RECOVERY_REQUIRED", "중단 상태와 제공자 사용량을 먼저 확인하세요", status_code=409)
+    record = history[-1]
+    # 60초 호출 제한보다 충분히 오래 지난 경우만 복구. 활성 작업은 복구 금지.
+    if datetime.fromisoformat(record["created_at"]) + timedelta(minutes=5) > jobs.now():
+        raise DomainError("AI_RECOVERY_WAIT", "최근 호출이 아직 실행 중일 수 있어요", status_code=409)
+    if active_batch(s, pid, did):
+        raise DomainError("AI_BUSY", "활성 자동 생성 작업을 먼저 종료하세요", status_code=409)
+    history[-1] = {**record, "status": "interrupted", "error": "MANUAL_RECOVERY", "cost": None}
+    d.generation_history = history
+    return {"status": "interrupted", "plan_hash": record["plan_hash"], "billing_reconciled": False}

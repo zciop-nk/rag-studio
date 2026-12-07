@@ -216,3 +216,13 @@ def generate_ai_preflight(pid: str, did: str, s: DB, body: ai_questions.Generate
 @router.post("/projects/{pid}/datasets/{did}:generate-ai")
 def generate_ai(pid: str, did: str, s: DB, fs: FS, body: ai_questions.GenerateInput) -> dict[str, Any]:
     return {"data": ai_questions.generate(s, _fs(fs), pid, did, body)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate-ai-batch", status_code=202)
+def generate_ai_batch(pid: str, did: str, s: DB, body: ai_questions.BatchInput) -> dict[str, Any]:
+    return {"data": {"job_id": ai_questions.submit_batch(s, pid, did, body).id}}
+
+
+@router.post("/projects/{pid}/datasets/{did}:recover-ai")
+def recover_ai(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": ai_questions.recover(s, pid, did, body.get("confirmed") is True)}
