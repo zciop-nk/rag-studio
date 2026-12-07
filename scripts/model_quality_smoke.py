@@ -89,6 +89,32 @@ def main() -> None:
             assert np.allclose(changed.matrix, full.matrix, atol=1e-4)
             for question in QUESTIONS:
                 assert [d for d, _ in changed.search(question, model)] == [d for d, _ in full.search(question, model)]
+            # 합성 대량 자료에서 초기 전체 색인과 변경분 색인의 비용을 직접 비교한다.
+            bulk = [f"Document {i}: equipment maintenance record number {i}." for i in range(256)]
+            bulk_ids = [f"bulk-{i}" for i in range(len(bulk))]
+            start = time.perf_counter()
+            bulk_old = VectorIndex.build(bulk_ids, bulk, model)
+            initial_s = time.perf_counter() - start
+            bulk_new = [*bulk[:-8], *[f"{t} Updated." for t in bulk[-8:]]]
+            bulk_reuse = PassageReuse(model, set(bulk_new))
+            start = time.perf_counter()
+            bulk_reuse.seed(bulk_old, dict(zip(bulk_ids, bulk, strict=True)))
+            bulk_changed = VectorIndex.build(bulk_ids, bulk_new, bulk_reuse)
+            incremental_s = time.perf_counter() - start
+            start = time.perf_counter()
+            bulk_full = VectorIndex.build(bulk_ids, bulk_new, model)
+            full_s = time.perf_counter() - start
+            assert bulk_reuse.reused == 248 and bulk_reuse.embedded == 8
+            assert np.allclose(bulk_changed.matrix, bulk_full.matrix, atol=1e-4)
+            report["bulk_synthetic"] = {
+                "passages": len(bulk),
+                "initial_seconds": round(initial_s, 3),
+                "incremental_seconds": round(incremental_s, 3),
+                "full_reindex_seconds": round(full_s, 3),
+                "reused": bulk_reuse.reused,
+                "embedded": bulk_reuse.embedded,
+                "max_abs_diff": float(np.max(np.abs(bulk_changed.matrix - bulk_full.matrix))),
+            }
             report.update(
                 status="passed",
                 per_question=scores,
