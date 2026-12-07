@@ -292,7 +292,7 @@ export function SourcesPage() {
       <div className="action-bar">
         <span className="muted">
           {snapshots.data?.[0]
-            ? `최근 스냅샷 ${snapshots.data[0].seq} · 청크 ${snapshots.data[0].chunk_count}개 · 제외 ${snapshots.data[0].excluded.length}개 · 해시 ${snapshots.data[0].content_hash.slice(0, 8)}`
+            ? `최근 스냅샷 ${snapshots.data[0].seq} · 청크 ${snapshots.data[0].chunk_count}개 · 제외 ${snapshots.data[0].excluded.length}개 · 콘텐츠 ${snapshots.data[0].content_hash.slice(0, 8)} · ${snapshots.data[0].provenance_hash ? `근거 지문 ${snapshots.data[0].provenance_hash.slice(0, 8)}` : "근거 지문 미기록"}`
             : "스냅샷이 아직 없어요 — 구성과 평가는 스냅샷 기준으로 실행해요."}
         </span>
         <span className="row">
