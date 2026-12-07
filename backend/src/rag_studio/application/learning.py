@@ -541,6 +541,29 @@ def improvement_preview(
             for n in v.spec["nodes"]
             if n["type"].startswith(("retrieve.", "rerank.", "fuse."))
         )
+    # 실제 DEV 실패 수와 후보 손실 단계에 맞춰 검증할 설정의 우선순위를 정한다.
+    priorities = evaluations.diagnostic_priorities(rows)
+    counts = {item["cause"]: item["count"] for item in priorities}
+    stage_counts: dict[str, int] = {}
+    for row in rows:
+        for stage in {v["lost_at"] for v in row.diagnosis.get("verdicts", []) if v.get("lost_at")}:
+            nid = stage.split(":", 1)[0]
+            stage_counts[nid] = stage_counts.get(nid, 0) + 1
+
+    def priority(choice: tuple[dict[str, Any], tuple[str, ...]]) -> tuple[int, int]:
+        node, _ = choice
+        kind = node["type"]
+        if kind.startswith("answer."):
+            count = counts.get("generation_error", 0) + counts.get("abstain_wrong", 0)
+        elif kind.startswith("rerank."):
+            count = counts.get("rerank_drop", 0) + counts.get("rank_low", 0)
+        elif kind.startswith("fuse."):
+            count = counts.get("rank_low", 0)
+        else:
+            count = counts.get("retrieval_miss", 0) + counts.get("rank_low", 0)
+        return (-stage_counts.get(node["id"], 0), -count)
+
+    choices.sort(key=priority)
     for node, parameters in choices:
         for param in parameters:
             try:
@@ -569,6 +592,7 @@ def improvement_preview(
                 "approved_providers": approved_providers,
                 "strategy": strategy,
                 "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
+                "diagnostic_evidence": {"affected_stage_cases": stage_counts.get(node["id"], 0), "causes": counts},
                 "candidates": candidates,
             }
             return _approved_plan(s, pid, plan, max_cost, judge, len(ev.case_ids))
