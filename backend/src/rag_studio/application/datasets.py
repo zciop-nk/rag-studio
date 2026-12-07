@@ -493,7 +493,9 @@ def import_rows(
             raise DomainError("OFFICIAL_EMPTY_REQUIRED", "빈 평가셋에서 공식 문항을 가져오세요", status_code=409)
         original = d.import_manifest
         if original and original.get("status") == "preview" and rows != original.get("rows"):
-            raise DomainError("OFFICIAL_SOURCE_CHANGED", "원본 변환 결과와 달라요. 원본부터 다시 가져오세요", status_code=422)
+            raise DomainError(
+                "OFFICIAL_SOURCE_CHANGED", "원본 변환 결과와 달라요. 원본부터 다시 가져오세요", status_code=422
+            )
         d.import_manifest = {
             **(original or {}),
             "status": "accepted",

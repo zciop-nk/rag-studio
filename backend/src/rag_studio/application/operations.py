@@ -147,8 +147,16 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
             set(a.metrics)
             & set(b.metrics)
             & {
-                "recall", "hit", "precision", "mrr", "map", "ndcg",
-                "abstention_accuracy", "citation_validity", "answer_exact_match", "answer_char_f1",
+                "recall",
+                "hit",
+                "precision",
+                "mrr",
+                "map",
+                "ndcg",
+                "abstention_accuracy",
+                "citation_validity",
+                "answer_exact_match",
+                "answer_char_f1",
             }
         ):
             old, new = before[cid].values.get(key), after[cid].values.get(key)
