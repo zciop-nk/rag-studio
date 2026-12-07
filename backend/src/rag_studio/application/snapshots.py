@@ -269,7 +269,6 @@ def snapshot_hash(entries: list[tuple[str, list[str]]], cfg_hash: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-
 def revision_provenance(
     source_sha: str,
     parser: str | None,
@@ -295,10 +294,7 @@ def revision_provenance(
             }
             for b in blocks
         ],
-        "chunks": [
-            {k: c[k] for k in ("seq", "page", "char_start", "char_end", "content_hash")}
-            for c in chunks
-        ],
+        "chunks": [{k: c[k] for k in ("seq", "page", "char_start", "char_end", "content_hash")} for c in chunks],
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -310,9 +306,7 @@ def provenance_hash(entries: list[str], cfg_hash: str) -> str:
 
 def _revision_fingerprint(s: Session, files: FileStore, rev: DocumentRevision, cfg_hash: str) -> str:
     chunks = s.scalars(
-        select(Chunk)
-        .where(Chunk.revision_id == rev.id, Chunk.config_hash == cfg_hash)
-        .order_by(Chunk.seq)
+        select(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == cfg_hash).order_by(Chunk.seq)
     )
     return revision_provenance(
         rev.sha256,
