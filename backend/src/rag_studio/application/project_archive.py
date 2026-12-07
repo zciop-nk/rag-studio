@@ -148,6 +148,9 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
             raise ValueError("chunk scope")
         if sha(c["text"].encode()) != c["content_hash"]:
             raise ValueError("chunk hash")
+        text = files[f"parsed/{c['revision_id']}/text.txt"].decode("utf-8")
+        if text[c["char_start"] : c["char_end"]] != c["text"]:
+            raise ValueError("chunk source span")
     for sn in rows["snapshots"]:
         cfg = ChunkConfig(**sn["chunk_config"])
         if cfg.hash() != sn["chunk_config_hash"]:

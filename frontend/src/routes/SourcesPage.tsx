@@ -87,7 +87,7 @@ export function SourcesPage() {
     mutationFn: ({ doc, options }: { doc: string; options: Record<string, unknown> }) => api.post<{ job_id: string }>(`/projects/${pid}/sources/${doc}:reparse`, options),
     onSuccess: () => {
       refresh();
-      toast({ tone: "neutral", message: "다시 읽기를 시작했어요 — 진행은 실행 이력에서 볼 수 있어요." });
+      toast({ tone: "neutral", message: "새 파싱 리비전을 만들었어요. 이전 원문·스냅샷·평가 근거는 유지돼요." });
     },
     onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
   });
@@ -278,11 +278,11 @@ export function SourcesPage() {
                   원문과 나란히 검수
                 </Button>
                 {sel.current_revision?.kind === "csv" && (
-                  <Button onClick={() => reparse.mutate({ doc: sel.id, options: { csv_header: sel.current_revision?.parse_options.csv_header === false } })}>
+                  <Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { csv_header: sel.current_revision?.parse_options.csv_header === false } })}>
                     {sel.current_revision?.parse_options.csv_header === false ? "1행을 머리글로" : "1행을 데이터로"}
                   </Button>
                 )}
-                {sel.current_revision?.kind === "pdf" && <Button onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true } })}>OCR로 다시 읽기</Button>}
+                {sel.current_revision?.kind === "pdf" && <Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true } })}>OCR로 다시 읽기</Button>}
               </div>
             </>
           )}

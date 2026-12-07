@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from ..adapters import parsers
 from ..errors import DomainError, NotFoundError
 from ..storage.files import FileStore
-from ..storage.models_data import Document, DocumentRevision
-from . import jobs
+from ..storage.models_data import Document, DocumentRevision, Job
+from . import final_test, jobs
 from .projects import get_project
 
 
@@ -33,6 +33,7 @@ def parsed_key(rev_id: str, what: str) -> str:
 
 def upload(s: Session, files: FileStore, pid: str, filename: str, data: bytes) -> dict[str, Any]:
     """한 파일 업로드. 같은 내용(sha256)이 이미 있으면 저장하지 않고 duplicate로 알린다."""
+    final_test.lock(s)
     get_project(s, pid)
     name = safe_name(filename)
     try:
@@ -41,7 +42,9 @@ def upload(s: Session, files: FileStore, pid: str, filename: str, data: bytes) -
         return {"name": name, "status": "rejected", "error": {"code": e.code, "message": e.message}}
     sha = hashlib.sha256(data).hexdigest()
     dup = s.scalars(
-        select(DocumentRevision).where(DocumentRevision.project_id == pid, DocumentRevision.sha256 == sha)
+        select(DocumentRevision)
+        .where(DocumentRevision.project_id == pid, DocumentRevision.sha256 == sha)
+        .order_by(DocumentRevision.seq.desc(), DocumentRevision.id)
     ).first()
     if dup is not None:
         doc = s.get(Document, dup.document_id)
@@ -97,14 +100,34 @@ def upload_many(s: Session, files: FileStore, pid: str, items: list[tuple[str, b
 
 
 def reparse(s: Session, pid: str, doc_id: str, options: dict[str, Any]) -> str:
+    final_test.lock(s)
     doc = get_document(s, pid, doc_id)
     rev = s.get(DocumentRevision, doc.current_revision_id or "")
     if rev is None:
         raise NotFoundError("리비전")
+    for j in s.scalars(
+        select(Job).where(Job.project_id == pid, Job.kind == "ingest", Job.status.in_(("queued", "running")))
+    ):
+        if rev.id in j.params.get("revision_ids", []):
+            raise DomainError("SOURCE_BUSY", "자료 처리 중이에요. 완료 또는 취소 후 다시 읽으세요", status_code=409)
     allowed = {"csv_header", "ocr"}
-    rev.parse_options = {**(rev.parse_options or {}), **{k: v for k, v in options.items() if k in allowed}}
-    rev.parse_status = "pending"
-    return jobs.submit(s, pid, "ingest", {"revision_ids": [rev.id]}).id
+    seq = (s.scalar(select(func.max(DocumentRevision.seq)).where(DocumentRevision.document_id == doc.id)) or 0) + 1
+    new = DocumentRevision(
+        id=jobs.new_id("rev"),
+        project_id=pid,
+        document_id=doc.id,
+        seq=seq,
+        sha256=rev.sha256,
+        size=rev.size,
+        kind=rev.kind,
+        storage_key=rev.storage_key,
+        parse_status="pending",
+        parse_options={**(rev.parse_options or {}), **{k: v for k, v in options.items() if k in allowed}},
+    )
+    s.add(new)
+    doc.current_revision_id = new.id
+    s.flush()
+    return jobs.submit(s, pid, "ingest", {"revision_ids": [new.id], "reparse_of": rev.id}).id
 
 
 def get_document(s: Session, pid: str, doc_id: str) -> Document:
@@ -207,6 +230,7 @@ def ingest(ctx: jobs.JobContext) -> None:
         # 이벤트·실패 기록은 세션을 닫은 뒤에 쓴다(SQLite 쓰기 잠금 충돌 방지)
         failed_code: str | None = None
         with ctx.db.session() as s:
+            final_test.lock(s)
             rev = s.get(DocumentRevision, rev_id)
             if rev is None or rev.project_id != ctx.project_id:
                 failed_code = "NOT_FOUND"
@@ -219,7 +243,17 @@ def ingest(ctx: jobs.JobContext) -> None:
 
 def _ingest_one(s: Session, files: FileStore, pid: str, rev: DocumentRevision, check_revision: Any) -> str | None:
     """리비전 하나를 파싱해 저장한다. 실패하면 오류 코드를 돌려준다."""
+    # 완료된 결과는 작업 재시도로도 덮어쓰지 않는다.
+    if rev.parse_status in ("parsed", "needs_ocr"):
+        return None
+    if rev.parser is not None or rev.block_count:
+        return "REVISION_IMMUTABLE"
     data = files.get(pid, rev.storage_key.split("/", 2)[2])
+    if hashlib.sha256(data).hexdigest() != rev.sha256:
+        rev.parse_status, rev.parse_error = "error", {"code": "SOURCE_HASH", "message": "원문 해시 불일치"}
+        s.flush()
+        check_revision(s, rev, "")
+        return "SOURCE_HASH"
     try:
         res = parsers.parse(rev.kind, data, rev.parse_options)
     except parsers.ParseError as e:

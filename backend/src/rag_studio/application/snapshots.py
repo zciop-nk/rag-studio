@@ -159,10 +159,15 @@ def ensure_chunks(s: Session, files: FileStore, rev: DocumentRevision, cfg: Chun
         s.scalar(select(func.count()).select_from(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == h))
         or 0
     )
-    if n:
-        return n
     blocks = read_blocks(files, rev.project_id, rev.id)
     text = read_text(files, rev.project_id, rev.id)
+    if any(text[b["locator"]["char_start"] : b["locator"]["char_end"]] != b["text"] for b in blocks):
+        raise DomainError("SOURCE_INTEGRITY", "파싱 원문과 블록 위치가 달라요. 새 리비전을 만드세요", status_code=409)
+    if n:
+        rows = s.scalars(select(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == h))
+        if any(text[c.char_start : c.char_end] != c.text for c in rows):
+            raise DomainError("SOURCE_INTEGRITY", "기존 청크의 원문 위치가 달라요. 새 리비전을 만드세요", status_code=409)
+        return n
     spans = [BlockSpan(b["locator"]["char_start"], b["locator"]["char_end"], b.get("page")) for b in blocks]
     for c in chunk(text, spans, cfg):
         s.add(
