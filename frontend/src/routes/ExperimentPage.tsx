@@ -119,12 +119,14 @@ export function ExperimentPage() {
         <div>
           <h1 className="page__title">{e.name}</h1>
           <p className="cond-bar" aria-label="고정 조건">
-            <strong>고정</strong> 평가셋 v{f.dataset_version} · split {f.split ?? "전체"} · 스냅샷 <span className="mono">{f.snapshot_id}</span> · {f.mode === "answer" ? "답변까지" : "검색만"} · k={f.k} · 지표 정의 v{f.metric_def_version} · seed {f.seed} · 문항당 {f.limits.timeout_s}초
+            <strong>고정</strong> 평가셋 v{f.dataset_version} · split {f.split ?? "전체"} · {f.chunking_snapshots?.length ? `동일 원문 청킹 ${f.chunking_snapshots.length}개 스냅샷 비교 · 기준` : "스냅샷"} <span className="mono">{f.snapshot_id}</span> · {f.mode === "answer" ? "답변까지" : "검색만"} · k={f.k} · 지표 정의 v{f.metric_def_version} · seed {f.seed} · 문항당 {f.limits.timeout_s}초
             <span className="muted"> / 변경: 구성 버전</span>
           </p>
         </div>
       </header>
 
+      {e.approval && <Notice tone={e.approval.settled_est + e.approval.reserved_est >= e.approval.max_total ? "err" : "progress"}>실험 승인 한도 {e.approval.max_total.toLocaleString()}원 · 정산 추정 {e.approval.settled_est.toFixed(2)}원 · 예약 추정 {e.approval.reserved_est.toFixed(2)}원. 실제 제공자 청구액과 다를 수 있어요.</Notice>}
+      {e.approval_locked && <p className="muted">승인된 자동 실험 후보만 실행합니다. 후보를 변경하거나 다시 실행하려면 새 개선 계획을 승인하세요.</p>}
       {restore && (
         <Notice tone="ok">
           {vLabel(restore.applied)}을 활성 버전으로 적용했어요.{" "}
@@ -152,7 +154,7 @@ export function ExperimentPage() {
                     ...(versions.data ?? []).filter((v) => !used.has(v.id)).map((v) => ({ value: v.id, label: `v${v.seq}${v.active ? " (활성)" : ""}${v.note ? ` · ${v.note}` : ""}` })),
                   ]}
                 />
-                <Button variant="primary" disabled={!newVersion || add.isPending} onClick={() => add.mutate(newVersion!)}>
+                <Button variant="primary" disabled={e.approval_locked || !newVersion || add.isPending} onClick={() => add.mutate(newVersion!)}>
                   후보 추가
                 </Button>
               </div>
@@ -190,6 +192,7 @@ export function ExperimentPage() {
                         </td>
                         <td>
                           v{c.version_seq ?? "?"} {c.version_id === e.active_version_id && <Badge tone="progress">활성</Badge>}
+                          {f.chunking_snapshots?.length && c.snapshot_id && <div className="muted mono">{c.snapshot_id}</div>}
                           {c.runs > 1 && <span className="muted"> · 실행 {c.runs}회</span>}
                         </td>
                         <td>
@@ -206,7 +209,7 @@ export function ExperimentPage() {
                         <td>{ready ? c.failures : "—"}</td>
                         <td className="table__actions">
                           <Link to={`/projects/${pid}/evaluations/${c.evaluation_id}`}>리포트</Link>
-                          <Button size="sm" variant="ghost" disabled={!ready || rerun.isPending} onClick={() => rerun.mutate(c.id)}>
+                          <Button size="sm" variant="ghost" disabled={e.approval_locked || !ready || rerun.isPending} onClick={() => rerun.mutate(c.id)}>
                             다시 실행
                           </Button>
                           <Button size="sm" disabled={!complete || c.version_id === e.active_version_id} onClick={() => setApplyTarget(c)}>
@@ -219,7 +222,7 @@ export function ExperimentPage() {
                 </tbody>
               </table>
             )}
-            <p className="field__hint">조건이 다른 버전(다른 스냅샷)은 후보로 추가할 수 없어요. 실패한 후보도 행은 남고 점수는 ‘—’로 보여요.</p>
+            <p className="field__hint">일반 실험은 동일 스냅샷, 청킹 실험은 승인된 동일 원문 스냅샷만 비교해요. 실패한 후보도 행은 남고 점수는 ‘—’로 보여요.</p>
           </Card>
 
           <Card title="차이 검정 · 문항 단위">

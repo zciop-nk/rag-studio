@@ -1,8 +1,8 @@
 // P17 연결 및 매핑: 실 HTTP 테스트 또는 JSONL을 공통 평가 결과로 가져오기.
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, errorMessage, type DatasetInfo } from "../api/client";
+import { api, errorMessage, type DatasetInfo, type EvaluationSummary } from "../api/client";
 import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
 import { OfficialScorerPanel } from "./OfficialScorerPanel";
 
@@ -18,8 +18,17 @@ export function ConnectionsPage() {
   const list = useQuery({ queryKey: ["connections", pid], queryFn: () => api.get<Connection[]>(`${base}/connections`) });
   const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`${base}/datasets`) });
   const frozen = (datasets.data ?? []).filter((d) => d.frozen && d.splits.dev > 0);
+  const [params] = useSearchParams();
+  const repeatId = params.get("repeat") || "";
+  const prior = useQuery({queryKey:["evaluation",pid,repeatId],enabled:!!repeatId,queryFn:()=>api.get<EvaluationSummary>(`${base}/evaluations/${repeatId}`)});
+  const fixed = prior.data?.external && prior.data.conditions?.split === "dev" ? prior.data.conditions : null;
   const [did, setDid] = useState("");
-  const dataset = did || frozen[0]?.id || "";
+  const [k, setK] = useState(5);
+  const [revision, setRevision] = useState("");
+  const dataset = repeatId ? fixed?.dataset_id ?? "" : did || frozen[0]?.id || "";
+  const evalK = fixed?.k ?? k;
+  const valid = !!dataset && Number.isInteger(evalK) && evalK>=1 && evalK<=100 && (!repeatId || !!fixed);
+  const conditions = {dataset_id:dataset,split:"dev",k:evalK,repeat_of:repeatId||null,revision_label:revision};
   const [name, setName] = useState("외부 RAG");
   const [url, setUrl] = useState("");
   const [keyEnv, setKeyEnv] = useState("");
@@ -32,17 +41,30 @@ export function ConnectionsPage() {
   const [transfer, setTransfer] = useState(false);
   const [free, setFree] = useState(false);
   const [jsonl, setJsonl] = useState("");
+  const [fileError, setFileError] = useState("");
+  const [readingFile, setReadingFile] = useState(false);
+  const packet = useMutation({ mutationFn: async (datasetId: string) => {
+    const cases = await api.get<{ id: string; question: string; review_status: string; external_id?: string | null }[]>(`${base}/datasets/${datasetId}/cases?split=dev&status=reviewed`);
+    const lines = cases.filter((c) => c.review_status === "reviewed").map((c) => JSON.stringify({ case_id: c.id, question: c.question, ...(c.external_id ? { external_id: c.external_id } : {}) }));
+    if (!lines.length) throw new Error("검수된 dev 문항이 없어요.");
+    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = `${datasetId}-dev-questions.jsonl`;
+    document.body.appendChild(link); link.click(); link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } });
   const connection = list.data?.find((c) => c.id === cid) ?? list.data?.[0];
   const mapping = { answer_path: answerPath.trim() || null, candidates_path: candidatesPath.trim() || null, status_path: statusPath.trim() || null };
   const reset = () => { setTransfer(false); setFree(false); };
   const create = useMutation({ mutationFn: () => api.post<Connection>(`${base}/connections`, { name, url, question_field: questionField, api_key_env: keyEnv || null, mapping }), onSuccess: (r) => { setCid(r.id); reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
   const test = useMutation({ mutationFn: () => api.post<TestResult>(`${base}/connections/${connection?.id}:test`, { question, confirm_external: transfer, confirm_no_cost: free }), onSuccess: () => { reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
-  const evaluate = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/connections/${connection?.id}:evaluate`, { dataset_id: dataset, split: "dev", confirm_external: transfer, confirm_no_cost: free }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
-  const imp = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/imports`, { dataset_id: dataset, split: "dev", mapping, text: jsonl }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
+  const evaluate = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/connections/${connection?.id}:evaluate`, { ...conditions, confirm_external: transfer, confirm_no_cost: free }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
+  const imp = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/imports`, { ...conditions, mapping, text: jsonl }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
   return (
     <div className="page page--wide">
       <header className="page__head"><div><h1 className="page__title">외부 RAG</h1><p className="page__sub">외부 시스템을 변경하지 않고 응답을 검증해요. 없는 값은 N/A로 평가합니다.</p></div></header>
       <Notice tone="neutral">외부 전송은 기본 차단이에요. <Link to="/settings/security">보안 설정</Link>에서 허용 호스트와 전송 설정을 먼저 확인하세요. HTTP는 무료 엔드포인트로 확인한 경우에만 실행할 수 있어요.</Notice>
+      {repeatId && <Notice tone={fixed?"neutral":"warn"}>{fixed?`기존 DEV ${repeatId} · 평가셋 v${fixed.dataset_version} · K=${fixed.k} 고정. 수정한 외부 RAG를 연결하거나 결과를 가져오세요.`:"기존 DEV 평가 조건 확인 중 또는 연결할 수 없는 평가예요."}{prior.isError && errorMessage(prior.error)}</Notice>}
       <Card title="연결 및 응답 매핑">
         <div className="grid-cols-2">
           <TextField id="ext-name" label="연결 이름" value={name} onChange={(e) => setName(e.target.value)} />
@@ -66,16 +88,34 @@ export function ConnectionsPage() {
         {test.isError && <Notice tone="err">{errorMessage(test.error)}</Notice>}
         {test.data && <p>연결·매핑 성공 · {test.data.latency_ms.toFixed(0)}ms · {test.data.mapped.answer ?? "답변 미지원"}</p>}
         {connection?.capability && <table className="table"><thead><tr><th>Capability</th><th>지원 여부</th></tr></thead><tbody>{Object.entries(connection.capability).map(([key, value]) => <tr key={key}><td>{labels[key] ?? key}</td><td>{value ? "지원" : "N/A"}</td></tr>)}</tbody></table>}
-        <SelectField id="ext-dataset" label="평가셋(잠긴 dev)" value={dataset} onChange={(e) => { setDid(e.target.value); reset(); }} options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · dev ${d.splits.dev}` }))} />
-        <Button variant="primary" disabled={!connection?.capability || !dataset || !transfer || !free || evaluate.isPending} onClick={() => evaluate.mutate()}>HTTP 평가 실행</Button>
+        <SelectField id="ext-dataset" label="평가셋(잠긴 dev)" value={dataset} disabled={!!repeatId} onChange={(e) => { setDid(e.target.value); reset(); }} options={frozen.map((d) => ({ value: d.id, label: `${d.name} v${d.version} · dev ${d.splits.dev}` }))} />
+        <TextField id="ext-k" label="평가 K" type="number" min={1} max={100} value={evalK} disabled={!!repeatId} onChange={e=>{setK(Number(e.target.value));reset();}} />
+        <TextField id="ext-version" label="외부 RAG 버전 또는 변경 내역" value={revision} onChange={e=>{setRevision(e.target.value);reset();}} />
+        <Button variant="primary" disabled={!connection?.capability || !valid || !transfer || !free || evaluate.isPending} onClick={() => evaluate.mutate()}>HTTP 평가 실행</Button>
         {evaluate.isError && <Notice tone="err">{errorMessage(evaluate.error)}</Notice>}
       </Card>
       <Card title="JSONL로 대신 평가">
+        <p>기존 Python RAG나 다른 프로그램을 직접 실행해 결과를 가져오세요. 평가 질문 파일에는 정답과 gold 근거가 들어가지 않아요.</p>
+        <Button disabled={!dataset || packet.isPending} onClick={() => packet.mutate(dataset)}>검수된 dev 질문 JSONL 받기</Button>
+        {packet.isError && <Notice tone="err">{errorMessage(packet.error)}</Notice>}
         <p>선택한 dev 문항 ID와 응답을 한 줄에 한 객체로 입력하세요. 위 응답 매핑을 사용하며 네트워크 호출은 없어요.</p>
+        <p className="field__hint">검수 정답 문자열이 있으면 일치율과 문자 F1을 계산해요. 사실성·의미 정확성은 별도 검토가 필요해요.</p>
+        <label htmlFor="ext-result-file">외부 실행 결과 파일 (JSONL, 최대 1MB)</label>
+        <input id="ext-result-file" type="file" accept=".jsonl,.ndjson,.txt" disabled={imp.isPending || readingFile} onChange={async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          setFileError("");
+          setJsonl("");
+          e.target.value = "";
+          if (file.size > 1000000) { setFileError("결과 파일은 1MB 이하여야 해요."); return; }
+          setReadingFile(true);
+          try { setJsonl(await file.text()); } catch { setFileError("파일을 읽지 못했어요."); } finally { setReadingFile(false); }
+        }} />
+        {fileError && <Notice tone="err">{fileError}</Notice>}
         <p className="muted mono">{"{\"case_id\":\"case_...\",\"response\":{\"answer\":\"답변\"}}"}</p>
         <label htmlFor="ext-jsonl">JSONL 결과</label>
-        <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} onChange={(e) => setJsonl(e.target.value)} />
-        <Button variant="primary" disabled={!dataset || !jsonl.trim() || imp.isPending} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
+        <textarea id="ext-jsonl" className="input" rows={6} value={jsonl} disabled={readingFile || imp.isPending} onChange={(e) => { setJsonl(e.target.value); setFileError(""); }} />
+        <Button variant="primary" disabled={!valid || !jsonl.trim() || imp.isPending || readingFile || !!fileError} onClick={() => imp.mutate()}>결과 가져오기·평가</Button>
         {imp.isError && <Notice tone="err">{errorMessage(imp.error)}</Notice>}
       </Card>
       <OfficialScorerPanel pid={pid} />

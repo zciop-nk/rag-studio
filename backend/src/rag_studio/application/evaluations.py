@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
 from ..errors import DomainError, NotFoundError
-from ..runtime import diagnose, judge, llm
+from ..runtime import answer_metrics, diagnose, judge, llm
 from ..runtime import metrics as M
 from ..runtime.nodes import params_of
 from ..storage.models_data import (
@@ -35,12 +35,13 @@ from ..storage.models_data import (
 from . import budget, datasets, final_test, jobs, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
-ANSWER_METRICS = ("abstention_accuracy", "citation_validity")
+ANSWER_METRICS = ("abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS)
 JUDGE_METRICS = ("faithfulness_judge",)
 METRIC_CATALOG: list[dict[str, Any]] = [
     *({"id": m, "family": "retrieval", "available": True} for m in M.RETRIEVAL_METRICS),
     {"id": "abstention_accuracy", "family": "answer", "available": True},
     {"id": "citation_validity", "family": "answer", "available": True},
+    *({"id": m, "family": "answer", "available": True} for m in answer_metrics.ANSWER_TEXT_METRICS),
     {"id": "faithfulness_judge", "family": "judge", "available": True, "is_estimate": True},
 ]
 DEFAULT_SECONDS_PER_CASE = 0.3
@@ -86,6 +87,26 @@ def _block(code: str, message: str) -> dict[str, str]:
 
 def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     """{conditions, eligible_counts, est_time_s, est_cost, blockers[]}. 여기서 본 분모 = 결과 분모."""
+    prior = None
+    if body.get("repeat_of"):
+        prior = get_evaluation(s, pid, str(body["repeat_of"]))
+        if (
+            prior.split != "dev"
+            or prior.preflight.get("conditions", {}).get("external")
+            or not prior.ended_at
+            or not datasets.get_dataset(s, pid, prior.dataset_id).frozen
+        ):
+            raise DomainError("REPEAT_INVALID", "완료된 내부 DEV 평가만 반복할 수 있어요", status_code=422)
+        body = {
+            **body,
+            "dataset_id": prior.dataset_id,
+            "split": prior.split,
+            "mode": prior.mode,
+            "metrics": prior.metrics,
+            "k": prior.k,
+            "limits": prior.limits,
+            "judge": prior.preflight.get("conditions", {}).get("judge"),
+        }
     d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
     split = body.get("split") or None
     if split is not None and split not in datasets.SPLITS:
@@ -165,6 +186,13 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             )
         if mode == "answer" and ans is not None and ans.type == "answer.llm" and cases:
             est_cost = _cost_check(s, pid, params_of(spec, ans.id), len(cases), body, limits, blockers)
+    if prior is not None and (
+        snap_id != prior.snapshot_id
+        or [c.id for c in cases] != prior.case_ids
+        or prior.metric_def_version != M.METRIC_DEF_VERSION
+        or conversation_context(cases) != prior.preflight.get("conversation", {})
+    ):
+        blockers.append(_block("CONDITION_MISMATCH", "기존 평가의 자료·문항·지표 조건과 달라요"))
     judge_cfg = _judge_cfg(body) if "faithfulness_judge" in wanted else None
     if "faithfulness_judge" in wanted and judge_cfg is None:
         blockers.append(
@@ -268,7 +296,9 @@ def _cost_check(
 # ---------------------------------------------------------------- 실행
 
 
-def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, str]:
+def create(
+    s: Session, pid: str, body: dict[str, Any], *, auto_approval: dict[str, Any] | None = None
+) -> tuple[EvaluationRow, str]:
     final_test.lock(s)
     pf = preflight(s, pid, body)
     if pf["blockers"]:
@@ -296,6 +326,8 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, s
         preflight={**{k: v for k, v in pf.items() if k != "case_ids"}, "budget_scope_version": 1},
         case_ids=pf["case_ids"],
     )
+    if auto_approval is not None:
+        ev.preflight = {**ev.preflight, "auto_approval": auto_approval}
     s.add(ev)
     s.flush()
     if ev.split == "test":
@@ -452,6 +484,15 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             if answer_status == "answered"
             else MetricValue(status=MetricStatus.EXCLUDED, reason="답 없음")
         )
+        if any(m in ev.metrics for m in answer_metrics.ANSWER_TEXT_METRICS):
+            text_metrics = answer_metrics.text_values(
+                (out or {}).get("run", {}).get("answer"),
+                case.reference_answer,
+                case.answerable,
+                answer_status,
+                sys_err or ((err_code or "GENERATION_ERROR") if answer_status == "error" else None),
+            )
+            values.update({m: v.model_dump(mode="json") for m, v in text_metrics.items()})
         values["abstention_accuracy"] = abst.model_dump(mode="json")
         values["citation_validity"] = cite.model_dump(mode="json")
     if jv is not None:
@@ -652,8 +693,15 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
             and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
+            and e.mode == ev.mode
+            and e.snapshot_id == ev.snapshot_id
             and bool(e.preflight.get("conditions", {}).get("external"))
             == bool(ev.preflight.get("conditions", {}).get("external"))
+            and set(e.metrics) == set(ev.metrics)
+            and e.limits == ev.limits
+            and e.preflight.get("conditions", {}).get("judge") == ev.preflight.get("conditions", {}).get("judge")
+            and len(results_of(s, e.id)) == len(e.case_ids)
+            and len(rows) == len(ev.case_ids)
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,
@@ -726,12 +774,17 @@ def interpret(
         if len(typed) > 1 and min(v for _, v in typed) < max(v for _, v in typed):  # 차이가 있을 때만
             worst = min(typed, key=lambda x: x[1])
             lines.append(f"가장 약한 질문 유형은 '{worst[0]}'(Recall {worst[1]:.2f})예요.")
+    em = metrics.get("answer_exact_match")
+    if em and em.get("value") is not None and em["value"] < 1:
+        lines.append("검수 정답과 문자열이 다른 답변이 있어요. 의미·사실 오류인지는 별도 확인이 필요해요.")
+        actions.append("불일치 문항에서 정답 근거 검색 여부와 실제 답변을 비교하고, 같은 dev 문항으로 재평가하세요")
     if causes:
         top, v = max(causes.items(), key=lambda kv: kv[1]["count"])
         lines.append(f"가장 많은 실패 원인은 '{diagnose.CAUSE_LABEL[top]}'({v['count']}건)예요.")
-        actions.append(NEXT_ACTION[top])
+        for cause in sorted(causes, key=lambda c: -causes[c]["count"]):
+            actions.append(f"{diagnose.CAUSE_LABEL[cause]}: {NEXT_ACTION[cause]}")
     elif executed:
-        lines.append("분류된 실패가 없어요.")
+        lines.append("확정·분류된 실패 원인이 없어요. 미측정 지표와 답변 불일치는 따로 확인하세요.")
     return {"sentences": lines, "next_actions": actions}
 
 

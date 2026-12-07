@@ -395,6 +395,10 @@ export interface DatasetInfo {
   frozen: boolean;
   parent_id: string | null;
   split_seed: number;
+  split_policy?: "internal" | "official";
+  active_ai_jobs?: string[];
+  generation_totals?: {requested:Record<string,number>;generated:Record<string,number>;missing:Record<string,number>};
+  generation_history?: { audit_stale?: boolean; quality_flags?: Record<string,string[]>; quality_reviews?: Record<string,{support:string;context:string;reason:string}>; status?: string; error?: string; mode: string; model: string; sampled_chunks?: number; sample_ids: string[]; cost: number | null; created_at: string; by_type: Record<string, number> }[];
   created_at: string;
   frozen_at: string | null;
   case_count: number;
@@ -410,6 +414,9 @@ export interface EvalCaseItem {
   dataset_id: string;
   seq: number;
   question: string;
+  external_id?: string | null;
+  source_split?: SplitName | null;
+  answer_only?: boolean;
   answerable: boolean;
   gold_locators: Locator[];
   reference_answer: string | null;
@@ -513,6 +520,8 @@ export interface EvaluationSummary {
     k: number;
     metrics: string[];
     metric_def_version: string;
+    revision_label?: string;
+    repeat_of?: string | null;
   } | null;
   preflight_counts: PreflightInfo["eligible_counts"] | null;
   job_id: string | null;
@@ -598,6 +607,7 @@ export interface ExperimentListItem {
 }
 
 export interface ExperimentCandidate {
+  snapshot_id?: string;
   id: string;
   label: string;
   version_id: string;
@@ -615,6 +625,8 @@ export interface ExperimentCandidate {
 }
 
 export interface ExperimentSummary {
+  approval_locked?: boolean;
+  approval?: { max_total: number; settled_est: number; reserved_est: number } | null;
   id: string;
   name: string;
   fixed: {
@@ -622,6 +634,7 @@ export interface ExperimentSummary {
     dataset_version: number;
     split: string | null;
     snapshot_id: string;
+    chunking_snapshots?: string[];
     mode: "retrieve" | "answer";
     k: number;
     metrics: string[];

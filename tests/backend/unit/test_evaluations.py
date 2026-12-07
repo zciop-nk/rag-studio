@@ -580,3 +580,265 @@ def test_remote_interrupted_case_rolls_back_and_resumes(client: TestClient, app,
     with app.state.db.session() as s:
         rows = list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == eid)))
         assert len(rows) == len({row.case_id for row in rows}) == 2
+
+
+def test_internal_answer_text_metrics(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    base = f"/api/v1/projects/{pid}"
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    one = next(c for c in cases if c["answerable"])
+    r = client.patch(f"{base}/cases/{one['id']}", json={"reference_answer": "검수 정답"})
+    assert r.is_success, r.text
+    result = run_eval(client, app, pid, dataset_id=did, mode="answer")
+    assert result["metrics"]["answer_exact_match"]["n"] == result["total"]
+    assert result["metrics"]["answer_exact_match"]["eligible"] == 1
+    assert result["metrics"]["answer_char_f1"]["eligible"] == 1
+
+
+def test_repeat_preserves_conditions_and_improvement_candidates(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        split="dev",
+        k=3,
+        metrics=["recall", "ndcg"],
+        limits={"timeout_s": 41, "max_cost": 0},
+    )
+    repeat = pf(client, pid, repeat_of=original["id"], version_id=original["conditions"]["target"], k=99)
+    assert not repeat["blockers"], repeat
+    for key in ("dataset_id", "split", "snapshot_id", "mode", "k", "metrics", "limits", "judge"):
+        assert repeat["conditions"][key] == original["conditions"][key]
+    again = run_eval(client, app, pid, repeat_of=original["id"], version_id=original["conditions"]["target"])
+    assert original["id"] in again["comparable_with"]
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert rows
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "rank_low", "note": "순위 저하 확인"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["k"] == 3 and plan["metrics"] == ["recall", "ndcg"]
+    baseline = plan["candidates"][0]["spec"]
+    for candidate in plan["candidates"][1:]:
+        changed = [
+            (a["id"], key)
+            for a, b in zip(baseline["nodes"], candidate["spec"]["nodes"], strict=True)
+            for key in set(a["params"]) | set(b["params"])
+            if a["params"].get(key) != b["params"].get(key)
+        ]
+        assert changed == [(plan["node"], plan["parameter"])]
+    assert client.post(path, json={"confirmed": True, "plan_hash": "stale"}).status_code == 409
+    result = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert result.status_code == 202, result.text
+    drain(app)
+    experiment = client.get(f"{base}/experiments/{result.json()['data']['experiment_id']}").json()["data"]
+    assert experiment
+
+
+def test_answer_improvement_preserves_answer_mode(client: TestClient, app):
+    pid, did = setup(client, app, answer=True)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        split="dev",
+        mode="answer",
+        k=3,
+        metrics=["recall", "abstention_accuracy"],
+    )
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "abstain_wrong"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["mode"] == "answer" and plan["node"] == "ans"
+    assert plan["parameter"] == "min_overlap"
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert result["fixed"]["mode"] == "answer"
+    assert result["fixed"]["metrics"] == ["recall", "abstention_accuracy"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+
+
+def test_local_llm_improvement_runs_without_paid_calls(client: TestClient, app, monkeypatch):
+    pid, did = setup(client, app, answer=False, activate=False)
+    base = f"/api/v1/projects/{pid}"
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ans", "type": "answer.llm", "params": {"provider_id": "ollama", "model": "fixture"}})
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        return httpx.Response(
+            200,
+            json={"message": {"content": "근거에 따른 답변 [1]"}, "prompt_eval_count": 9, "eval_count": 3},
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "abstention_accuracy"],
+        limits={"max_cost": 0},
+    )
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "generation_error"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["parameter"] == "evidence_k" and plan["approved_providers"]["ollama"]["kind"] == "ollama"
+    before = len(calls)
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+    assert len(calls) > before and set(calls) == {"127.0.0.1"}
+
+
+def test_architecture_improvement_keeps_dev_and_source(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(client, app, pid, dataset_id=did, split="dev", k=3, metrics=["recall", "ndcg"])
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path, params={"strategy": "architecture"})
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert len(plan["candidates"]) >= 2
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"], "strategy": "architecture"})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+    assert result["fixed"]["k"] == 3
+    assert result["fixed"]["snapshot_id"] == plan["snapshot_id"]
+    assert all(c["status"] == "succeeded" for c in result["candidates"])
+
+
+def test_chunk_improvement_keeps_default_snapshot_and_revisions(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(client, app, pid, dataset_id=did, split="dev", k=3, metrics=["recall", "ndcg"])
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path, params={"strategy": "chunking"})
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert len(plan["candidates"]) >= 2
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"], "strategy": "chunking"})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    ids = result["fixed"]["chunking_snapshots"]
+    assert len(set(ids)) == len(plan["candidates"])
+    assert len(result["candidates"]) == len(ids)
+    assert all(c["status"] == "succeeded" for c in result["candidates"])
+    snapshots = client.get(f"{base}/snapshots").json()["data"]
+    assert snapshots[0]["id"] == original["conditions"]["snapshot_id"]
+    assert all(s["revision_ids"] == plan["revision_ids"] for s in snapshots if s["id"] in ids)
+    assert sum(s["experimental"] for s in snapshots if s["id"] in ids) == len(ids) - 1
+    repeat = pf(client, pid, repeat_of=original["id"], version_id=original["conditions"]["target"])
+    assert not repeat["blockers"], repeat
+
+
+def test_paid_improvement_approval_and_group_limit(client: TestClient, app, monkeypatch):
+    pid, did = setup(client, app, answer=False, activate=False)
+    base = f"/api/v1/projects/{pid}"
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append(
+        {"id": "ans", "type": "answer.llm", "params": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100}}
+    )
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    monkeypatch.setenv("RS_EXT_KEY", "test-only")
+    ext = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    assert client.patch("/api/v1/settings/providers", json={"items": [ext]}).is_success
+    assert client.patch("/api/v1/settings/security", json={"external_transfer": "ask"}).is_success
+    assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success
+    assert client.patch(base, json={"budget_limit": 3000}).is_success
+    price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
+    assert client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}).is_success
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "근거에 따른 답변 [1]"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            },
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "abstention_accuracy"],
+        confirm_cost=True,
+    )
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "generation_error"},
+    ).is_success
+    before = len(calls)
+    assert not client.get(path).is_success
+    r = client.get(path, params={"max_cost": 500})
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["approval"]["paid"] and plan["approval"]["max_total"] == 500
+    body = {"confirmed": True, "plan_hash": plan["plan_hash"], "max_cost": 500}
+    assert client.post(path, json=body).status_code == 409
+    assert len(calls) == before
+    body["confirm_paid"] = True
+    r = client.post(path, json=body)
+    assert r.status_code == 202, r.text
+    duplicate = client.post(path, json=body)
+    assert duplicate.json()["data"]["experiment_id"] == r.json()["data"]["experiment_id"]
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+    assert result["approval"]["settled_est"] > 0 and result["approval"]["settled_est"] <= 500
+    assert len(calls) > before

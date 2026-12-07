@@ -23,8 +23,9 @@ from ..storage.models_data import (
     ExperimentRow,
     Job,
     PipelineVersion,
+    Snapshot,
 )
-from . import datasets, evaluations, jobs, pipelines
+from . import budget, datasets, evaluations, jobs, pipelines
 from .projects import get_project
 
 TERMINAL = {"succeeded", "failed", "partial", "cancelled", "interrupted"}
@@ -91,7 +92,10 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
         k=int(body.get("k", 5)),
         metrics=metrics,
         metric_def_version=M.METRIC_DEF_VERSION,
-        limits={"timeout_s": float((body.get("limits") or {}).get("timeout_s", 30))},
+        limits={
+            "timeout_s": float((body.get("limits") or {}).get("timeout_s", 30)),
+            "max_cost": (body.get("limits") or {}).get("max_cost"),
+        },
         seed=int(body.get("seed", 42)),
         primary_metric=primary,
     )
@@ -128,14 +132,25 @@ def _eval_body(e: ExperimentRow, version_id: str, confirm_cost: bool) -> dict[st
         "metrics": e.metrics,
         "limits": e.limits,
         "confirm_cost": confirm_cost,
+        "judge": (e.limits.get("auto_approval") or {}).get("judge"),
     }
 
 
 def add_candidate(
-    s: Session, pid: str, eid: str, version_id: str, *, confirm_cost: bool = False, rerun_of: str | None = None
+    s: Session,
+    pid: str,
+    eid: str,
+    version_id: str,
+    *,
+    confirm_cost: bool = False,
+    rerun_of: str | None = None,
+    automatic: bool = False,
 ) -> ExperimentCandidateRow:
     e = get(s, pid, eid)
     _guard_split(s, e.dataset_id, e.split)
+    approval = e.limits.get("auto_approval")
+    if approval and (not automatic or version_id not in approval["version_ids"] or rerun_of):
+        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "새 승인 실험에서 실행하세요", status_code=409)
     v = s.get(PipelineVersion, version_id)
     if v is None or v.project_id != pid:
         raise NotFoundError("파이프라인 버전")
@@ -148,19 +163,25 @@ def add_candidate(
         )
     pf = evaluations.preflight(s, pid, _eval_body(e, version_id, confirm_cost))
     got = pf["conditions"].get("snapshot_id")
-    if got != e.snapshot_id:
+    allowed = e.limits.get("chunking_snapshots") or [e.snapshot_id]
+    if got not in allowed:
         raise DomainError(
             "CONDITION_MISMATCH",
             f"이 버전은 다른 스냅샷({got or '없음'})을 써서 실험 조건(스냅샷 {e.snapshot_id})과 달라 비교할 수 없어요",
             status_code=409,
             details={"expected_snapshot": e.snapshot_id, "got_snapshot": got},
         )
+    if got != e.snapshot_id:
+        base = s.get(Snapshot, e.snapshot_id)
+        candidate = s.get(Snapshot, got)
+        if base is None or candidate is None or sorted(base.revision_ids) != sorted(candidate.revision_ids):
+            raise DomainError("CONDITION_MISMATCH", "청킹 실험의 원문 리비전이 달라요", status_code=409)
     # 이전 런타임의 평가 이력과 신규 대화 맥락 조건을 섞지 않는다.
     for old in existing:
         prior = s.get(EvaluationRow, old.evaluation_id)
         if prior is not None and prior.preflight.get("conversation", {}) != pf.get("conversation", {}):
             raise DomainError("CONDITION_MISMATCH", "대화 이력 조건이 달라 새 실험을 만들어야 해요", status_code=409)
-    ev, _job = evaluations.create(s, pid, _eval_body(e, version_id, confirm_cost))
+    ev, _job = evaluations.create(s, pid, _eval_body(e, version_id, confirm_cost), auto_approval=approval)
     if rerun_of:
         label = next(c.label for c in existing if c.id == rerun_of)
     else:
@@ -216,6 +237,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "label": c.label,
                 "version_id": c.version_id,
                 "version_seq": v.seq if v else None,
+                "snapshot_id": ev.snapshot_id,
                 "evaluation_id": ev.id,
                 "job_id": ev.job_id,
                 "status": status,
@@ -230,14 +252,18 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
         )
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
     act = pipelines.get_pipeline(s, pid).active_version_id
+    approval = e.limits.get("auto_approval")
     return {
         "id": e.id,
         "name": e.name,
+        "approval_locked": approval is not None,
+        "approval": {**approval, **budget.experiment_cost(s, eid)} if approval and approval["paid"] else None,
         "fixed": {
             "dataset_id": e.dataset_id,
             "dataset_version": datasets.get_dataset(s, pid, e.dataset_id).version,
             "split": e.split,
             "snapshot_id": e.snapshot_id,
+            "chunking_snapshots": e.limits.get("chunking_snapshots", []),
             "mode": e.mode,
             "k": e.k,
             "metrics": e.metrics,

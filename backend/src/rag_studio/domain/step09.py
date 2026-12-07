@@ -62,6 +62,8 @@ class TestConnectionInput(_Input):
 
 class ExternalEvaluationInput(_Input):
     dataset_id: str
+    repeat_of: str | None = None
+    revision_label: str = Field(default="", max_length=100)
     split: Literal["dev", "train"] = "dev"
     k: int = Field(default=5, ge=1, le=100)
     confirm_external: bool = Field(default=False, strict=True)
@@ -70,6 +72,8 @@ class ExternalEvaluationInput(_Input):
 
 class ImportInput(_Input):
     dataset_id: str
+    repeat_of: str | None = None
+    revision_label: str = Field(default="", max_length=100)
     split: Literal["dev", "train"] = "dev"
     k: int = Field(default=5, ge=1, le=100)
     mapping: ResponseMapping = Field(default_factory=ResponseMapping)

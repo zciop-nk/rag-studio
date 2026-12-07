@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..application import evaluations as svc
+from ..application import learning, rubric_scoring
 from ..application.projects import get_project
 from ..errors import DomainError
 from .deps import db_session
@@ -85,3 +86,34 @@ def report_md(pid: str, eid: str, s: DB) -> PlainTextResponse:
 @router.get("/projects/{pid}/evaluations/{eid}/cases.csv", response_class=PlainTextResponse)
 def cases_csv(pid: str, eid: str, s: DB) -> PlainTextResponse:
     return PlainTextResponse(svc.cases_csv(s, svc.get_evaluation(s, pid, eid)), media_type="text/csv; charset=utf-8")
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/rubric-score")
+def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) -> dict[str, Any]:
+    return {"data": rubric_scoring.score(s, pid, eid, body)}
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/improvement")
+def improvement_preview(pid: str, eid: str, s: DB, strategy: str = "parameter", max_cost: float = 0) -> dict[str, Any]:
+    return {"data": learning.improvement_preview(s, pid, eid, strategy, max_cost)}
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/improvement", status_code=202)
+def improvement_submit(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
+    if body.get("confirmed") is not True:
+        raise DomainError("CONFIRM_REQUIRED", "비교할 설정을 먼저 확인하세요", status_code=422)
+    try:
+        max_cost = float(body.get("max_cost", 0))
+    except (ValueError, TypeError) as exc:
+        raise DomainError("VALIDATION_ERROR", "총 예상 비용을 숫자로 입력하세요", status_code=422) from exc
+    return {
+        "data": learning.improvement_submit(
+            s,
+            pid,
+            eid,
+            str(body.get("plan_hash", "")),
+            str(body.get("strategy", "parameter")),
+            max_cost,
+            body.get("confirm_paid") is True,
+        )
+    }

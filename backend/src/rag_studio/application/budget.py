@@ -20,7 +20,7 @@ from ..domain.providers import Price, PricingSettings, Provider, ProvidersSettin
 from ..errors import DomainError
 from ..runtime import llm
 from ..storage.db import BudgetLock, BudgetReservation, Project, UsageRecord
-from ..storage.models_data import EvaluationRow
+from ..storage.models_data import EvaluationRow, ExperimentCandidateRow
 from .settings_service import app_budget, get_section
 
 
@@ -104,6 +104,9 @@ STOP_CODES = frozenset(
         "PRICE_INVALID",
         "COST_CONFIRM_REQUIRED",
         "PROVIDER_CHANGED",
+        "PRICE_CHANGED",
+        "EXPERIMENT_COST_LIMIT",
+        "EXPERIMENT_APPROVAL_REQUIRED",
         "PROVIDER_UNKNOWN",
         "PROVIDER_DISABLED",
         "LOCAL_PROVIDER_REQUIRED",
@@ -134,6 +137,42 @@ def evaluation_cost(s: Session, evaluation_id: str) -> dict[str, Any]:
         )
     ).one()
     return {"settled_est": float(row[0]), "reserved_est": float(row[1]), "tracked_calls": int(row[2])}
+
+
+def experiment_cost(s: Session, experiment_id: str) -> dict[str, float]:
+    ids = select(ExperimentCandidateRow.evaluation_id).where(ExperimentCandidateRow.experiment_id == experiment_id)
+    row = s.execute(
+        select(
+            func.coalesce(
+                func.sum(case((BudgetReservation.state == "settled", BudgetReservation.actual_cost), else_=0.0)), 0.0
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (BudgetReservation.state.in_(("reserved", "unknown")), BudgetReservation.estimate),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ),
+        ).where(BudgetReservation.evaluation_id.in_(ids))
+    ).one()
+    return {"settled_est": float(row[0]), "reserved_est": float(row[1])}
+
+
+def _check_approval(s: Session, ev: EvaluationRow, p: Provider, model: str) -> dict[str, Any] | None:
+    approval = ev.preflight.get("auto_approval")
+    if approval is None:
+        return None
+    if approval["providers"].get(p.id) != p.model_dump(mode="json"):
+        raise DomainError("PROVIDER_CHANGED", "실험 승인 이후 제공자 설정이 변경됐어요", status_code=409)
+    if p.paid:
+        price = price_of(s, p, model)
+        if price is None or price.model_dump(mode="json") != approval["prices"].get(f"{p.id}:{model}"):
+            raise DomainError("PRICE_CHANGED", "실험 승인 이후 모델·단가가 변경됐어요", status_code=409)
+        if not approval["paid"]:
+            raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "유료 실험 승인이 없어요", status_code=409)
+    return approval
 
 
 def remaining_budget(s: Session, project_id: str) -> float:
@@ -254,11 +293,14 @@ def reserve(
     confirmed: bool,
     *,
     evaluation_id: str | None = None,
+    reservation_id: str | None = None,
+    approved_price: dict[str, Any] | None = None,
+    reservation_limit: float | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """독립 트랜잭션에서 검사+예약을 원자적으로 커밋한다. 실패 시 호출 금지."""
     if not p.paid:
         raise ValueError("유료 제공자만 예약할 수 있어요")
-    rid = uuid4().hex
+    rid = reservation_id or uuid4().hex
     try:
         with Session(_engine(s)) as ledger, ledger.begin():
             _lock(ledger)
@@ -272,10 +314,30 @@ def reserve(
             price = price_of(ledger, current, model)
             assert price is not None
             amount = info["tokens_in_est"] / 1000 * price.input_per_1k + max_tokens / 1000 * price.output_per_1k
+            if approved_price is not None and price.model_dump(mode="json") != approved_price:
+                raise DomainError("PRICE_CHANGED", "승인된 API 단가가 변경됐어요", status_code=409)
+            if reservation_limit is not None and amount > reservation_limit:
+                raise DomainError("AI_BATCH_COST", "남은 배치 비용으로 예약할 수 없어요", status_code=402)
             if evaluation_id is not None:
                 ev = ledger.get(EvaluationRow, evaluation_id)
                 if ev is None or ev.project_id != project_id:
                     raise DomainError("EVALUATION_UNKNOWN", "비용을 기록할 평가가 없어요", status_code=404)
+                approval = _check_approval(ledger, ev, current, model)
+                if approval and approval["paid"]:
+                    scope = approval["experiment_id"]
+                    member = ledger.scalar(
+                        select(ExperimentCandidateRow.id).where(
+                            ExperimentCandidateRow.experiment_id == scope,
+                            ExperimentCandidateRow.evaluation_id == ev.id,
+                        )
+                    )
+                    if member is None:
+                        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "실험 후보를 확인하세요", status_code=409)
+                    used_group = experiment_cost(ledger, scope)
+                    if used_group["settled_est"] + used_group["reserved_est"] + amount > approval["max_total"]:
+                        raise DomainError(
+                            "EXPERIMENT_COST_LIMIT", "전체 실험 예상 비용 한도에 도달했어요", status_code=402
+                        )
                 limit = ev.limits.get("max_cost")
                 if limit is not None:
                     if ev.preflight.get("budget_scope_version") != 1:
@@ -373,10 +435,17 @@ def call(
     transport: httpx.BaseTransport | None = None,
     evaluation_id: str | None = None,
     deadline: float | None = None,
+    reservation_id: str | None = None,
+    approved_price: dict[str, Any] | None = None,
+    reservation_limit: float | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     if s.info.get("remote"):
         raise DomainError("REMOTE_LOCAL_REQUIRED", "LLM 호출은 현재 로컬에서만 지원해요", status_code=409)
+    if evaluation_id is not None:
+        ev = s.get(EvaluationRow, evaluation_id)
+        if ev is not None:
+            _check_approval(s, ev, p, model)
     prompt = "\n".join(m["content"] for m in messages)
     cfg = llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env)
     llm.check_deadline(deadline)
@@ -386,7 +455,19 @@ def call(
         reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
         llm.check_deadline(deadline)
         return reply, None, info
-    rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed, evaluation_id=evaluation_id)
+    rid, info = reserve(
+        s,
+        project_id,
+        p,
+        model,
+        prompt,
+        max_tokens,
+        confirmed,
+        evaluation_id=evaluation_id,
+        reservation_id=reservation_id,
+        approved_price=approved_price,
+        reservation_limit=reservation_limit,
+    )
     try:
         cfg.timeout = llm.remaining_timeout(deadline)
     except llm.LLMError:

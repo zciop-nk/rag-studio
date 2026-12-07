@@ -178,7 +178,13 @@ def retry(s: Session, job_id: str) -> Job:
         raise DomainError(
             "JOB_STILL_RUNNING", "아직 끝나지 않은 작업이에요 — 끝나거나 취소한 뒤 다시 실행하세요", status_code=409
         )
-    if old.kind in ("optimization.run", "external.evaluate"):
+    if old.kind in (
+        "optimization.run",
+        "external.evaluate",
+        "questions.batch",
+        "questions.semantic_scan",
+        "learning.chunk_compare",
+    ):
         raise DomainError("JOB_NOT_RETRYABLE", "새 실행으로 시작하세요 — 기존 결과는 보존돼요", status_code=409)
     if old.kind == "evaluation.run":
         ev = s.get(EvaluationRow, old.params.get("evaluation_id"))
@@ -224,8 +230,8 @@ def _claim(db: Database) -> Job | None:
         # 비교 준비는 색인 작업과 같은 시각에 접수될 수 있어 ID 순서에 의존하지 않는다.
         j = None
         for candidate in s.scalars(select(Job).where(Job.status == "queued").order_by(Job.created_at, Job.id)):
-            if candidate.kind == "learning.compare":
-                dependencies = candidate.params.get("index_job_ids", [])
+            if candidate.kind in ("learning.compare", "learning.chunk_compare"):
+                dependencies = candidate.params.get("index_job_ids", candidate.params.get("snapshot_jobs", []))
                 pending = s.scalar(
                     select(Job.id)
                     .where(

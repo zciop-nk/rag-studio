@@ -198,3 +198,124 @@ def test_failed_index_dependency_blocks_all_evaluations(client: TestClient, app)
     assert job["error"]["code"] == "INDEX_PREPARATION_FAILED"
     exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
     assert not exp["candidates"]
+
+
+@pytest.mark.parametrize(
+    ("purpose", "expected_task", "node_type"),
+    [
+        ("프린터 매뉴얼 오류 코드 검색", "technical", "expand.parent"),
+        ("규정 개정 시행일 비교", "temporal", "query.decompose"),
+        ("대화 맥락 검색", "conversation", "query.context"),
+        ("복합 질문 다중 근거", "complex", "query.decompose"),
+        ("의미 검색", "semantic", "query.expand"),
+    ],
+)
+def test_purpose_recommendation_changes_actual_graph(client: TestClient, app, purpose, expected_task, node_type):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    body = {"purpose": purpose, "priority": "quality"}
+    r = client.post(f"{base}/recommendations", json=body)
+    assert r.is_success, r.text
+    rec = r.json()["data"]
+    assert rec["design"]["task"] == expected_task
+    assert rec["recommended"] == "quality"
+    assert rec["design"]["case_types"] and rec["design"]["prerequisites"]
+    specs = [pipelines.parse_spec(candidate["spec"]) for candidate in rec["candidates"]]
+    assert all(not validate_spec(spec) for spec in specs)
+    assert node_type in {node.type for node in specs[2].nodes}
+    assert node_type not in {node.type for node in specs[0].nodes}
+    assert rec == client.post(f"{base}/recommendations", json=body).json()["data"]
+
+
+def test_purpose_recommendation_respects_explicit_choice_and_latency(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    body = {"purpose": "프린터 매뉴얼", "task": "temporal", "priority": "latency"}
+    rec = client.post(f"{base}/recommendations", json=body).json()["data"]
+    assert rec["design"]["task"] == "temporal"
+    assert rec["design"]["classification"] == "explicit"
+    assert rec["recommended"] == "fast"
+
+
+def test_purpose_graph_runs_real_dev_comparison(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    req = {"dataset_id": did, "purpose": "프린터 매뉴얼 후속 질문", "task": "technical"}
+    expected = client.post(f"{base}/recommendations", json={"purpose": req["purpose"], "task": req["task"]})
+    assert expected.is_success
+    r = client.post(f"{base}/recommendations:experiment", json=req)
+    assert r.status_code == 202, r.text
+    out = r.json()["data"]
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{out['job_id']}").json()["data"]
+    assert job["status"] == "succeeded", job["error"]
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert len(exp["candidates"]) == 3
+    assert all(c["status"] == "succeeded" and c["executed"] == c["total"] > 0 for c in exp["candidates"])
+    versions = client.get(f"{base}/pipelines/default/versions").json()["data"]
+    assert {v["config_hash"] for v in versions if v["id"] in out["version_ids"]} == {
+        pipelines.parse_spec(c["spec"]).config_hash() for c in expected.json()["data"]["candidates"]
+    }
+
+
+def test_assessment_plan_without_corpus_and_separate_upload(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "자유 공모전"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    uploaded = client.post(
+        f"{base}/assessment:extract",
+        files={"file": ("rules.txt", "문제 해결 40%, 기술 구현 60%".encode(), "text/plain")},
+    )
+    assert uploaded.is_success, uploaded.text
+    assert "문제 해결 40%" in uploaded.json()["data"]["text"]
+    assert client.get(f"{base}/sources").json()["data"] == []
+    plan = client.post(
+        f"{base}/assessment:plan", json={"mode": "product", "question_source": "none", "primary_metric": "recall"}
+    ).json()["data"]
+    assert plan["official_score"] is None and plan["product_checks"]
+    assert plan["official_criteria_status"] == "not_entered"
+    assert plan["internal_search"]["primary_metric"] == "recall"
+    assert any("자체 검증용" in step for step in plan["steps"])
+    assert client.post(f"{base}/assessment:plan", json={"k": 0}).status_code == 422
+
+
+def test_assessment_search_conditions_reach_actual_experiment(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    assessment = {
+        "mode": "benchmark",
+        "question_source": "provided",
+        "official_criteria": "주최 측 기준은 별도 검수",
+        "primary_metric": "recall",
+        "k": 3,
+    }
+    r = client.post(f"{base}/recommendations", json={"assessment": assessment})
+    assert r.is_success, r.text
+    assert r.json()["data"]["assessment"]["official_score"] is None
+    r = client.post(f"{base}/recommendations:experiment", json={"dataset_id": did, "assessment": assessment})
+    assert r.is_success, r.text
+    out = r.json()["data"]
+    drain(app)
+    exp = client.get(f"{base}/experiments/{out['experiment_id']}").json()["data"]
+    assert exp["fixed"]["k"] == 3 and exp["primary_metric"] == "recall"
+    assert len(exp["candidates"]) == 3
+    assert all(c["status"] == "succeeded" for c in exp["candidates"])
+
+
+def test_saved_brief_and_recommendation_k_contract(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    req = {"purpose": "개정 시행일 비교", "assessment": {"mode": "mixed", "k": 50, "primary_metric": "recall"}}
+    saved = client.put(f"{base}/rag-brief", json=req)
+    assert saved.is_success, saved.text
+    assert client.get(f"{base}/rag-brief").json()["data"] == saved.json()["data"]
+    r = client.post(f"{base}/recommendations", json=req)
+    assert r.is_success, r.text
+    rec = r.json()["data"]
+    for candidate in rec["candidates"]:
+        for node in candidate["spec"]["nodes"]:
+            if node["type"] in ("retrieve.bm25", "retrieve.sparse"):
+                assert node["params"]["k"] >= 50
+            if node["type"] in ("fuse.rrf", "rerank.lexical"):
+                assert node["params"]["top"] >= 50

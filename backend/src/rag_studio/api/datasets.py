@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 from importlib import resources
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, File, UploadFile
 from sqlalchemy.orm import Session
 
+from ..adapters import parsers
+from ..application import ai_questions, semantic_scan
 from ..application import datasets as svc
 from ..application.projects import get_project
 from ..errors import DomainError
+from ..runtime import question_import
 from ..storage.files import FileStore
 from .deps import db_session, file_store
 
@@ -156,3 +160,87 @@ def freeze(pid: str, did: str, s: DB) -> dict[str, Any]:
 def generate(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
     """규칙 기반 빈칸형 질문 초안 생성(LLM 없음). 만든 문항은 draft — 검수해야 평가에 들어간다."""
     return {"data": svc.generate_questions(s, pid, did, body.get("snapshot_id"), int(body.get("count", 10)))}
+
+
+@router.post("/projects/{pid}/datasets/{did}:import-questions")
+def import_questions(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str, Any]:
+    original = str(body.get("text", ""))
+    rows = question_import.convert(original, str(body.get("format", "text")))
+    if body.get("preview") is True:
+        digest = hashlib.sha256(original.encode()).hexdigest()
+        _fs(fs).put(pid, f"assessment-originals/{digest}", original.encode())
+        svc.record_preview(s, pid, did, rows, digest, "붙여넣기")
+        return {"data": {"rows": rows}}
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows, official_split=body.get("official_split"))}
+
+
+@router.post("/projects/{pid}/datasets/{did}:import-question-file")
+def import_question_file(
+    pid: str, did: str, s: DB, fs: FS, file: Annotated[UploadFile, File()], preview: bool = False
+) -> dict[str, Any]:
+    svc.editable(svc.get_dataset(s, pid, did))
+    data = file.file.read(5_000_001)
+    if len(data) > 5_000_000:
+        raise DomainError("FILE_TOO_LARGE", "질문 파일은 5MB까지 지원해요", status_code=413)
+    name = file.filename or ""
+    ext = name.rsplit(".", 1)[-1].lower()
+    try:
+        if ext in ("jsonl", "csv", "json"):
+            text, fmt = parsers.decode_text(data), ext
+        else:
+            parsed = parsers.parse(parsers.detect_kind(name, data), data)
+            if parsed.needs_ocr_pages:
+                raise DomainError(
+                    "OCR_REQUIRED", "OCR이 필요한 페이지가 있어요. 텍스트 변환 후 가져오세요", status_code=422
+                )
+            text, fmt = parsed.text, "text"
+    except parsers.ParseError as exc:
+        raise DomainError(exc.code, exc.message, status_code=422) from exc
+    # 문서의 줄을 그대로 초안으로 변환한다. 제목·줄바꿈은 사람이 확인한다.
+    rows = question_import.convert(text, fmt)
+    if preview:
+        digest = hashlib.sha256(data).hexdigest()
+        _fs(fs).put(pid, f"assessment-originals/{digest}", data)
+        svc.record_preview(s, pid, did, rows, digest, name[:255])
+        return {"data": {"rows": rows}}
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:commit-questions")
+def commit_questions(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str, Any]:
+    rows = question_import.convert(json.dumps(body.get("rows", []), ensure_ascii=False), "json")
+    return {"data": svc.import_rows(s, _fs(fs), pid, did, rows, official_split=body.get("official_split"))}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate-ai-preflight")
+def generate_ai_preflight(pid: str, did: str, s: DB, body: ai_questions.GenerateInput) -> dict[str, Any]:
+    return {"data": ai_questions.preflight(s, pid, did, body)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate-ai")
+def generate_ai(pid: str, did: str, s: DB, fs: FS, body: ai_questions.GenerateInput) -> dict[str, Any]:
+    return {"data": ai_questions.generate(s, _fs(fs), pid, did, body)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:generate-ai-batch", status_code=202)
+def generate_ai_batch(pid: str, did: str, s: DB, body: ai_questions.BatchInput) -> dict[str, Any]:
+    return {"data": {"job_id": ai_questions.submit_batch(s, pid, did, body).id}}
+
+
+@router.post("/projects/{pid}/datasets/{did}:recover-ai")
+def recover_ai(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": ai_questions.recover(s, pid, did, body.get("confirmed") is True)}
+
+
+@router.get("/projects/{pid}/datasets/{did}/semantic-scan")
+def semantic_scan_status(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": semantic_scan.status(s, pid, did)}
+
+
+@router.post("/projects/{pid}/datasets/{did}/semantic-scan", status_code=202)
+def semantic_scan_submit(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    try:
+        threshold = float(body.get("threshold", 0.9))
+    except (TypeError, ValueError) as exc:
+        raise DomainError("VALIDATION_ERROR", "유사도 기준을 숫자로 입력하세요", status_code=422) from exc
+    return {"data": {"job_id": semantic_scan.submit(s, pid, did, threshold).id}}

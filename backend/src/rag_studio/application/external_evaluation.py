@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..domain.schemas import AnswerStatus, ErrorBody, Locator, MetricStatus, MetricValue, Run, RunKind, RunStatus
 from ..domain.step09 import ConnectionInput, ExternalEvaluationInput, ImportInput, ResponseMapping, TestConnectionInput
 from ..errors import DomainError, NotFoundError
-from ..runtime import external
+from ..runtime import answer_metrics, external
 from ..runtime import metrics as M
 from ..storage.models_data import (
     CaseResultRow,
@@ -37,7 +37,7 @@ POLICY = {
     "EXTERNAL_KEY",
     "EXTERNAL_AUTH",
 }
-METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity"]
+METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS]
 
 
 def _error(code: str, message: str) -> DomainError:
@@ -216,6 +216,41 @@ def _record(
         abst = MetricValue(status=MetricStatus.SCORED, value=float(correct))
     values["abstention_accuracy"] = abst
     values["citation_validity"] = MetricValue(status=MetricStatus.UNSUPPORTED, reason="생성 입력 근거 없음")
+    if any(metric in ev.metrics for metric in answer_metrics.ANSWER_TEXT_METRICS):
+        values.update(
+            answer_metrics.text_values(data.get("answer"), case.reference_answer, case.answerable, status, error)
+        )
+    hypotheses: list[dict[str, Any]] = []
+    if error:
+        hypotheses.append(
+            {
+                "cause": "system_error",
+                "label": "외부 실행 오류",
+                "strength": "weak",
+                "evidence": "외부 단계 trace가 없어 내부 원인은 확정할 수 없어요",
+            }
+        )
+    else:
+        recall = values["recall"]
+        if recall.value is not None and recall.value < 1:
+            hypotheses.append(
+                {
+                    "cause": "retrieval_miss",
+                    "label": "검색 범위·순위 확인 필요",
+                    "strength": "weak",
+                    "evidence": "상위 K 후보에 일부 정답 근거가 없어요. 파싱·검색·필터·순위를 별도 확인하세요.",
+                }
+            )
+        exact = values.get("answer_exact_match")
+        if exact is not None and exact.value == 0:
+            hypotheses.append(
+                {
+                    "cause": "generation_error",
+                    "label": "답변 표현·정답 검토 필요",
+                    "strength": "weak",
+                    "evidence": "검수 정답과 표현이 달라요. 실제 오류인지 확인 후 생성·근거 구성을 검토하세요.",
+                }
+            )
     rid = jobs.new_id("run")
     run = Run(
         run_id=rid,
@@ -241,7 +276,11 @@ def _record(
             status=run.status.value,
             answer_status=run.answer_status.value if run.answer_status else None,
             question=case.question,
-            payload={"run": run.model_dump(mode="json"), "external": True},
+            payload={
+                "run": run.model_dump(mode="json"),
+                "external": True,
+                "candidate_locators_provided": locs is not None,
+            },
         )
     )
     s.add(
@@ -263,27 +302,50 @@ def _record(
             cause="system_error" if error else None,
             diagnosis={
                 "verdicts": [],
-                "hypotheses": [
-                    {
-                        "cause": "system_error",
-                        "label": "외부 실행 오류",
-                        "strength": "weak",
-                        "evidence": "외부 단계 trace가 없어 내부 원인은 확정할 수 없어요",
-                    }
-                ]
-                if error
-                else [],
+                "hypotheses": hypotheses,
             },
             latency_ms=latency,
         )
     )
 
 
+def _repeat_conditions(s: Session, pid: str, ev: EvaluationRow, repeat_of: str | None, revision_label: str) -> None:
+    if repeat_of:
+        prior = evaluations.get_evaluation(s, pid, repeat_of)
+        if (
+            prior.split != "dev"
+            or not prior.ended_at
+            or not prior.preflight.get("conditions", {}).get("external")
+            or prior.dataset_id != ev.dataset_id
+            or prior.case_ids != ev.case_ids
+            or prior.k != ev.k
+            or prior.split != ev.split
+            or prior.metric_def_version != ev.metric_def_version
+            or prior.metrics != ev.metrics
+        ):
+            raise _error("CONDITION_MISMATCH", "기존 외부 DEV 평가의 문항·K·지표 조건과 같아야 해요")
+    ev.preflight = {
+        **ev.preflight,
+        "conditions": {
+            **ev.preflight["conditions"],
+            "repeat_of": repeat_of,
+            "revision_label": revision_label.strip(),
+        },
+    }
+
+
 def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
     if len(body.text.encode()) > 1000000:
         raise _error("IMPORT_SIZE", "JSONL은 1MB까지 가져올 수 있어요")
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, "external:jsonl", body.mapping.model_dump(mode="json"))
+    _repeat_conditions(s, pid, ev, body.repeat_of, body.revision_label)
     seen: set[str] = set()
+    aliases: dict[str, set[str]] = {}
+    for case in datasets.cases_of(s, body.dataset_id):
+        if case.id in ev.case_ids:
+            for key in (case.id, case.external_id):
+                if key:
+                    aliases.setdefault(key, set()).add(case.id)
     for line in body.text.splitlines():
         if not line.strip():
             continue
@@ -291,10 +353,16 @@ def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
             raw = json.loads(line)
         except ValueError as exc:
             raise _error("IMPORT_INVALID", "올바른 JSONL 행이 필요해요") from exc
-        if not isinstance(raw, dict) or not isinstance(raw.get("case_id"), str):
-            raise _error("IMPORT_INVALID", "각 행에 case_id와 response 또는 error가 필요해요")
-        cid = raw["case_id"]
-        if cid not in ev.case_ids or cid in seen:
+        if not isinstance(raw, dict):
+            raise _error("IMPORT_INVALID", "각 행에 문항 ID와 response 또는 error가 필요해요")
+        keys = [raw[k] for k in ("case_id", "external_id", "query_id", "id") if k in raw]
+        if not keys or any(not isinstance(key, (str, int)) or isinstance(key, bool) for key in keys):
+            raise _error("IMPORT_INVALID", "원본 ID 또는 내부 문항 ID를 확인하세요")
+        resolved = [aliases.get(str(key), set()) for key in keys]
+        if any(len(ids) != 1 for ids in resolved) or len(set.union(*resolved)) != 1:
+            raise _error("IMPORT_INVALID", "선택한 평가셋의 문항 ID가 없거나 서로 충돌해요")
+        cid = next(iter(resolved[0]))
+        if cid in seen:
             raise _error("IMPORT_INVALID", "선택한 split 문항 ID만 한 번씩 가져올 수 있어요")
         if len(line.encode()) > external.MAX_BYTES:
             raise _error("IMPORT_SIZE", "한 행이 64KB를 넘었어요")
@@ -323,6 +391,7 @@ def submit(s: Session, pid: str, cid: str, body: ExternalEvaluationInput) -> Eva
         raise _error("EXTERNAL_TEST_REQUIRED", "연결 테스트와 매핑 확인을 먼저 마치세요")
     _security(s, cfg, body.confirm_external, body.confirm_no_cost)
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, cid, row.config)
+    _repeat_conditions(s, pid, ev, body.repeat_of, body.revision_label)
     if len(ev.case_ids) > 100:
         raise _error("EXTERNAL_LIMIT", "HTTP 실행은 한 번에 100문항까지 지원해요")
     ev.job_id = jobs.submit(s, pid, "external.evaluate", {"evaluation_id": ev.id}).id

@@ -24,7 +24,7 @@ from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_to
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
 from ..storage.files import BlobFileStore, FileStore
 from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
-from . import jobs, model_library
+from . import jobs, model_library, snapshots
 from .projects import get_project
 
 DEFAULT_NAME = "기본 파이프라인"
@@ -75,6 +75,12 @@ def _embedder(name: str) -> Embedder:
             raise ValueError("모델을 설치하거나 해시를 확인하세요")
         return get_embedder(name, revision=meta["revision"], local_dir=_model_root / name, batch_size=_embedding_batch)
     return get_embedder(name)
+
+
+def local_embedding_revision() -> str | None:
+    # 자동 비교에서는 설치·해시 검증이 끝난 모델만 사용한다.
+    meta = model_library.installed(_model_root, verify=True) if _model_root is not None else None
+    return str(meta["revision"]) if meta else None
 
 
 def embedder_factory(name: str) -> Embedder:
@@ -188,7 +194,7 @@ def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
 
 
 def latest_snapshot(s: Session, pid: str) -> Snapshot:
-    snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+    snap = snapshots.latest_regular(s, pid)
     if snap is None:
         raise DomainError(
             "SNAPSHOT_REQUIRED", "스냅샷이 없어요 — 자료 화면에서 스냅샷을 먼저 만드세요", status_code=422

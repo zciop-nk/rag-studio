@@ -1,9 +1,9 @@
 // P13 평가 결과 리포트: 해석 문장(규칙 기반) → 요약 지표(분모 포함) → 유형별 성능 → 실패 원인 분류 → 비교 가능 여부 → 보고서
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, errorMessage, type CaseResultInfo, type EvaluationSummary, type JobInfo, type MetricResultInfo } from "../api/client";
-import { Badge, Card, EmptyState, Notice, Segmented, Spinner } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 import { QTYPE_LABEL } from "./DatasetsPage";
 import { METRIC_LABEL } from "./EvaluationsPage";
 import { formatMetric, HelpButton } from "../features/learning/Learning";
@@ -24,7 +24,7 @@ export function denominators(m: MetricResultInfo): string {
   return parts.join(" · ");
 }
 
-type CaseFilter = "failed" | "all";
+type CaseFilter = "failed" | "all" | "answer_review";
 
 export function EvalReportPage() {
   const { pid = "", eid = "" } = useParams();
@@ -58,9 +58,11 @@ export function EvalReportPage() {
   const k = c?.k ?? 5;
   const failures = Object.entries(s.failures);
   const failedCases = (cases.data ?? []).filter((x) => x.confirmed_cause ?? x.cause);
-  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
+  const needsAnswerReview = (x: CaseResultInfo) => x.values.answer_exact_match?.status === "scored" && x.values.answer_exact_match.value === 0;
+  const answerReviewCases = (cases.data ?? []).filter(needsAnswerReview);
+  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : filter === "answer_review" ? needsAnswerReview(x) : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
   const firstFail = failedCases[0];
-  const tiles = ["ndcg", "recall", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
+  const tiles = ["ndcg", "recall", "answer_exact_match", "answer_char_f1", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
   const base = `/projects/${pid}/evaluations/${eid}`;
 
   return (
@@ -71,13 +73,14 @@ export function EvalReportPage() {
       <header className="page__head">
         <div>
           <p className="muted mono">
-            {eid} · {s.external ? "외부 대상" : "버전"} {c?.target} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id || "—"} · 지표 정의 v{c?.metric_def_version}
+            {eid} · {s.external ? "외부 대상" : "버전"} {c?.target} {c?.revision_label ? ` · ${c.revision_label}` : ""} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id || "—"} · 지표 정의 v{c?.metric_def_version}
           </p>
           <h1 className="page__title">평가 결과</h1>
         </div>
       </header>
 
-      {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요.</Notice>}
+      {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요. 문자열 일치·문자 F1은 표현 비교이며 사실 정확성·의미 동등성 검증은 아니에요.</Notice>}
+      {!!s.metrics.answer_exact_match && !s.external && <Notice tone="neutral">정답 문자열 지표는 표현 비교이며 의미·사실 정확성은 별도 검증이 필요해요.</Notice>}
       {s.final && <Notice tone="neutral">최종 평가 · test 사용 이력이 접수 시점에 고정되며 재실행할 수 없어요.</Notice>}
 
       {running && (
@@ -102,7 +105,10 @@ export function EvalReportPage() {
         </Card>
       )}
 
-      {!s.external && !running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
+      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
+      {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
+      {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
+      {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
         <div className="report__main">
           <Card emphasis>
@@ -111,7 +117,7 @@ export function EvalReportPage() {
                 {t}
               </p>
             ))}
-            {s.interpretation.next_actions.length > 0 && <p className="muted">다음 행동: {s.interpretation.next_actions.join(" · ")}</p>}
+            {s.interpretation.next_actions.length > 0 && <><h3>개선 실험 후보</h3><ul>{s.interpretation.next_actions.map((a) => <li key={a}>{a}</li>)}</ul><p className="muted">원인 후보는 실제 근거·Trace와 대조하고 한 번에 한 변수를 바꿔 같은 DEV로 검증하세요.</p></>}
             <div className="row">
               {firstFail && (
                 <Link className="btn btn--primary btn--sm" to={`${base}/cases/${firstFail.id}`}>
@@ -230,6 +236,7 @@ export function EvalReportPage() {
                 options={[
                   { value: "failed", label: `실패 ${failedCases.length}` },
                   { value: "all", label: `전체 ${cases.data?.length ?? 0}` },
+                  ...(s.metrics.answer_exact_match ? [{ value: "answer_review" as const, label: `답변 검토 ${answerReviewCases.length}` }] : []),
                 ]}
               />
             }
@@ -251,6 +258,7 @@ export function EvalReportPage() {
                     <th>ID</th>
                     <th>원인</th>
                     <th>Recall@{k}</th>
+                    {s.metrics.answer_exact_match && <th>정답 문자열</th>}
                     <th>답</th>
                   </tr>
                 </thead>
@@ -262,8 +270,9 @@ export function EvalReportPage() {
                           Q-{String(x.seq).padStart(3, "0")}
                         </Link>
                       </td>
-                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : <Badge tone="ok">통과</Badge>}</td>
+                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : needsAnswerReview(x) ? <Badge tone="warn">표현 검토</Badge> : s.external ? <Badge tone="neutral">원인 미확정</Badge> : <Badge tone="ok">통과</Badge>}</td>
                       <td>{x.values.recall ? (x.values.recall.status === "excluded" ? "제외" : x.values.recall.value?.toFixed(2) ?? "—") : "—"}</td>
+                      {s.metrics.answer_exact_match && <td>{x.values.answer_exact_match?.status === "scored" ? (x.values.answer_exact_match.value === 1 ? "일치" : "불일치") : x.values.answer_exact_match?.status === "failed" ? "실행 실패" : "—"}</td>}
                       <td className="muted">{x.answer_status ?? "—"}</td>
                     </tr>
                   ))}
@@ -322,4 +331,46 @@ export function EvalReportPage() {
       </div>
     </div>
   );
+}
+
+
+type RubricPart = {eligible:number;scored:number;value:number|null};
+type RubricResult = {weighted_proxy:number|null;answer:RubricPart;evidence:RubricPart;case_count:number;notes:string[]};
+function RubricPanel({pid,eid}:{pid:string;eid:string}) {
+  const [open,setOpen]=useState(false);
+  const [answer,setAnswer]=useState(70);
+  const [evidence,setEvidence]=useState(30);
+  const run=useMutation({mutationFn:()=>api.post<RubricResult>(`/projects/${pid}/evaluations/${eid}/rubric-score`,{answer_weight:answer,evidence_weight:evidence})});
+  return <Card title="사용자 채점 기준 대조" actions={<Button size="sm" onClick={()=>setOpen(!open)}>{open?"접기":"열기"}</Button>}>
+    {open && <><p className="muted">공식 문항 원본에 제공된 key_facts와 gold_pages만 사용해요. 예시 가중치는 공식 규칙이 아닙니다. 핵심 사실 문자열 포함률과 검색 후보 페이지 일치율을 계산하며 주최 측 점수는 계산하지 않아요.</p>
+      <div className="row"><TextField id="rubric-answer" label="핵심 사실 비중 (%)" type="number" min={0} max={100} value={answer} onChange={(e)=>{setAnswer(Number(e.target.value));run.reset();}}/><TextField id="rubric-evidence" label="검색 페이지 비중 (%)" type="number" min={0} max={100} value={evidence} onChange={(e)=>{setEvidence(Number(e.target.value));run.reset();}}/><Button disabled={run.isPending || answer<0 || evidence<0 || answer+evidence!==100} onClick={()=>run.mutate()}>대조 점수 계산</Button></div>
+      {run.isError && <Notice tone="warn">{errorMessage(run.error)}</Notice>}
+      {run.data && <><p>자체 가중 점수: {run.data.weighted_proxy===null?"N/A":run.data.weighted_proxy.toFixed(2)} / 100 · 공식 점수 미측정</p><p>핵심 사실 {run.data.answer.value===null?"N/A":(run.data.answer.value*100).toFixed(1)+"%"} ({run.data.answer.scored}/{run.data.answer.eligible}) · 페이지 {run.data.evidence.value===null?"N/A":(run.data.evidence.value*100).toFixed(1)+"%"} ({run.data.evidence.scored}/{run.data.evidence.eligible})</p>{run.data.notes.map((n)=><p key={n} className="field__hint">{n}</p>)}</>}
+    </>}
+  </Card>;
+}
+
+
+function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:string;mode:string}) {
+  const navigate=useNavigate();
+  const [version,setVersion]=useState(target);
+  const [confirmed,setConfirmed]=useState(false);
+  const [strategy,setStrategy]=useState("parameter");
+  const [maxCost,setMaxCost]=useState(0);
+  const [confirmPaid,setConfirmPaid]=useState(false);
+  const versions=useQuery({queryKey:["versions",pid],queryFn:()=>api.get<{id:string;seq:number;note?:string}[]>(`/projects/${pid}/pipelines/default/versions`)});
+  const request={repeat_of:eid,version_id:version,confirm_cost:confirmed};
+  const pf=useMutation({mutationFn:()=>api.post<import("../api/client").PreflightInfo>(`/projects/${pid}/evaluations:preflight`,request)});
+  const run=useMutation({mutationFn:()=>api.post<{evaluation_id:string}>(`/projects/${pid}/evaluations`,request),onSuccess:r=>navigate(`/projects/${pid}/evaluations/${r.evaluation_id}`)});
+  const preview=useMutation({mutationFn:()=>api.get<{plan_hash:string;node:string;parameter:string;candidates:{label:string}[];approval:{paid:boolean;total_estimate:number;per_candidate:number|null;max_total:number|null;providers:Record<string,{base_url:string}>}}>(`/projects/${pid}/evaluations/${eid}/improvement?strategy=${strategy}&max_cost=${maxCost}`)});
+  const compare=useMutation({mutationFn:()=>api.post<{experiment_id:string}>(`/projects/${pid}/evaluations/${eid}/improvement`,{confirmed:true,plan_hash:preview.data?.plan_hash,strategy,max_cost:maxCost,confirm_paid:confirmPaid}),onSuccess:r=>navigate(`/projects/${pid}/experiments/${r.experiment_id}`)});
+  return <Card title="같은 DEV로 다시 평가 및 개선 실험">
+    <p className="field__hint">잠긴 DEV 평가셋의 문항·자료·K·지표·모드·제한·판정 조건을 유지하고 RAG 버전만 선택해요. 조건이 다르면 차단해요.</p>
+    <SelectField id="repeat-version" label="비교할 RAG 버전" value={version} options={(versions.data??[]).map(v=>({value:v.id,label:`v${v.seq} ${v.note??""}`}))} onChange={e=>{setVersion(e.target.value);pf.reset();setConfirmed(false);}} />
+    <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);pf.reset();}}/>외부 전송과 비용이 필요한 경우 실행 전 확인</label>
+    <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>
+    {pf.data&&<><p>예상 비용 {pf.data.est_cost??"미측정"}원 · {pf.data.eligible_counts.total}문항</p>{pf.data.blockers.map(b=><Notice key={b.code} tone="warn">{b.message}</Notice>)}<Button disabled={!!pf.data.blockers.length||run.isPending} onClick={()=>run.mutate()}>재평가 실행</Button></>}
+    {(mode==="retrieve"||mode==="answer")&&<><SelectField id="improvement-strategy" label="비교 전략" value={strategy} options={[{value:"parameter",label:"실패 기반 숫자 설정"},{value:"architecture",label:"검색 구조 변경"},{value:"embedding",label:"설치된 임베딩 비교"},{value:"chunking",label:"동일 원문 청킹 크기 비교"}]} onChange={e=>{setStrategy(e.target.value);preview.reset();setConfirmPaid(false);}}/><p className="field__hint">같은 원문·DEV·K를 유지해요. 청킹 실험은 별도 실험용 스냅샷을 만들고 기본 자료를 유지해요. 임베딩은 설치된 E5와 테스트용 hash에 한정해요.</p>{mode==="answer"&&<TextField id="improve-max-cost" label="유료 비교 전체 예상 비용 한도 (원)" type="number" min={0} value={maxCost} onChange={e=>{setMaxCost(Number(e.target.value));preview.reset();setConfirmPaid(false);}}/>}<Button disabled={preview.isPending||compare.isPending||!Number.isFinite(maxCost)||maxCost<0} onClick={()=>{setConfirmPaid(false);preview.mutate();}}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}{preview.data.approval.paid&&<><p>총 예상 {preview.data.approval.total_estimate}원 · 승인 상한 {preview.data.approval.max_total}원 · 후보별 {preview.data.approval.per_candidate?.toFixed(2)}원. 실제 청구액은 추정과 다를 수 있어요.</p><p>전송 대상: {Object.values(preview.data.approval.providers).map(p=>p.base_url).join(", ")}</p><label className="checkbox"><input type="checkbox" checked={confirmPaid} onChange={e=>setConfirmPaid(e.target.checked)}/>문항·검색 근거의 외부 전송과 전체 예상 비용을 승인해요.</label></>}<Button disabled={compare.isPending||(preview.data.approval.paid&&!confirmPaid)} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
+    {[pf.error,run.error,preview.error,compare.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
+  </Card>;
 }

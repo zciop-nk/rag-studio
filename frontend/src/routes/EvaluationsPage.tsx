@@ -27,6 +27,8 @@ export const METRIC_LABEL: Record<string, string> = {
   abstention_accuracy: "보류 정확도",
   citation_validity: "인용 유효성",
   faithfulness_judge: "근거 충실성 · LLM 판정",
+  answer_exact_match: "정답 문자열 일치",
+  answer_char_f1: "정답 문자 F1",
 };
 
 function fmtTime(iso: string) {
@@ -95,14 +97,14 @@ export function EvaluationsPage() {
           </table>
         )}
       </Card>
-      <EvalDrawer key={String(open)} open={open} onClose={() => setParams({})} pid={pid} datasets={datasets.data ?? []} initialDs={params.get("ds")} />
+      <EvalDrawer key={String(open)} open={open} onClose={() => setParams({})} pid={pid} datasets={datasets.data ?? []} initialDs={params.get("ds")} initialSplit={params.get("split")} />
     </div>
   );
 }
 
 const ALL_SPLITS = "__all__";
 
-function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean; onClose: () => void; pid: string; datasets: DatasetInfo[]; initialDs: string | null }) {
+function EvalDrawer({ open, onClose, pid, datasets, initialDs, initialSplit }: { open: boolean; onClose: () => void; pid: string; datasets: DatasetInfo[]; initialDs: string | null; initialSplit: string | null }) {
   const nav = useNavigate();
   const versions = useQuery({ queryKey: ["versions", pid], enabled: open, queryFn: () => api.get<PipelineVersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const catalog = useQuery({ queryKey: ["metric-catalog"], enabled: open, queryFn: () => api.get<MetricCatalogItem[]>(`/evaluation-metrics`) });
@@ -112,7 +114,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
   const usable = datasets.filter((d) => d.review.reviewed > 0);
   const [versionId, setVersionId] = useState<string | null>(null);
   const [datasetId, setDatasetId] = useState<string | null>(initialDs);
-  const [split, setSplit] = useState(ALL_SPLITS);
+  const [split, setSplit] = useState(initialSplit === "dev" || initialSplit === "train" ? initialSplit : ALL_SPLITS);
   const [confirmFinal, setConfirmFinal] = useState(false);
   const [mode, setMode] = useState<"retrieve" | "answer">("retrieve");
   const [picked, setPicked] = useState<string[] | null>(null);
@@ -126,7 +128,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs }: { open: boolean
 
   const vid = versionId ?? versions.data?.find((v) => v.active)?.id ?? versions.data?.[0]?.id ?? "";
   const did = datasetId ?? usable[0]?.id ?? "";
-  const metrics = picked ?? ["recall", "hit", "mrr", "ndcg", ...(mode === "answer" ? ["abstention_accuracy", "citation_validity"] : [])];
+  const metrics = picked ?? ["recall", "hit", "mrr", "ndcg", ...(mode === "answer" ? ["abstention_accuracy", "citation_validity", "answer_exact_match", "answer_char_f1"] : [])];
   const body = {
     dataset_id: did,
     version_id: vid || undefined,

@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 // STEP 09: 실제 앱·실제 검색·JSONL. 외부 서버로 네트워크 요청하지 않는다.
@@ -96,7 +97,21 @@ test("P17: 미허용 연결 차단 → JSONL 결과 입력 → P13 N/A 표시", 
   await expect(page.getByText(/허용된 HTTPS 호스트의 경로만/)).toBeVisible();
   await expect(page.getByRole("button", { name: "다시 테스트" })).toBeDisabled();
   await expect(page.getByLabel("평가셋(잠긴 dev)")).toHaveValue(did);
-  await page.getByLabel("JSONL 결과").fill(JSON.stringify({ case_id: caseId, response: { answer: "오프라인 응답" } }));
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "검수된 dev 질문 JSONL 받기" }).click();
+  const download = await downloadPromise;
+  const downloadedPath = await download.path();
+  expect(downloadedPath).toBeTruthy();
+  const lines = (await readFile(downloadedPath!, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  expect(lines).toHaveLength(devCount);
+  expect(lines.some((line) => line.case_id === caseId)).toBe(true);
+  expect(lines.every((line) => Object.keys(line).sort().join(",") === "case_id,question")).toBe(true);
+  await page.getByLabel("외부 실행 결과 파일 (JSONL, 최대 1MB)").setInputFiles({
+    name: "results.jsonl",
+    mimeType: "application/x-ndjson",
+    buffer: Buffer.from(JSON.stringify({ case_id: caseId, response: { answer: "오프라인 응답" } })),
+  });
+  await expect(page.getByLabel("JSONL 결과")).toHaveValue(/오프라인 응답/);
   await verifyScreen(page, "P17");
   await page.getByRole("button", { name: "결과 가져오기·평가" }).click();
   await expect(page.getByRole("heading", { name: "평가 결과" })).toBeVisible();
@@ -125,4 +140,40 @@ test("P17: native 대회 지표 계산과 이력 재조회", async ({ page }) =>
   const rows = (await (await page.request.get(`/api/v1/projects/${pid}/official-scores`)).json()).data;
   expect(rows).toHaveLength(1);
   expect(rows[0].organizer_verified).toBe(false);
+});
+
+
+test("STEP17: 공식 문항 가져오기부터 외부 결과 채점 대조와 반복 평가까지", async ({ page }) => {
+  const base = `/api/v1/projects/${pid}`;
+  const api = page.request;
+  const ds = (await (await api.post(`${base}/datasets`, {data:{name:"STEP17 공식 채점"}})).json()).data;
+  const path = `${base}/datasets/${ds.id}`;
+  const original = [{id:"DEV01",question:"출장 시 필요한 증빙은?",answer:"출장비 영수증",key_facts:["출장비","영수증"]}];
+  const preview = await api.post(`${path}:import-questions`,{data:{format:"json",text:JSON.stringify(original),preview:true}});
+  expect(preview.ok()).toBe(true);
+  expect((await api.post(`${path}:commit-questions`,{data:{rows:(await preview.json()).data.rows,official_split:"dev"}})).ok()).toBe(true);
+  const c = (await (await api.get(`${path}/cases`)).json()).data[0];
+  expect((await api.patch(`${base}/cases/${c.id}`,{data:{answer_only:true,review_status:"reviewed"}})).ok()).toBe(true);
+  expect((await api.post(`${path}:freeze`)).ok()).toBe(true);
+  await page.goto(`/projects/${pid}/connections`);
+  await page.getByLabel("평가셋(잠긴 dev)").selectOption(ds.id);
+  await page.getByLabel("평가 K").fill("7");
+  await page.getByLabel("JSONL 결과").fill(JSON.stringify({id:"DEV01",response:{answer:"출장비"}}));
+  await page.getByRole("button",{name:"결과 가져오기·평가"}).click();
+  await expect(page.getByRole("heading",{name:"평가 결과"})).toBeVisible();
+  const panel = page.getByText("사용자 채점 기준 대조",{exact:true}).locator("..");
+  await panel.getByRole("button",{name:"열기"}).click();
+  await page.getByLabel("핵심 사실 비중 (%)").fill("100");
+  await page.getByLabel("검색 페이지 비중 (%)").fill("0");
+  await page.getByRole("button",{name:"대조 점수 계산"}).click();
+  await expect(page.getByText("자체 가중 점수: 50.00 / 100 · 공식 점수 미측정")).toBeVisible();
+  await page.getByRole("link",{name:"수정한 외부 RAG 동일 DEV 평가"}).click();
+  await expect(page.getByLabel("평가 K")).toHaveValue("7");
+  await expect(page.getByLabel("평가 K")).toBeDisabled();
+  await expect(page.getByLabel("평가셋(잠긴 dev)")).toHaveValue(ds.id);
+  await page.getByLabel("외부 RAG 버전 또는 변경 내역").fill("개선 v2");
+  await page.getByLabel("JSONL 결과").fill(JSON.stringify({id:"DEV01",response:{answer:"출장비 영수증"}}));
+  await page.getByRole("button",{name:"결과 가져오기·평가"}).click();
+  await expect(page.getByText(/개선 v2/)).toBeVisible();
+  await verifyScreen(page,"STEP17-repeat-rubric");
 });

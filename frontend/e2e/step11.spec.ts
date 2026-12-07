@@ -34,6 +34,24 @@ test("STEP11: 추천 구성·도움말·세 후보 실제 비교·리포트 지�
   const modal = page.getByRole("dialog");
   await expect(modal.getByText(/규칙 기반 출발점/)).toBeVisible();
   await expect(modal.getByRole("radio")).toHaveCount(3);
+  await modal.getByLabel("평가 방식", { exact: true }).selectOption("product");
+  await modal.getByLabel("주최 측 평가 문항").selectOption("none");
+  await modal.getByLabel("공고문·평가 규격 파일 (선택, 5MB)").setInputFiles({
+    name: "rules.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("기술 구현 및 문제 해결 심사"),
+  });
+  await expect(modal.getByLabel("공고문·제출 규격·제약 (검토 후 입력)")).toHaveValue("기술 구현 및 문제 해결 심사");
+  await modal.getByLabel("공식 심사 기준·배점 (알려진 내용만)").fill("기술 구현 및 문제 해결");
+  await modal.getByLabel("내부 검색 실험 주 지표").selectOption("recall");
+  await modal.getByLabel("내부 검색 평가 K (1~100)").fill("3");
+  await modal.getByLabel("공모전·프로그램 목적과 해결할 문제").fill("프린터 매뉴얼 오류 코드와 후속 질문");
+  await modal.getByLabel("주요 과업").selectOption("technical");
+  await modal.getByRole("button", { name: "목적 분석 및 설계 추천" }).click();
+  await expect(modal.getByText("추천 과업 · 기술지원·매뉴얼")).toBeVisible();
+  await expect(modal.getByText(/앞뒤 청크 확장/)).toBeVisible();
+  await expect(modal.getByText(/내부 검색 실험: recall@3/)).toBeVisible();
+  await expect(modal.getByText(/제공되지 않은 평가 문항은 자체 검증용/)).toBeVisible();
   await modal.getByLabel("PC 자원 (직접 선택)").selectOption("low");
   await expect(modal.getByRole("radio", { name: /빠른 시작/ })).toBeChecked();
   await shots(page, "P04-W");

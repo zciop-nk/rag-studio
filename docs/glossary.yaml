@@ -759,5 +759,29 @@
     "aliases": [
       "metric.faithfulness_judge"
     ]
+  },
+  "answer_exact_match": {
+    "term": "정답 문자열 일치",
+    "short": "유니코드 NFKC·대소문자·공백 정규화 뒤 검수 정답과 정확히 일치하는 비율이에요. 의미·사실 정확성 판정은 아니에요.",
+    "analogy": "표현을 정리하고 답안 문자열이 같은지 비교",
+    "when_to_change": "짧고 정형적인 답변의 기준선으로 사용하고 자유 서술은 사람이 검토",
+    "related": [
+      "abstention_accuracy"
+    ],
+    "aliases": [
+      "metric.answer_exact_match"
+    ]
+  },
+  "answer_char_f1": {
+    "term": "정답 문자 F1",
+    "short": "정규화한 답변과 검수 정답의 문자 다중집합 겹침에 대한 F1이에요. 순서와 부정·단위 의미를 판단하지 않아요.",
+    "analogy": "두 답안이 공유하는 문자 비율",
+    "when_to_change": "부분 문자열 일치를 탐색할 때만 사용하고 의미 정확성은 별도 평가",
+    "related": [
+      "answer_exact_match"
+    ],
+    "aliases": [
+      "metric.answer_char_f1"
+    ]
   }
 }

@@ -21,7 +21,7 @@ from ..domain.schemas import Locator
 from ..errors import DomainError, NotFoundError
 from ..runtime import qgen
 from ..storage.files import FileStore
-from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Snapshot
+from ..storage.models_data import Chunk, Dataset, Document, DocumentRevision, EvalCaseRow, Job, Snapshot
 from . import final_test, jobs, similarity
 from .projects import get_project
 from .sources import read_text
@@ -70,10 +70,41 @@ def cases_of(s: Session, did: str) -> list[EvalCaseRow]:
     return list(s.scalars(select(EvalCaseRow).where(EvalCaseRow.dataset_id == did).order_by(EvalCaseRow.seq)))
 
 
+def case_fingerprint(c: EvalCaseRow) -> str:
+    payload = [c.question, c.reference_answer, c.answerable, c.gold_locators, c.group_id, c.qtype, c.seq]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
     cs = cases_of(s, d.id)
     count = {st: sum(1 for c in cs if c.review_status == st) for st in ("draft", "reviewed", "excluded")}
     splits = {sp: sum(1 for c in cs if c.split == sp and c.review_status == "reviewed") for sp in SPLITS}
+    fingerprints = {c.id: case_fingerprint(c) for c in cs}
+    history = []
+    for h in d.generation_history:
+        copied = dict(h)
+        if h.get("quality_reviews"):
+            hashes = h.get("audit_hashes") or {}
+            copied["audit_stale"] = not hashes or any(fingerprints.get(cid) != digest for cid, digest in hashes.items())
+        history.append(copied)
+    requested: dict[str, int] = {}
+    generated: dict[str, int] = {}
+    for h in history:
+        if h.get("mode") != "generate" or h.get("status") not in (None, "succeeded"):
+            continue
+        for key, count in h.get("quota", {}).items():
+            requested[key] = requested.get(key, 0) + count
+        for key, count in h.get("by_type", {}).items():
+            generated[key] = generated.get(key, 0) + count
+    active_jobs = [
+        j.id
+        for j in s.scalars(
+            select(Job).where(
+                Job.project_id == d.project_id, Job.kind == "questions.batch", Job.status.in_(("queued", "running"))
+            )
+        )
+        if j.params.get("dataset_id") == d.id
+    ]
     return {
         "id": d.id,
         "name": d.name,
@@ -81,6 +112,15 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "frozen": d.frozen,
         "parent_id": d.parent_id,
         "split_seed": d.split_seed,
+        "split_policy": d.split_policy,
+        "generation_history": history,
+        "active_ai_jobs": active_jobs,
+        "generation_totals": {
+            "requested": requested,
+            "generated": generated,
+            "missing": {key: max(0, value - generated.get(key, 0)) for key, value in requested.items()},
+        },
+        "import_manifest": d.import_manifest,
         "created_at": d.created_at,
         "frozen_at": d.frozen_at,
         "case_count": len(cs),
@@ -100,12 +140,27 @@ def list_datasets(s: Session, pid: str) -> list[dict[str, Any]]:
 
 def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
     """이 버전을 잠그고(split 고정), 편집용 다음 버전을 복사해 만든다."""
+    final_test.lock(s)
     d = get_dataset(s, pid, did)
     editable(d)
+    queued = any(
+        j.params.get("dataset_id") == did
+        for j in s.scalars(
+            select(Job).where(
+                Job.project_id == pid, Job.kind == "questions.batch", Job.status.in_(("queued", "running"))
+            )
+        )
+    )
+    if queued or any(h.get("status") == "running" for h in d.generation_history):
+        raise DomainError("AI_BUSY", "AI 문항 작업이 끝난 뒤 평가셋을 잠그세요", status_code=409)
     reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
     if not reviewed:
         raise DomainError("DATASET_EMPTY", "검수 완료된 문항이 없어 잠글 수 없어요", status_code=422)
+    if d.split_policy == "official" and len(reviewed) != len(cases_of(s, d.id)):
+        raise DomainError("OFFICIAL_INCOMPLETE", "공식 문항은 모두 검수해야 잠글 수 있어요", status_code=422)
     assign_splits(s, d)
+    if d.split_policy == "official" and leak_report(s, pid, did)["leaks"]:
+        raise DomainError("OFFICIAL_SPLIT_LEAK", "공식 split 간 중복·그룹 누수를 확인하세요", status_code=422)
     d.frozen, d.frozen_at = True, now()
     nxt = Dataset(
         id=jobs.new_id("ds"),
@@ -115,17 +170,26 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
         frozen=False,
         parent_id=d.id,
         split_seed=d.split_seed,
+        split_policy=d.split_policy,
+        generation_history=[],
+        import_manifest=d.import_manifest,
     )
     s.add(nxt)
     s.flush()
+    copied_ids: dict[str, str] = {}
     for c in cases_of(s, d.id):
+        new_id = jobs.new_id("case")
+        copied_ids[c.id] = new_id
         s.add(
             EvalCaseRow(
-                id=jobs.new_id("case"),
+                id=new_id,
                 project_id=pid,
                 dataset_id=nxt.id,
                 seq=c.seq,
                 question=c.question,
+                external_id=c.external_id,
+                source_split=c.source_split,
+                answer_only=c.answer_only,
                 answerable=c.answerable,
                 gold_locators=list(c.gold_locators),
                 reference_answer=c.reference_answer,
@@ -138,6 +202,23 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
                 reviewed_at=c.reviewed_at,
             )
         )
+    history = []
+    for record in d.generation_history:
+        copied = dict(record)
+        for key in ("target_ids", "unresolved_ids", "case_ids"):
+            if key in copied:
+                copied[key] = [copied_ids[cid] for cid in copied[key] if cid in copied_ids]
+        for key in ("quality_flags", "quality_reviews", "audit_hashes"):
+            if key in copied:
+                copied[key] = {copied_ids[cid]: value for cid, value in copied[key].items() if cid in copied_ids}
+        for cid, verdict in copied.get("quality_reviews", {}).items():
+            copied["quality_reviews"][cid] = {
+                **verdict,
+                "case_id": cid,
+                "duplicate_of": copied_ids.get(verdict.get("duplicate_of")),
+            }
+        history.append(copied)
+    nxt.generation_history = history
     s.flush()
     return {"frozen": dataset_out(s, d), "next": dataset_out(s, nxt)}
 
@@ -151,6 +232,9 @@ def case_out(c: EvalCaseRow) -> dict[str, Any]:
         "dataset_id": c.dataset_id,
         "seq": c.seq,
         "question": c.question,
+        "external_id": c.external_id,
+        "source_split": c.source_split,
+        "answer_only": c.answer_only,
         "answerable": c.answerable,
         "gold_locators": c.gold_locators,
         "reference_answer": c.reference_answer,
@@ -177,6 +261,8 @@ def add_case(s: Session, pid: str, did: str, data: dict[str, Any], origin: str =
     q = str(data.get("question", "")).strip()
     if not q:
         raise DomainError("VALIDATION_ERROR", "질문을 입력하세요", status_code=422)
+    if d.split_policy == "official" and origin != "imported":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 평가셋에는 자체 문항을 추가할 수 없어요", status_code=422)
     seq = (s.scalar(select(func.max(EvalCaseRow.seq)).where(EvalCaseRow.dataset_id == did)) or 0) + 1
     c = EvalCaseRow(
         id=jobs.new_id("case"),
@@ -184,6 +270,8 @@ def add_case(s: Session, pid: str, did: str, data: dict[str, Any], origin: str =
         dataset_id=did,
         seq=seq,
         question=q,
+        external_id=data.get("external_id") if origin == "imported" else None,
+        source_split=data.get("source_split") if origin == "imported" else None,
         answerable=bool(data.get("answerable", True)),
         gold_locators=[],
         qtype=data.get("qtype"),
@@ -199,13 +287,37 @@ def add_case(s: Session, pid: str, did: str, data: dict[str, Any], origin: str =
     return c
 
 
-EDITABLE_FIELDS = {"question", "answerable", "reference_answer", "qtype", "group_id"}
+EDITABLE_FIELDS = {"question", "answerable", "reference_answer", "qtype", "group_id", "answer_only"}
 
 
 def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCaseRow:
     c = get_case(s, pid, cid)
-    editable(s.get(Dataset, c.dataset_id))  # type: ignore[arg-type]
-    for k, v in patch.items():
+    d = get_dataset(s, pid, c.dataset_id)
+    editable(d)
+    if d.split_policy == "official" and "question" in patch and str(patch["question"]).strip() != c.question:
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 질문 원문은 변경할 수 없어요", status_code=422)
+    if d.split_policy == "official":
+        if "answerable" in patch and patch["answerable"] != c.answerable:
+            raise DomainError("OFFICIAL_IMMUTABLE", "공식 답변 가능 여부는 자체 평가셋에서 변경하세요", status_code=422)
+        if c.reference_answer and "reference_answer" in patch and patch["reference_answer"] != c.reference_answer:
+            manifest = d.import_manifest or {}
+            original = next(
+                (
+                    r
+                    for i, r in enumerate(manifest.get("rows", []), 1)
+                    if str(r.get("external_id") or f"row-{i}") == c.external_id
+                ),
+                {},
+            )
+            if original.get("reference_answer") is not None:
+                raise DomainError("OFFICIAL_IMMUTABLE", "공식 정답은 변경할 수 없어요", status_code=422)
+    if "answer_only" in patch and not isinstance(patch["answer_only"], bool):
+        raise DomainError("VALIDATION_ERROR", "answer_only는 참·거짓으로 지정하세요", status_code=422)
+    # 검수 상태는 다른 필드 변경 후 검사한다.
+    ordered = [(k, v) for k, v in patch.items() if k != "review_status"]
+    if "review_status" in patch:
+        ordered.append(("review_status", patch["review_status"]))
+    for k, v in ordered:
         if k in EDITABLE_FIELDS:
             setattr(c, k, v.strip() if isinstance(v, str) else v)
         elif k == "review_status":
@@ -213,7 +325,7 @@ def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCa
                 raise DomainError("VALIDATION_ERROR", "검수 상태는 draft·reviewed·excluded예요", status_code=422)
             if v == "excluded" and not str(patch.get("exclude_reason") or c.exclude_reason or "").strip():
                 raise DomainError("VALIDATION_ERROR", "제외 사유를 입력하세요", status_code=422)
-            if v == "reviewed" and c.answerable and not c.gold_locators:
+            if v == "reviewed" and c.answerable and not c.gold_locators and not _answer_only_ready(c):
                 raise DomainError(
                     "GOLD_REQUIRED",
                     "답변 가능 문항은 정답 근거를 하나 이상 지정해야 검수를 마칠 수 있어요",
@@ -229,9 +341,13 @@ def update_case(s: Session, pid: str, cid: str, patch: dict[str, Any]) -> EvalCa
     return c
 
 
+def _answer_only_ready(c: EvalCaseRow) -> bool:
+    return c.answer_only and bool((c.reference_answer or "").strip())
+
+
 def _demote_if_gold_missing(c: EvalCaseRow) -> None:
     """검수 완료였더라도 답변 가능인데 근거가 없어지면 다시 검수 전(draft)으로."""
-    if c.review_status == "reviewed" and c.answerable and not c.gold_locators:
+    if c.review_status == "reviewed" and c.answerable and not c.gold_locators and not _answer_only_ready(c):
         c.review_status, c.split = "draft", None
 
 
@@ -347,6 +463,13 @@ def assign_splits(s: Session, d: Dataset, ratios: tuple[float, float, float] = (
     for c in cases_of(s, d.id):
         if c.review_status != "reviewed":
             c.split = None
+    if d.split_policy == "official":
+        for c in reviewed:
+            if c.source_split not in SPLITS:
+                raise DomainError("OFFICIAL_SPLIT", "공식 문항의 원래 split을 확인하세요", status_code=422)
+            c.split = c.source_split
+        s.flush()
+        return {sp: sum(1 for c in reviewed if c.split == sp) for sp in SPLITS}
     groups = _groups(reviewed)
     keys = sorted(set(groups.values()), key=lambda g: hashlib.sha256(f"{d.split_seed}:{g}".encode()).hexdigest())
     n = len(keys)
@@ -410,11 +533,74 @@ def locate_quote(s: Session, files: FileStore, pid: str, doc_name: str, quote: s
     return {"document_id": doc.id, "revision_id": rev.id, "page": page, "char_start": start, "char_end": end}
 
 
-def import_rows(s: Session, files: FileStore, pid: str, did: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+def record_preview(
+    s: Session, pid: str, did: str, rows: list[dict[str, Any]], source_hash: str, source_name: str
+) -> None:
+    final_test.lock(s)
+    d = get_dataset(s, pid, did)
+    editable(d)
+    if d.split_policy == "official":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 문항 목록은 변경할 수 없어요", status_code=422)
+    d.import_manifest = {
+        "status": "preview",
+        "source_sha256": source_hash,
+        "source_path": f"assessment-originals/{source_hash}",
+        "source_name": source_name,
+        "rows": rows,
+        "count": len(rows),
+    }
+
+
+def import_rows(
+    s: Session,
+    files: FileStore,
+    pid: str,
+    did: str,
+    rows: list[dict[str, Any]],
+    *,
+    official_split: str | None = None,
+) -> dict[str, Any]:
     """행: {question, answerable?, type?, group?, reference_answer?, gold_quotes?[{doc, quote}]}.
     질문 없는 행은 건너뛰고 수를 보고한다. 찾지 못한 인용문도 보고한다(문항은 근거 없이 draft로)."""
     d = get_dataset(s, pid, did)
     editable(d)
+    if official_split is not None:
+        final_test.lock(s)
+        s.refresh(d)
+        editable(d)
+        if official_split not in SPLITS:
+            raise DomainError("OFFICIAL_SPLIT", "공식 split을 지정하세요", status_code=422)
+        if cases_of(s, did) or d.split_policy == "official":
+            raise DomainError("OFFICIAL_EMPTY_REQUIRED", "빈 평가셋에서 공식 문항을 가져오세요", status_code=409)
+        original = d.import_manifest
+        if original and original.get("source_path"):
+            data = files.get(pid, original["source_path"])
+            if hashlib.sha256(data).hexdigest() != original.get("source_sha256"):
+                raise DomainError("OFFICIAL_SOURCE_CHANGED", "원본 파일 해시가 달라요", status_code=422)
+        if original and original.get("status") == "preview" and rows != original.get("rows"):
+            raise DomainError(
+                "OFFICIAL_SOURCE_CHANGED", "원본 변환 결과와 달라요. 원본부터 다시 가져오세요", status_code=422
+            )
+        d.import_manifest = {
+            **(original or {}),
+            "status": "accepted",
+            "rows": [dict(r) for r in rows],
+            "count": len(rows),
+            "default_split": official_split,
+        }
+        ids = [str(r.get("external_id") or f"row-{i}") for i, r in enumerate(rows, 1)]
+        if not rows or len(ids) != len(set(ids)) or any(not r.get("question") for r in rows):
+            raise DomainError("OFFICIAL_INVALID", "공식 문항의 중복 ID 또는 빈 질문을 확인하세요", status_code=422)
+        d.split_policy = "official"
+        for r, external_id in zip(rows, ids, strict=True):
+            r["external_id"] = external_id
+            r["source_split"] = r.get("source_split") or official_split
+            if r["source_split"] not in SPLITS:
+                raise DomainError("OFFICIAL_SPLIT", "원본 split을 확인하세요", status_code=422)
+    elif d.split_policy == "official":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 문항 목록은 변경할 수 없어요", status_code=422)
+    else:
+        d.import_manifest = None
     added, missing_q, unresolved = 0, 0, []
     for i, r in enumerate(rows, 1):
         q = str(r.get("question") or "").strip()
@@ -431,6 +617,8 @@ def import_rows(s: Session, files: FileStore, pid: str, did: str, rows: list[dic
                 "qtype": r.get("type"),
                 "group_id": r.get("group") or r.get("group_id"),
                 "reference_answer": r.get("reference_answer"),
+                "external_id": r.get("external_id"),
+                "source_split": r.get("source_split"),
             },
             origin="imported",
         )
@@ -451,6 +639,8 @@ def generate_questions(s: Session, pid: str, did: str, snapshot_id: str | None, 
     """스냅샷 청크에서 빈칸형 질문 초안을 만든다. origin=generated · draft라 검수 전에는 split·평가에서 빠진다."""
     d = get_dataset(s, pid, did)
     editable(d)
+    if d.split_policy == "official":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 평가셋은 질문 보완만 할 수 있어요", status_code=422)
     if not 1 <= count <= 200:
         raise DomainError("VALIDATION_ERROR", "생성 개수는 1~200개예요", status_code=422)
     if snapshot_id:

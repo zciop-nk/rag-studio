@@ -63,6 +63,7 @@ function CaseReview() {
   const [qtype, setQtype] = useState<string | null>(null);
   const [answerable, setAnswerable] = useState<boolean | null>(null);
   const [reference, setReference] = useState<string | null>(null);
+  const [answerOnly, setAnswerOnly] = useState<boolean | null>(null);
   const [excludeOpen, setExcludeOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [docId, setDocId] = useState<string | null>(null);
@@ -124,6 +125,7 @@ function CaseReview() {
     question: (question ?? c?.question ?? "").trim(),
     qtype: qtype ?? c?.qtype ?? null,
     answerable: ans,
+    answer_only: answerOnly ?? c?.answer_only ?? false,
     reference_answer: (reference ?? c?.reference_answer ?? "") || null,
   });
   const save = useMutation({
@@ -241,7 +243,7 @@ function CaseReview() {
               <label className="field__label" htmlFor="case-q">
                 질문
               </label>
-              <textarea id="case-q" className="input textarea" rows={3} value={question ?? c.question} onChange={(e) => setQuestion(e.target.value)} />
+              <textarea id="case-q" className="input textarea" rows={3} value={question ?? c.question} readOnly={frozen || ds.data?.split_policy === "official"} onChange={(e) => setQuestion(e.target.value)} />
             </div>
             <div className="grid-cols-2">
               <SelectField
@@ -313,6 +315,8 @@ function CaseReview() {
                 참고 답변 (선택)
               </label>
               <textarea id="case-ref" className="input textarea" rows={3} value={reference ?? c.reference_answer ?? ""} onChange={(e) => setReference(e.target.value)} />
+              <label className="checkbox"><input type="checkbox" checked={answerOnly ?? c.answer_only ?? false} disabled={frozen || !ans} onChange={(e) => setAnswerOnly(e.target.checked)} />정답 문자열만 검수 (검색 근거 지표는 제외)</label>
+              {c.external_id && <p className="field__hint">원본 ID {c.external_id} · {c.source_split ?? "미지정"}</p>}
               <p className="field__hint">답변 정확도 평가에 쓰여요. 검색 지표만 볼 때는 비워도 돼요.</p>
             </div>
 
