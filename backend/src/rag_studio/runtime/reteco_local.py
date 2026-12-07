@@ -258,6 +258,7 @@ def _run_release(
         "available_domains": available,
         "per_domain": {},
     }
+
     def inputs(domain: str) -> tuple[Path, Path, Path]:
         folder = root / domain
         return (
