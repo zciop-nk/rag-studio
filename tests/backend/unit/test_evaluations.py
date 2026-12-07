@@ -842,3 +842,36 @@ def test_paid_improvement_approval_and_group_limit(client: TestClient, app, monk
     assert len(result["candidates"]) == len(plan["candidates"])
     assert result["approval"]["settled_est"] > 0 and result["approval"]["settled_est"] <= 500
     assert len(calls) > before
+
+
+def test_execution_cache_opt_in_keeps_quality_and_separates_comparison(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    cold = run_eval(client, app, pid, dataset_id=did, mode="answer", k=5)
+    cached = run_eval(client, app, pid, dataset_id=did, mode="answer", k=5, execution_cache=True)
+    assert cached["metrics"] == cold["metrics"]
+    assert cached["execution"]["cache_enabled"] is True
+    assert cached["execution"]["cache"]["misses"] > 0
+    assert cached["execution"]["remaining"] == 0 and cached["execution"]["eta_s"] == 0
+    assert cold["id"] not in cached["comparable_with"]
+    assert "CACHE_NOT_ALLOWED" in codes(pf(client, pid, dataset_id=did, split="test", execution_cache=True))
+    for item in cached["diagnostic_priorities"]:
+        assert item["count"] == cached["failures"][item["cause"]]["count"]
+        assert item["case_result_ids"]
+
+
+def test_eval_case_cache_reuses_exact_operations(client: TestClient, app):
+    from rag_studio.runtime.execution_cache import ExecutionCache
+
+    pid, _ = setup(client, app, split_cases=False)
+    cache = ExecutionCache()
+    with app.state.db.session() as s:
+        kwargs = {"mode": "answer", "kind": "eval_case", "execution_cache": cache}
+        first = qsvc.run_query(s, app.state.files, pid, "연차 휴가 기준은?", **kwargs)
+        second = qsvc.run_query(s, app.state.files, pid, "연차 휴가 기준은?", **kwargs)
+    assert second["execution_cache"]["hits"] > 0
+    assert second["execution_cache"]["misses"] == 0
+    for key in ("answer", "answer_status", "citations"):
+        assert second["run"][key] == first["run"][key]
+    assert [st["candidates"] for st in second["run"]["stages"]] == [
+        st["candidates"] for st in first["run"]["stages"]
+    ]
