@@ -175,6 +175,7 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
         if cfg.hash() != sn["chunk_config_hash"]:
             raise ValueError("chunk config")
         entries = []
+        provenance = []
         count = 0
         for rid in sn["revision_ids"]:
             matching = sorted(
@@ -182,7 +183,24 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
                 key=lambda c: c["seq"],
             )
             count += len(matching)
-            entries.append((revisions[rid]["sha256"], [c["content_hash"] for c in matching]))
+            rev = revisions[rid]
+            entries.append((rev["sha256"], [c["content_hash"] for c in matching]))
+            if sn.get("provenance_hash") is not None:
+                prefix = f"parsed/{rid}/"
+                provenance.append(
+                    snapshots.revision_provenance(
+                        rev["sha256"],
+                        rev["parser"],
+                        rev["parse_options"] or {},
+                        files[prefix + "text.txt"].decode("utf-8"),
+                        json.loads(files[prefix + "blocks.json"]),
+                        matching,
+                    )
+                )
+        if sn.get("provenance_hash") is not None and snapshots.provenance_hash(
+            provenance, cfg.hash()
+        ) != sn["provenance_hash"]:
+            raise ValueError("snapshot provenance")
         if count != sn["chunk_count"] or snapshots.snapshot_hash(entries, cfg.hash()) != sn["content_hash"]:
             raise ValueError("snapshot hash")
     snapshot_ids = {sn["id"] for sn in rows["snapshots"]}
@@ -238,6 +256,8 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
                     row.setdefault("split_policy", "internal")
                     row.setdefault("generation_history", [])
                     row.setdefault("import_manifest", None)
+                elif t.name == "snapshots":
+                    row.setdefault("provenance_hash", None)
                 elif t.name == "eval_cases":
                     row.setdefault("external_id", None)
                     row.setdefault("source_split", None)
