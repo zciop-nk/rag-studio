@@ -138,6 +138,12 @@ def run_domain(
 
 def aggregate(plan_file: Path, artifacts: Path, out: Path) -> None:
     expected = json.loads(plan_file.read_text(encoding="utf-8"))
+    inventory = [(entry["track"], entry["domain"]) for entry in expected["include"]]
+    if len(set(inventory)) != sum(TRACK_COUNTS.values()) or len(inventory) != len(set(inventory)):
+        raise ValueError("invalid domain inventory")
+    for track, count in TRACK_COUNTS.items():
+        if sum(t == track for t, _ in inventory) != count:
+            raise ValueError(f"invalid domain count: {track}")
     rows: dict[str, list[dict[str, Any]]] = {}
     missing = []
     scorer_hashes = set()
@@ -162,6 +168,25 @@ def aggregate(plan_file: Path, artifacts: Path, out: Path) -> None:
                 score = row["ndcg_at_10"]
                 if not row["scorer_parity"] or not math.isfinite(score) or not 0 <= score <= 1:
                     raise ValueError("invalid scorer result")
+                case_dir = folder / row["case"]
+                local = json.loads((case_dir / "report.json").read_text(encoding="utf-8"))
+                ref = json.loads((case_dir / "official.json").read_text(encoding="utf-8"))
+                compare(local, ref)
+                detail = local["per_domain"][domain]
+                subtrack = row["case"].split("-")[0]
+                run_path = case_dir / track / domain / f"run_{subtrack}_dev.trec"
+                with run_path.open("rb") as stream:
+                    run_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+                if (
+                    local["status"] != "completed"
+                    or set(local["per_domain"]) != {domain}
+                    or detail["run_sha256"] != run_sha
+                    or row["run_sha256"] != run_sha
+                    or detail["ndcg_cut_10"] != score
+                    or detail["topics"] != row["topics"]
+                    or detail["documents"] != row["documents"]
+                ):
+                    raise ValueError("shard artifact integrity mismatch")
             scorer_hashes.add(item["official_scorer_sha256"])
             for row in item["results"]:
                 rows.setdefault(row["case"], []).append({"domain": domain, **row})
