@@ -1,0 +1,67 @@
+"""RETECO 로컬 파일 전체 흐름: 실제 FTS5와 native nDCG@10."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rag_studio.runtime.reteco_local import run_release, topics
+
+
+def write_jsonl(path: Path, records: list[dict]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+
+def test_local_release_two_domains_includes_missing_topics(tmp_path: Path):
+    data = tmp_path / "data"
+    for name in ("a", "b"):
+        folder = data / "track1_tempo" / name
+        folder.mkdir(parents=True)
+        write_jsonl(
+            folder / "documents.jsonl",
+            [{"id": "gold", "content": "annual holiday entitlement"}, {"id": "other", "content": "travel expenses"}],
+        )
+        write_jsonl(
+            folder / "examples_dev.jsonl",
+            [{"id": "q1", "query": "annual holiday"}, {"id": "q2", "query": "xyzunknown"}],
+        )
+        (folder / "qrels_dev.txt").write_text("q1 0 gold 1\nq2 0 other 1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    result = run_release(data, out, "1a", "dev")
+    assert result["status"] == "completed"
+    assert result["macro_ndcg_cut_10"] == pytest.approx(0.5)
+    assert result["organizer_verified"] is False and result["official_baseline"] is False
+    assert result["per_domain"]["a"]["topics_with_results"] == 1
+    assert result["per_domain"]["a"]["topics"] == 2
+    assert (out / "track1_tempo/a/run_1a_dev.trec").read_text().startswith("q1 Q0 gold 1 ")
+    assert json.loads((out / "report.json").read_text()) == result
+    assert not list(out.glob("rs-reteco-*"))
+    with pytest.raises(FileExistsError):
+        run_release(data, out, "1a", "dev")
+
+
+def test_step_and_conversation_topic_id_and_history(tmp_path: Path):
+    steps = tmp_path / "steps.jsonl"
+    write_jsonl(steps, [{"query": "original", "steps": [{"step_id": "q_step_1", "step_instruction": "before 2020"}]}])
+    assert list(topics(steps, "1b", False)) == [("q_step_1", "original\n\nStep: before 2020")]
+    conv = tmp_path / "benchmark.json"
+    conv.write_text(
+        json.dumps([{"id": "c1", "turns": [{"turn_id": 2, "query": "when?", "conversation_history": "annual leave"}]}]),
+        encoding="utf-8",
+    )
+    assert list(topics(conv, "2a", False)) == [("c1_turn_2", "when?")]
+    assert list(topics(conv, "2a", True)) == [("c1_turn_2", "when?\n\nConversation History:\nannual leave")]
+
+
+def test_local_release_rejects_missing_judged_topic(tmp_path: Path):
+    folder = tmp_path / "data" / "track1_tempo" / "a"
+    folder.mkdir(parents=True)
+    write_jsonl(folder / "documents.jsonl", [{"id": "d", "content": "text"}])
+    write_jsonl(folder / "examples_dev.jsonl", [{"id": "q", "query": "text"}])
+    (folder / "qrels_dev.txt").write_text("missing 0 d 1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="absent"):
+        run_release(tmp_path / "data", out, "1a", "dev")
+    assert json.loads((out / "report.json").read_text())["status"] == "failed"
