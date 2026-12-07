@@ -37,6 +37,7 @@ jobs:
           name: reteco-domain-plan
           path: dist/reteco-plan.json
           if-no-files-found: error
+          overwrite: true
   domain:
     needs: plan
     name: ${{ matrix.track }} / ${{ matrix.domain }}
@@ -77,6 +78,7 @@ jobs:
           name: reteco-domain-${{ matrix.track }}-${{ matrix.domain }}
           path: dist/reteco-domain/
           if-no-files-found: warn
+          overwrite: true
   aggregate:
     needs: [plan, domain]
     if: ${{ always() && needs.plan.result == 'success' }}
@@ -106,3 +108,4 @@ jobs:
           name: reteco-sharded-summary
           path: dist/full-summary.json
           if-no-files-found: warn
+          overwrite: true
