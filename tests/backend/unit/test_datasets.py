@@ -546,7 +546,12 @@ def test_paid_question_same_plan_is_not_called_twice(client: TestClient, app, mo
     drain(app)
     path = f"{base}/datasets/{did}"
     monkeypatch.setenv("RS_EXT_KEY", "fixture-not-a-real-key")
-    provider = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    provider = {
+        "id": "ext",
+        "kind": "openai_compat",
+        "base_url": "https://api.example.com",
+        "api_key_env": "RS_EXT_KEY",
+    }
     assert client.patch("/api/v1/settings/providers", json={"items": [provider]}).is_success
     assert client.patch("/api/v1/settings/security", json={"external_transfer": "ask"}).is_success
     assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success

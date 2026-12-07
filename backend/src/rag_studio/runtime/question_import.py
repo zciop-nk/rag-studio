@@ -87,17 +87,23 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                 raise ValueError("원본 split은 train/dev/test 중 하나여야 함")
             facts = item.get("key_facts") or []
             pages = item.get("gold_pages") or []
-            if not isinstance(facts, list) or len(facts) > 50 or any(
-                not isinstance(fact, str) or not fact.strip() or len(fact) > 1000 for fact in facts
+            if (
+                not isinstance(facts, list)
+                or len(facts) > 50
+                or any(not isinstance(fact, str) or not fact.strip() or len(fact) > 1000 for fact in facts)
             ):
                 raise ValueError("key_facts는 최대 50개 문자열")
-            if not isinstance(pages, list) or len(pages) > 100 or any(
-                not isinstance(page, dict)
-                or not isinstance(page.get("doc"), str)
-                or not page["doc"].strip()
-                or type(page.get("page")) is not int
-                or page["page"] < 1
-                for page in pages
+            if (
+                not isinstance(pages, list)
+                or len(pages) > 100
+                or any(
+                    not isinstance(page, dict)
+                    or not isinstance(page.get("doc"), str)
+                    or not page["doc"].strip()
+                    or type(page.get("page")) is not int
+                    or page["page"] < 1
+                    for page in pages
+                )
             ):
                 raise ValueError("gold_pages는 문서 이름과 1부터 시작하는 page 목록")
             row = {

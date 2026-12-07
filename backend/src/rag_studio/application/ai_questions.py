@@ -126,6 +126,7 @@ def _sample(rows: list[Chunk], purpose: str, prior: set[str], targets: list[Eval
     # 기존 문항은 각 질문과 관련된 청크를 먼저 확보한다.
     for target in targets:
         qt = _terms(target.question)
+
         def rank(c: Chunk, target: EvalCaseRow = target, qt: set[str] = qt) -> tuple[int, int, str, int]:
             intersects = any(
                 g["revision_id"] == c.revision_id
