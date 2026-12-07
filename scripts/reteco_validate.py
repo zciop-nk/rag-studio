@@ -43,7 +43,7 @@ def compare(local: dict[str, Any], official: dict[str, Any]) -> None:
             raise ValueError(f"domain scorer mismatch: {domain}")
 
 
-def validate(scope: str, data: Path, official: Path, out: Path) -> dict[str, Any]:
+def validate(scope: str, data: Path, official: Path, out: Path, cache: Path | None = None) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=False)
     report: dict[str, Any] = {"status": "running", "scope": scope, "results": []}
     target = out / "summary.json"
@@ -76,7 +76,7 @@ def validate(scope: str, data: Path, official: Path, out: Path) -> dict[str, Any
         for subtrack, history, domain in CASES:
             run_dir = out / f"{subtrack}-{'history' if history else 'current'}"
             domains = [domain] if scope == "representative" else None
-            local = run_release(data, run_dir, subtrack, "dev", domains=domains, history=history)
+            local = run_release(data, run_dir, subtrack, "dev", domains=domains, history=history, cache=cache)
             cmd = [
                 sys.executable,
                 str(official / "starter_kit/score_runs.py"),
@@ -103,6 +103,9 @@ def validate(scope: str, data: Path, official: Path, out: Path) -> dict[str, Any
                 "topics": sum(d["topics"] for d in local["per_domain"].values()),
                 "ndcg_at_10": local["macro_ndcg_cut_10"],
                 "scorer_parity": True,
+                "index_reused": sum(d["index_reused"] for d in local["per_domain"].values()),
+                "index_seconds": sum(d["index_seconds"] for d in local["per_domain"].values()),
+                "search_seconds": sum(d["search_seconds"] for d in local["per_domain"].values()),
             }
             report["results"].append(result)
             print(json.dumps(result), flush=True)
@@ -123,8 +126,9 @@ def main() -> None:
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--official", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--cache", type=Path, help="trusted local persistent index directory")
     args = ap.parse_args()
-    validate(args.scope, args.data, args.official, args.out)
+    validate(args.scope, args.data, args.official, args.out, args.cache)
 
 
 if __name__ == "__main__":
