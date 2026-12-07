@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import math
+from contextlib import suppress
 from importlib.metadata import version
 from statistics import mean
 from typing import Any
@@ -68,7 +69,6 @@ def parse(domain: ScorerDomain) -> tuple[dict[str, dict[str, int]], dict[str, di
     return qrels, run
 
 
-
 def parse_release(
     domain: ScorerDomain,
 ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, float]], dict[str, int]]:
@@ -121,10 +121,8 @@ def parse_release(
         if qid not in qrels:
             counts["unknown_topics"] += 1
             continue
-        try:
+        with suppress(ValueError):
             ranked.setdefault(qid, []).append((int(rank), val))
-        except ValueError:
-            pass
         ids = seen.setdefault(qid, set())
         if docid in ids:
             counts["duplicate_documents"] += 1
