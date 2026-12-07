@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
 from pathlib import Path
 from statistics import mean
@@ -175,9 +176,12 @@ def run_release(
     history: bool = False,
     top_k: int = 100,
     cache: Path | None = None,
+    workers: int = 1,
 ) -> dict[str, Any]:
     if subtrack not in TRACKS or split not in ("train", "dev") or not 10 <= top_k <= 1000:
         raise ValueError("invalid subtrack, split or top_k")
+    if not 1 <= workers <= 4:
+        raise ValueError("workers must be between 1 and 4")
     if history and subtrack not in ("2a", "2c"):
         raise ValueError("history only applies to conversation retrieval")
     track, id_key, task, qrels_key = TRACKS[subtrack]
@@ -203,64 +207,73 @@ def run_release(
         "partial_domains": domains is not None,
         "domain_coverage_verified": False,
         "index_cache_enabled": cache is not None,
+        "workers": workers,
         "selected_domains": selected,
         "available_domains": available,
         "per_domain": {},
     }
     report_path = out / "report.json"
     _write_json(report_path, report)
+    def evaluate_domain(domain: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        folder = root / domain
+        corpus = folder / "documents.jsonl"
+        task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
+        qrels_file = folder / f"{qrels_key}_{split}.txt"
+        hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
+        target = out / track / domain
+        target.mkdir(parents=True)
+        run_path = target / f"run_{subtrack}_{split}.trec"
+        seen: set[str] = set()
+        index_started = time.perf_counter()
+        with open_index(corpus, id_key, hashes[corpus.name], cache, out) as (conn, ids, reused):
+            index_seconds = time.perf_counter() - index_started
+            search_started = time.perf_counter()
+            with run_path.open("w", encoding="utf-8", newline="\n") as stream:
+                for qid, question in topics(task_file, subtrack, history):
+                    if qid in seen:
+                        raise ValueError(f"duplicate topic: {qid}")
+                    seen.add(qid)
+                    for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
+                        stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
+        search_seconds = time.perf_counter() - search_started
+        if any(_file_hash(p) != hashes[p.name] for p in (corpus, task_file, qrels_file)):
+            raise ValueError("input changed during evaluation")
+        # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
+        inp = ScorerDomain.model_construct(
+            name=domain,
+            qrels=qrels_file.read_text(encoding="utf-8"),
+            run=run_path.read_text(encoding="utf-8"),
+            corpus_ids="\n".join(sorted(ids)),
+        )
+        qrels, run, warnings = parse_release(inp)
+        if not set(qrels) <= seen:
+            raise ValueError("qrels contains topics absent from the task file")
+        evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
+        score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
+        return {
+            "documents": len(ids),
+            "index_reused": reused,
+            "index_seconds": round(index_seconds, 3),
+            "search_seconds": round(search_seconds, 3),
+            "topics": len(qrels),
+            "topics_with_results": len(run),
+            "ndcg_cut_10": score_value,
+            "warnings": warnings,
+            "input_sha256": hashes,
+            "run_sha256": _file_hash(run_path),
+            "seconds": round(time.perf_counter() - started, 3),
+        }
+
     try:
-        for domain in selected:
-            started = time.perf_counter()
-            folder = root / domain
-            corpus = folder / "documents.jsonl"
-            task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
-            qrels_file = folder / f"{qrels_key}_{split}.txt"
-            hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
-            target = out / track / domain
-            target.mkdir(parents=True)
-            run_path = target / f"run_{subtrack}_{split}.trec"
-            seen: set[str] = set()
-            index_started = time.perf_counter()
-            with open_index(corpus, id_key, hashes[corpus.name], cache, out) as (conn, ids, reused):
-                index_seconds = time.perf_counter() - index_started
-                search_started = time.perf_counter()
-                with run_path.open("w", encoding="utf-8", newline="\n") as stream:
-                    for qid, question in topics(task_file, subtrack, history):
-                        if qid in seen:
-                            raise ValueError(f"duplicate topic: {qid}")
-                        seen.add(qid)
-                        for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
-                            stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
-            search_seconds = time.perf_counter() - search_started
-            if any(_file_hash(p) != hashes[p.name] for p in (corpus, task_file, qrels_file)):
-                raise ValueError("input changed during evaluation")
-            # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
-            inp = ScorerDomain.model_construct(
-                name=domain,
-                qrels=qrels_file.read_text(encoding="utf-8"),
-                run=run_path.read_text(encoding="utf-8"),
-                corpus_ids="\n".join(sorted(ids)),
-            )
-            qrels, run, warnings = parse_release(inp)
-            if not set(qrels) <= seen:
-                raise ValueError("qrels contains topics absent from the task file")
-            evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
-            score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
-            report["per_domain"][domain] = {
-                "documents": len(ids),
-                "index_reused": reused,
-                "index_seconds": round(index_seconds, 3),
-                "search_seconds": round(search_seconds, 3),
-                "topics": len(qrels),
-                "topics_with_results": len(run),
-                "ndcg_cut_10": score_value,
-                "warnings": warnings,
-                "input_sha256": hashes,
-                "run_sha256": _file_hash(run_path),
-                "seconds": round(time.perf_counter() - started, 3),
-            }
-            _write_json(report_path, report)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = {pool.submit(evaluate_domain, domain): domain for domain in selected}
+            for future in as_completed(pending):
+                domain = pending[future]
+                report["per_domain"][domain] = future.result()
+                _write_json(report_path, report)
+                print(f"completed {len(report['per_domain'])}/{len(selected)}: {domain}", flush=True)
+        report["per_domain"] = {d: report["per_domain"][d] for d in selected}
         report["macro_ndcg_cut_10"] = mean(d["ndcg_cut_10"] for d in report["per_domain"].values())
         report["status"] = "completed"
     except Exception as exc:
@@ -282,6 +295,7 @@ def main() -> None:
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--top-k", type=int, default=100)
     parser.add_argument("--cache", type=Path, help="trusted local persistent index directory")
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     args = parser.parse_args()
     report = run_release(
         args.data,
@@ -292,6 +306,7 @@ def main() -> None:
         history=args.history,
         top_k=args.top_k,
         cache=args.cache,
+        workers=args.workers,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
