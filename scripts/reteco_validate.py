@@ -43,7 +43,9 @@ def compare(local: dict[str, Any], official: dict[str, Any]) -> None:
             raise ValueError(f"domain scorer mismatch: {domain}")
 
 
-def validate(scope: str, data: Path, official: Path, out: Path, cache: Path | None = None) -> dict[str, Any]:
+def validate(
+    scope: str, data: Path, official: Path, out: Path, cache: Path | None = None, workers: int = 1
+) -> dict[str, Any]:
     out.mkdir(parents=True, exist_ok=False)
     report: dict[str, Any] = {"status": "running", "scope": scope, "results": []}
     target = out / "summary.json"
@@ -76,7 +78,9 @@ def validate(scope: str, data: Path, official: Path, out: Path, cache: Path | No
         for subtrack, history, domain in CASES:
             run_dir = out / f"{subtrack}-{'history' if history else 'current'}"
             domains = [domain] if scope == "representative" else None
-            local = run_release(data, run_dir, subtrack, "dev", domains=domains, history=history, cache=cache)
+            local = run_release(
+                data, run_dir, subtrack, "dev", domains=domains, history=history, cache=cache, workers=workers
+            )
             cmd = [
                 sys.executable,
                 str(official / "starter_kit/score_runs.py"),
@@ -127,8 +131,9 @@ def main() -> None:
     ap.add_argument("--official", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cache", type=Path, help="trusted local persistent index directory")
+    ap.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     args = ap.parse_args()
-    validate(args.scope, args.data, args.official, args.out, args.cache)
+    validate(args.scope, args.data, args.official, args.out, args.cache, args.workers)
 
 
 if __name__ == "__main__":
