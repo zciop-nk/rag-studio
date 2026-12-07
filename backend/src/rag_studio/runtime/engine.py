@@ -16,6 +16,7 @@ from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
 from . import filters, reasoning
 from .bm25 import BM25Index
 from .dense import Embedder, VectorIndex, get_embedder
+from .execution_cache import ExecutionCache
 from .fusion import rrf
 from .nodes import REGISTRY, SpecError, params_of, validate_spec
 from .sparse import SparseIndex
@@ -38,6 +39,7 @@ class Artifacts:
     dense: dict[str, VectorIndex] = field(default_factory=dict)
     sparse: dict[str, SparseIndex] = field(default_factory=dict)
     corpus: dict[str, ChunkRecord] = field(default_factory=dict)
+    fingerprint: str | None = None
 
 
 EmbedderFactory = Callable[[str], Embedder]
@@ -101,6 +103,7 @@ def run_online(
     *,
     checkpoint: Callable[[], None] | None = None,
     history: list[str] | None = None,
+    cache: ExecutionCache | None = None,
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
     """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
@@ -123,6 +126,11 @@ def run_online(
     stages: list[Stage] = []
     notes: list[dict[str, Any]] = []
     answer_source: str | None = None
+
+    def cached(operation: str, identity: Any, fn: Callable[[], list[tuple[str, float]]]) -> list[tuple[str, float]]:
+        if cache is None or art.fingerprint is None:
+            return fn()
+        return cache.compute(operation, [art.fingerprint, identity], fn)
 
     def multi(qs: list[str], search: Callable[[str], list[tuple[str, float]]], k: int) -> list[tuple[str, float]]:
         ranked: list[list[tuple[str, float]]] = []
@@ -184,12 +192,22 @@ def run_online(
         qsrc = _producer(spec, nid, "query")
         qs = queries[qsrc[0]] if qsrc else [question]
         if node.type == "retrieve.bm25":
-            idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
-            results[nid] = multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+
+            def bm_search(q: str, idx=idx, k=p.k, src=src) -> list[tuple[str, float]]:
+                return cached("bm25", [src, q, k], lambda: idx.search(q, k=k))
+
+            results[nid] = multi(qs, bm_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
         elif node.type in ("retrieve.adaptive", "retrieve.multihop"):
-            idx = art.bm25[_producer(spec, nid, "bm25_index")[0]]
-            ranked = [multi(qs, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)]
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+
+            def bm_search(q: str, idx=idx, k=p.k, src=src) -> list[tuple[str, float]]:
+                return cached("bm25", [src, q, k], lambda: idx.search(q, k=k))
+
+            ranked = [multi(qs, bm_search, p.k)]
             trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
                 if len(ranked[0]) < min(p.min_hits, p.k):
@@ -199,7 +217,7 @@ def run_online(
                     used = [set(tokenizer(q)) for q in qs]
                     extra = [q for q in proposed if set(tokenizer(q)) and set(tokenizer(q)) not in used][:1]
                     if extra:
-                        hits = multi(extra, lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                        hits = multi(extra, bm_search, p.k)
                         ranked.append(hits)
                         trace.append({"queries": extra, "ids": [cid for cid, _ in hits]})
             else:
@@ -216,7 +234,7 @@ def run_online(
                     if extra_query is None:
                         break
                     seen_queries.add(extra_query)
-                    hits = multi([extra_query], lambda q, idx=idx, k=p.k: idx.search(q, k=k), p.k)
+                    hits = multi([extra_query], bm_search, p.k)
                     ranked.append(hits)
                     trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})
             results[nid] = ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
@@ -225,11 +243,21 @@ def run_online(
         elif node.type == "retrieve.dense":
             src = _producer(spec, nid, "dense_index")[0]
             vi, emb = art.dense[src], embedders(_dense_param(spec, src))
-            results[nid] = multi(qs, lambda q, vi=vi, emb=emb, k=p.k: vi.search(q, emb, k=k), p.k)
+            vi.check(emb)
+            results[nid] = multi(
+                qs,
+                lambda q, vi=vi, emb=emb, k=p.k, src=src: cached(
+                    "dense", [src, emb.model_id, emb.revision, emb.dim, q, k], lambda: vi.search(q, emb, k=k)
+                ),
+                p.k,
+            )
             stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
         elif node.type == "retrieve.sparse":
-            sx = art.sparse[_producer(spec, nid, "sparse_index")[0]]
-            results[nid] = multi(qs, lambda q, sx=sx, k=p.k: sx.search(q, k=k), p.k)
+            src = _producer(spec, nid, "sparse_index")[0]
+            sx = art.sparse[src]
+            results[nid] = multi(
+                qs, lambda q, sx=sx, k=p.k, src=src: cached("sparse", [src, q, k], lambda: sx.search(q, k=k)), p.k
+            )
             stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
         elif node.type == "fuse.rrf":
             ins = _producer(spec, nid, "candidates")
@@ -238,7 +266,11 @@ def run_online(
         elif node.type == "rerank.lexical":
             src = _producer(spec, nid, "candidates")[0]
             pairs = [(c, art.corpus[c].text) for c, _ in results[src]]
-            results[nid] = rerank_lexical(qs[0], pairs, p.tokenizer)[: p.top]
+            results[nid] = cached(
+                "rerank.lexical",
+                [qs[0], p.tokenizer, p.top, [cid for cid, _ in pairs]],
+                lambda: rerank_lexical(qs[0], pairs, p.tokenizer)[: p.top],
+            )
             stype[nid] = ScoreType.RERANK
         elif node.type == "expand.parent":
             src = _producer(spec, nid, "candidates")[0]
