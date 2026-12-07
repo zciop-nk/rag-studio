@@ -687,6 +687,48 @@ def _cause(r: CaseResultRow) -> str | None:
     return r.confirmed_cause or r.cause
 
 
+NEXT_CHECKS = {
+    "system_error": ("manual", "실행 오류·시간 초과·색인 및 제공자 상태부터 확인"),
+    "no_data": ("manual", "원본 리비전과 정답 근거 매핑을 확인"),
+    "filter_drop": ("manual", "실제 탈락 필터 및 메타데이터·유효기간을 검토"),
+    "retrieval_miss": ("architecture", "검색 후보·질의 변환·검색 방식의 누락 가설 비교"),
+    "rerank_drop": ("parameter", "재순위 노드와 후보 수 설정을 비교"),
+    "rank_low": ("parameter", "검색 후보 수·결합·최종 순위 설정을 비교"),
+    "abstain_wrong": ("parameter", "생성 입력 근거 수 및 보류 기준을 비교"),
+    "generation_error": ("parameter", "생성 입력·인용·답변 설정을 검토"),
+}
+
+
+def diagnostic_priorities(rows: list[CaseResultRow]) -> list[dict[str, Any]]:
+    groups: dict[str, list[CaseResultRow]] = {}
+    for row in rows:
+        cause = _cause(row)
+        if cause in NEXT_CHECKS:
+            groups.setdefault(cause, []).append(row)
+    out = []
+    for cause, cases in groups.items():
+        strategy, action = NEXT_CHECKS[cause]
+        losses: dict[str, int] = {}
+        for row in cases:
+            for stage in {
+                v["lost_at"] for v in row.diagnosis.get("verdicts", []) if v.get("lost_at") and v.get("verdict") == cause
+            }:
+                losses[stage] = losses.get(stage, 0) + 1
+        out.append(
+            {
+                "cause": cause,
+                "label": diagnose.CAUSE_LABEL[cause],
+                "count": len(cases),
+                "confirmed": sum(row.confirmed_cause == cause for row in cases),
+                "case_result_ids": [row.id for row in cases[:3]],
+                "stages": sorted(losses, key=lambda stage: (-losses[stage], stage)),
+                "strategy": strategy,
+                "action": action,
+            }
+        )
+    return sorted(out, key=lambda item: (item["strategy"] != "manual", -item["count"], item["cause"]))
+
+
 def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
     rows = results_of(s, ev.id)
     metrics = {m: _agg(rows, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json") for m in ev.metrics}
@@ -743,6 +785,9 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "by_type": by_type,
         "by_turn": turn_breakdown(ev, rows),
         "interpretation": interpret(metrics, by_type, causes, len(rows), len(ev.case_ids)),
+        "diagnostic_priorities": (
+            [] if ev.preflight.get("conditions", {}).get("external") else diagnostic_priorities(rows)
+        ),
         "comparable_with": [
             e.id
             for e in s.scalars(
