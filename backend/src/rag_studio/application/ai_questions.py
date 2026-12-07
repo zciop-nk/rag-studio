@@ -189,6 +189,19 @@ def _sample(rows: list[Chunk], purpose: str, prior: set[str], targets: list[Eval
     return list(chosen.values())
 
 
+def _eligible(cases: list[EvalCaseRow], mode: str) -> list[EvalCaseRow]:
+    if mode not in ("enrich", "audit"):
+        return []
+    return [
+        c
+        for c in cases
+        if c.review_status == "draft"
+        and (mode == "audit" or (c.answerable and (not c.gold_locators or not (c.reference_answer or "").strip())))
+        and c.source_split != "test"
+        and c.split != "test"
+    ]
+
+
 def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     if s.info.get("remote"):
         raise DomainError("REMOTE_LOCAL_REQUIRED", "AI 문항 생성은 로컬에서만 지원해요", status_code=409)
@@ -227,21 +240,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     attempts = Counter(
         cid for record in d.generation_history if record.get("mode") == req.mode for cid in record.get("target_ids", [])
     )
-    eligible = (
-        [
-            c
-            for c in cases
-            if c.review_status == "draft"
-            and (
-                req.mode == "audit"
-                or (c.answerable and (not c.gold_locators or not (c.reference_answer or "").strip()))
-            )
-            and c.source_split != "test"
-            and c.split != "test"
-        ]
-        if req.mode in ("enrich", "audit")
-        else []
-    )
+    eligible = _eligible(cases, req.mode)
     if req.target_ids and (req.mode == "generate" or not set(req.target_ids) <= {c.id for c in eligible}):
         raise DomainError("AI_TARGET_INVALID", "보완할 수 있는 문항만 선택하세요", status_code=422)
     targets = sorted(
@@ -816,7 +815,7 @@ def _configuration(plan: Plan, req: GenerateInput, s: Session) -> str:
         "provider": plan.provider.model_dump(mode="json"),
         "price": price.model_dump(mode="json") if price else None,
         "snapshot": plan.snapshot.id,
-        "request": req.model_dump(mode="json", exclude={"plan_hash", "snapshot_id"}),
+        "request": req.model_dump(mode="json", exclude={"plan_hash", "snapshot_id", "target_ids"}),
         "criteria": payload["criteria"],
         "rules": payload["rules_excerpt"],
         "version": PROMPT_VERSION,
@@ -832,13 +831,27 @@ def submit_batch(s: Session, pid: str, did: str, body: BatchInput) -> Job:
         raise DomainError("AI_PLAN_CHANGED", "첫 배치의 실행 조건부터 확인하세요", status_code=409)
     if active_batch(s, pid, did) or any(h.get("status") == "running" for h in plan.dataset.generation_history):
         raise DomainError("AI_BUSY", "이미 실행 중인 문항 작업이 있어요", status_code=409)
-    if req.mode != "generate" or req.reuse_covered:
-        raise DomainError("AI_BATCH_MODE", "자동 배치는 미사용 청크 신규 생성에만 지원해요", status_code=422)
+    if req.target_ids or req.reuse_covered:
+        raise DomainError("AI_BATCH_MODE", "자동 배치는 직접 대상 선택 또는 자료 재사용과 함께 사용할 수 없어요", status_code=422)
     prompt = "\n".join(m["content"] for m in plan.messages)
     info = budget.gate(s, pid, plan.provider, req.model, prompt, MAX_TOKENS, req.confirm_cost)
     if plan.provider.paid and (body.max_cost <= 0 or info["estimate"] > body.max_cost):
         raise DomainError("AI_BATCH_COST", "자동 작업의 총 비용 한도를 확인하세요", status_code=402)
     pinned = req.model_copy(update={"snapshot_id": plan.snapshot.id})
+    cohort: list[list[str]] = []
+    fingerprints: dict[str, str] = {}
+    if req.mode != "generate":
+        cases = datasets.cases_of(s, did)
+        attempts = Counter(
+            cid for h in plan.dataset.generation_history if h.get("mode") == req.mode for cid in h.get("target_ids", [])
+        )
+        eligible = sorted(_eligible(cases, req.mode), key=lambda c: (attempts[c.id], c.seq))
+        size = min(req.count, 8)
+        chosen = eligible[: body.max_batches * size]
+        if final_test.used_question_hashes(s, pid, final_test.hashes(chosen)):
+            raise DomainError("FINAL_TEST_USED", "최종 평가에 예약된 문항은 자동 처리하지 않아요", status_code=409)
+        cohort = [[c.id for c in chosen[i : i + size]] for i in range(0, len(chosen), size)]
+        fingerprints = {c.id: datasets.case_fingerprint(c) for c in chosen}
     return jobs.submit(
         s,
         pid,
@@ -849,6 +862,8 @@ def submit_batch(s: Session, pid: str, did: str, body: BatchInput) -> Job:
             "configuration": _configuration(plan, pinned, s),
             "max_batches": body.max_batches,
             "max_cost": body.max_cost,
+            "cohort": cohort,
+            "fingerprints": fingerprints,
         },
     )
 
@@ -863,11 +878,24 @@ def run_batch(ctx: jobs.JobContext) -> None:
     completed = 0
     saved = 0
     shortfall = 0
-    for _ in ctx.items(str(i) for i in range(int(ctx.params["max_batches"]))):
+    cohort = ctx.params.get("cohort", [])
+    count = len(cohort) if req.mode != "generate" else int(ctx.params["max_batches"])
+    for key in ctx.items(str(i) for i in range(count)):
         try:
             with ctx.db.session() as s:
-                plan = prepare(s, ctx.project_id, did, req)
-                if _configuration(plan, req, s) != ctx.params["configuration"]:
+                current = req
+                if req.mode != "generate":
+                    ids = cohort[int(key)]
+                    selected = [datasets.get_case(s, ctx.project_id, cid) for cid in ids]
+                    if any(
+                        c.dataset_id != did
+                        or datasets.case_fingerprint(c) != ctx.params["fingerprints"][c.id]
+                        for c in selected
+                    ):
+                        raise DomainError("AI_PLAN_CHANGED", "대상 문항이 변경됐어요", status_code=409)
+                    current = req.model_copy(update={"target_ids": ids})
+                plan = prepare(s, ctx.project_id, did, current)
+                if _configuration(plan, current, s) != ctx.params["configuration"]:
                     raise DomainError("AI_PLAN_CHANGED", "배치 실행 조건이 변경됐어요", status_code=409)
                 prompt = "\n".join(m["content"] for m in plan.messages)
                 info = budget.gate(s, ctx.project_id, plan.provider, req.model, prompt, MAX_TOKENS, req.confirm_cost)
@@ -878,7 +906,7 @@ def run_batch(ctx: jobs.JobContext) -> None:
                     ctx.files,
                     ctx.project_id,
                     did,
-                    req.model_copy(update={"plan_hash": plan.digest}),
+                    current.model_copy(update={"plan_hash": plan.digest}),
                     batch_job_id=ctx.job_id,
                     remaining_batch_cost=float(ctx.params["max_cost"]) - total_cost if plan.provider.paid else None,
                 )
@@ -889,14 +917,19 @@ def run_batch(ctx: jobs.JobContext) -> None:
                 return
             raise jobs.PolicyStopped(exc, completed=bool(completed)) from exc
         completed += 1
-        saved += result["added"]
-        shortfall += sum(result["missing_by_type"].values())
+        saved += result.get("reviewed_candidates", result["added"])
+        shortfall += (
+            sum(result["missing_by_type"].values())
+            if req.mode == "generate"
+            else result["requested"] - result.get("reviewed_candidates", result["added"])
+        )
         ctx.event(
             "log",
             "문항 생성 배치 완료",
             {
                 **{k: result[k] for k in ("added", "rejected", "covered_chunks", "total_chunks", "cost")},
                 "missing_by_type": result["missing_by_type"],
+                "reviewed_candidates": result.get("reviewed_candidates", 0),
             },
         )
         if paid and result["cost"] is None:
@@ -909,7 +942,7 @@ def run_batch(ctx: jobs.JobContext) -> None:
                 DomainError("AI_BATCH_COST", "실제 정산 비용이 예상 상한을 초과했어요", status_code=402),
                 completed=True,
             )
-        if result["covered_chunks"] >= result["total_chunks"]:
+        if req.mode == "generate" and result["covered_chunks"] >= result["total_chunks"]:
             ctx.event("log", "선택 자료의 미사용 청크 전송 완료")
             break
     # 마지막 yield에서 조기 종료한 경우에도 완료 배치 수를 실제와 맞춘다.

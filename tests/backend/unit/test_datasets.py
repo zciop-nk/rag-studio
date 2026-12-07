@@ -629,3 +629,44 @@ def test_ai_draft_preserves_exact_reference_and_quote():
     )
     assert draft.question == "질문?"
     assert draft.reference_answer == draft.evidence[0].quote == " 원문 정답 "
+
+
+def test_batch_audit_pins_each_target_once(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+    ids = []
+    for i in range(3):
+        case = client.post(f"{path}/cases", json={"question": f"검토할 질문 {i}"}).json()["data"]
+        ids.append(case["id"])
+    called = []
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        targets = [c["case_id"] for c in payload["targets"]]
+        called.extend(targets)
+        rows = [{"case_id": cid, "support": "uncertain", "reason": "표본 검토"} for cid in targets]
+        return llm.LLMReply(json.dumps(rows, ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {
+        "purpose": "규정 검증",
+        "provider_id": "ollama",
+        "model": "fixture",
+        "count": 1,
+        "types": ["fact"],
+        "mode": "audit",
+    }
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    body = {"request": req | {"plan_hash": pre.json()["data"]["plan_hash"]}, "max_batches": 5}
+    r = client.post(f"{path}:generate-ai-batch", json=body)
+    assert r.status_code == 202, r.text
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{r.json()['data']['job_id']}").json()["data"]
+    assert job["status"] == "succeeded", job["error"]
+    assert sorted(called) == sorted(ids)
+    assert all(c["review_status"] == "draft" for c in client.get(f"{path}/cases").json()["data"])

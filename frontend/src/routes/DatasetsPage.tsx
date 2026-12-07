@@ -473,10 +473,10 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
     {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 원문 구간 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>
       {checked.budget.paid && <label className="checkbox"><input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} />표시된 API로 자료·목적·평가 기준을 전송하고 예상 비용을 확인했어요.</label>}
     </Card>}
-    {checked && mode === "generate" && !reuseCovered && <Card title="자료 자동 배치 생성">
+    {checked && !reuseCovered && targets.length === 0 && <Card title={mode==="generate"?"자료 자동 배치 생성":mode==="audit"?"미검수 문항 자동 품질 검토":"미검수 문항 자동 정답 보완"}>
       <TextField id="ai-max-batches" label="최대 배치 수 (1~100)" type="number" min={1} max={100} value={maxBatches} onChange={(e)=>{setMaxBatches(Number(e.target.value));setBatchConfirm(false);}} />
       {checked.budget.paid && <TextField id="ai-batch-cost" label="전체 자동 호출 비용 상한 (원)" type="number" min={0} value={maxCost} onChange={(e)=>{setMaxCost(Number(e.target.value));setBatchConfirm(false);}} />}
-      <p className="field__hint">한 배치 최대 {count}문항·16청크. 선택 자료의 미사용 청크 또는 배치/비용 한도까지 반복해요. 실제 생성 수는 검증 탈락에 따라 달라져요.</p>
+      <p className="field__hint">{mode==="generate"?`한 배치 최대 ${count}문항·16원문 구간. 미사용 구간 또는 배치/비용 한도까지 반복해요.`:`최대 ${Math.min(count,8)*maxBatches}개 미검수 문항을 접수 시 고정해 한 번씩 처리해요. 실제 검토 결과는 AI 추정이며 자동 승인하지 않아요.`} 실제 처리 수는 검증 탈락에 따라 달라져요.</p>
       <label className="checkbox"><input type="checkbox" checked={batchConfirm} onChange={(e)=>setBatchConfirm(e.target.checked)} />선택 자료 범위와 최대 배치·비용 한도 내 반복 호출을 확인했어요.</label>
       <Button disabled={busy || !batchConfirm || !Number.isInteger(maxBatches) || maxBatches<1 || maxBatches>100 || (checked.budget.paid && (!confirm || maxCost<=0 || maxCost<checked.budget.estimate))} onClick={()=>batch.mutate()}>자동 배치 시작</Button>
     </Card>}
