@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
 from ..runtime.chunking import BlockSpan, ChunkConfig, chunk
-from ..storage.files import FileStore
+from ..storage.files import FileStore, StorageError
 from ..storage.models_data import Chunk, Document, DocumentRevision, Job, QualityIssue, Snapshot
 from . import jobs, similarity
 from .projects import get_project
@@ -305,15 +305,28 @@ def provenance_hash(entries: list[str], cfg_hash: str) -> str:
 
 
 def _revision_fingerprint(s: Session, files: FileStore, rev: DocumentRevision, cfg_hash: str) -> str:
-    chunks = s.scalars(
-        select(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == cfg_hash).order_by(Chunk.seq)
+    chunks = list(
+        s.scalars(select(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == cfg_hash).order_by(Chunk.seq))
     )
+    text = read_text(files, rev.project_id, rev.id)
+    blocks = read_blocks(files, rev.project_id, rev.id)
+    for c in chunks:
+        if (
+            not 0 <= c.char_start <= c.char_end <= len(text)
+            or text[c.char_start : c.char_end] != c.text
+            or hashlib.sha256(c.text.encode()).hexdigest() != c.content_hash
+        ):
+            raise ValueError("chunk source span")
+    for block in blocks:
+        loc = block["locator"]
+        if loc["document_id"] != rev.document_id or loc["revision_id"] != rev.id or loc.get("page") != block.get("page"):
+            raise ValueError("block scope")
     return revision_provenance(
         rev.sha256,
         rev.parser,
         rev.parse_options or {},
-        read_text(files, rev.project_id, rev.id),
-        read_blocks(files, rev.project_id, rev.id),
+        text,
+        blocks,
         [
             {
                 "seq": c.seq,
@@ -340,7 +353,7 @@ def verify_provenance(s: Session, files: FileStore, snap: Snapshot) -> None:
             entries.append(_revision_fingerprint(s, files, rev, snap.chunk_config_hash))
         if provenance_hash(entries, snap.chunk_config_hash) != snap.provenance_hash:
             raise ValueError("provenance mismatch")
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, StorageError) as exc:
         raise DomainError(
             "SOURCE_INTEGRITY", "스냅샷의 파싱 근거가 변경됐어요. 새 리비전을 만드세요", status_code=409
         ) from exc
