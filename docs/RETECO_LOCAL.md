@@ -56,3 +56,33 @@ uv run --no-sync python -m rag_studio.runtime.reteco_local --data C:\dev\reteco_
 - 대표 실제 데이터 CI에서 1a→1b 및 2a current→history 색인 재사용과
   독립 공식 scorer 검증을 수행한다. 전체 규모 속도 향상은 별도 실측 필요.
 - 도메인 자동 재개, CI 장기 캐시, FAST/STANDARD/FULL 범용 평가 정책은 후속 작업.
+
+## STEP 28: 평가 범위와 중단 후 재개
+
+```powershell
+# FAST: 네트워크·모델 호출 없는 RETECO 및 맥락/시간 추론 회귀
+uv run --no-sync python scripts/reteco_validate.py --scope fast --out dist\fast-01
+# STANDARD: IOTA/Drones 실제 공개 자료와 공식 scorer 대조
+uv run --no-sync python scripts/reteco_validate.py --scope standard --data C:\dev\reteco_downloads --official C:\dev\RETECO --out dist\standard-01 --cache C:\dev\reteco_index --workers 2
+# FULL: 13 TEMPO + 11 RECOR 도메인
+uv run --no-sync python scripts/reteco_validate.py --scope full --data C:\dev\reteco_downloads --official C:\dev\RETECO --out dist\full-01 --cache C:\dev\reteco_index --workers 2
+# 동일 명령에 --resume 추가: 완료 도메인 재사용, 공식 scorer 다시 대조
+uv run --no-sync python scripts/reteco_validate.py --scope full --data C:\dev\reteco_downloads --official C:\dev\RETECO --out dist\full-01 --cache C:\dev\reteco_index --workers 2 --resume
+```
+
+- 원본 다운로드는 데이터셋 commit SHA별 디렉터리에서 Hugging Face의
+  파일 재사용 기능을 이용한다. --revision으로 정확한 SHA를 지정할 수 있다.
+  대표 데이터 CI는 동일 revision 캐시를 사용하며 전체 자료는 CI 장기 캐시에 넣지 않는다.
+- 재개 시 이전 summary의 데이터셋 revision 및 공식 scorer Git commit이 일치해야 한다.
+  필요한 경우 공식 저장소를 이전 commit으로 checkout한다.
+- 로컬 report의 평가 조건·입력 SHA·SQLite 및 scorer 버전이 일치해야 한다.
+  완료된 TREC 파일의 SHA가 일치하면 건너뛰고 손상/누락이면 해당 도메인 재실행.
+  원본 또는 설정 변경 시 새로운 출력 폴더를 사용한다.
+- 실행 중 다른 프로세스의 동일 출력 경로 사용을 차단한다.
+  강제 종료로 .evaluation.lock 또는 .validation.lock이 남으면 실제 프로세스가
+  종료됐는지 확인 후에만 삭제한다. report 생성 전 중단된 빈 case 디렉터리는
+  확인 후 제거하고 재개한다. 체크포인트는 신뢰하는 로컬 경로에서만 사용한다.
+- GitHub Actions 실행 간 체크포인트 자동 복원은 아직 지원하지 않는다.
+  대표 CI에 raw TREC와 report를 업로드하며 full은 별도 실행한다.
+- FAST는 대표 회귀 테스트이지 전체 일반 CI의 대체가 아니다. 코드 변경 영향의 자동
+  판정·범용 RAG 그래프 실행기·ETA는 후속 작업이다.

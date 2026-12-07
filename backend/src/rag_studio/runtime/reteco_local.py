@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib
+import importlib.metadata
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -108,6 +110,12 @@ def search(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, f
     ]
 
 
+def _checkpoint_hash(row: dict[str, Any]) -> str:
+    payload = {k: v for k, v in row.items() if k != "checkpoint_sha256"}
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -179,6 +187,45 @@ def run_release(
     top_k: int = 100,
     cache: Path | None = None,
     workers: int = 1,
+    resume: bool = False,
+) -> dict[str, Any]:
+    if resume:
+        if not (out / "report.json").is_file():
+            raise ValueError("resume requires an existing report")
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+    lock_path = out / ".evaluation.lock"
+    with lock_path.open("x", encoding="utf-8") as lock:
+        lock.write("active evaluation; remove only after confirming the process has stopped")
+    try:
+        return _run_release(
+            data,
+            out,
+            subtrack,
+            split,
+            domains=domains,
+            history=history,
+            top_k=top_k,
+            cache=cache,
+            workers=workers,
+            resume=resume,
+        )
+    finally:
+        lock_path.unlink()
+
+
+def _run_release(
+    data: Path,
+    out: Path,
+    subtrack: str,
+    split: str,
+    *,
+    domains: list[str] | None = None,
+    history: bool = False,
+    top_k: int = 100,
+    cache: Path | None = None,
+    workers: int = 1,
+    resume: bool = False,
 ) -> dict[str, Any]:
     if subtrack not in TRACKS or split not in ("train", "dev") or not 10 <= top_k <= 1000:
         raise ValueError("invalid subtrack, split or top_k")
@@ -194,9 +241,13 @@ def run_release(
         raise ValueError("domains must be unique and present in the release")
     scorer = importlib.import_module("pytrec_eval")
     scorer_lock = Lock()
-    out.mkdir(parents=True, exist_ok=False)
     report: dict[str, Any] = {
         "status": "running",
+        "checkpoint_schema": 2,
+        "retrieval_code_sha256": _file_hash(Path(__file__)),
+        "scoring_code_sha256": _file_hash(Path(__file__).parent.parent / "application" / "official_scorer.py"),
+        "index_schema": INDEX_SCHEMA,
+        "scorer_version": importlib.metadata.version("pytrec-eval-terrier"),
         "scope": "local_release_files",
         "retriever": "sqlite_fts5_porter_unicode61",
         "official_baseline": False,
@@ -215,19 +266,49 @@ def run_release(
         "available_domains": available,
         "per_domain": {},
     }
+
+    def inputs(domain: str) -> tuple[Path, Path, Path]:
+        folder = root / domain
+        return (
+            folder / "documents.jsonl",
+            folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}",
+            folder / f"{qrels_key}_{split}.txt",
+        )
+
+    input_hashes = {d: {p.name: _file_hash(p) for p in inputs(d)} for d in selected}
+    report["input_sha256"] = input_hashes
     report_path = out / "report.json"
+    if resume:
+        prior = json.loads(report_path.read_text(encoding="utf-8"))
+        mutable = {"status", "per_domain", "workers", "index_cache_enabled"}
+        if any(prior.get(key) != value for key, value in report.items() if key not in mutable):
+            raise ValueError("resume configuration or source files changed; use a new output directory")
+        for domain, row in prior["per_domain"].items():
+            if domain not in selected or row.get("input_sha256") != input_hashes[domain]:
+                raise ValueError("invalid checkpoint domain or input digest")
+            path = out / track / domain / f"run_{subtrack}_{split}.trec"
+            score = row.get("ndcg_cut_10")
+            if (
+                path.is_file()
+                and _file_hash(path) == row.get("run_sha256")
+                and row.get("checkpoint_sha256") == _checkpoint_hash(row)
+                and isinstance(score, (int, float))
+                and math.isfinite(score)
+                and 0 <= score <= 1
+            ):
+                report["per_domain"][domain] = row
+    report["resumed_domains"] = sorted(report["per_domain"])
+    report["domain_errors"] = {}
     _write_json(report_path, report)
 
     def evaluate_domain(domain: str) -> dict[str, Any]:
         started = time.perf_counter()
-        folder = root / domain
-        corpus = folder / "documents.jsonl"
-        task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
-        qrels_file = folder / f"{qrels_key}_{split}.txt"
-        hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
+        corpus, task_file, qrels_file = inputs(domain)
+        hashes = input_hashes[domain]
         target = out / track / domain
-        target.mkdir(parents=True)
-        run_path = target / f"run_{subtrack}_{split}.trec"
+        target.mkdir(parents=True, exist_ok=resume)
+        final_path = target / f"run_{subtrack}_{split}.trec"
+        run_path = final_path.with_suffix(".tmp")
         seen: set[str] = set()
         index_started = time.perf_counter()
         with open_index(corpus, id_key, hashes[corpus.name], cache, out) as (conn, ids, reused):
@@ -256,7 +337,8 @@ def run_release(
         with scorer_lock:
             evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
         score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
-        return {
+        run_path.replace(final_path)
+        row: dict[str, Any] = {
             "documents": len(ids),
             "index_reused": reused,
             "index_seconds": round(index_seconds, 3),
@@ -266,18 +348,29 @@ def run_release(
             "ndcg_cut_10": score_value,
             "warnings": warnings,
             "input_sha256": hashes,
-            "run_sha256": _file_hash(run_path),
+            "run_sha256": _file_hash(final_path),
             "seconds": round(time.perf_counter() - started, 3),
         }
+        row["checkpoint_sha256"] = _checkpoint_hash(row)
+        return row
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            pending = {pool.submit(evaluate_domain, domain): domain for domain in selected}
+            pending = {
+                pool.submit(evaluate_domain, domain): domain
+                for domain in selected
+                if domain not in report["per_domain"]
+            }
             for future in as_completed(pending):
                 domain = pending[future]
-                report["per_domain"][domain] = future.result()
+                try:
+                    report["per_domain"][domain] = future.result()
+                except Exception as exc:
+                    report["domain_errors"][domain] = f"{type(exc).__name__}: {exc}"
                 _write_json(report_path, report)
                 print(f"completed {len(report['per_domain'])}/{len(selected)}: {domain}", file=sys.stderr, flush=True)
+        if report["domain_errors"]:
+            raise ValueError(f"domain evaluation failed: {report['domain_errors']}")
         report["per_domain"] = {d: report["per_domain"][d] for d in selected}
         report["macro_ndcg_cut_10"] = mean(d["ndcg_cut_10"] for d in report["per_domain"].values())
         report["status"] = "completed"
@@ -293,7 +386,7 @@ def run_release(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True, help="new output folder")
+    parser.add_argument("--out", type=Path, required=True, help="new output folder, or existing with --resume")
     parser.add_argument("--subtrack", choices=sorted(TRACKS), required=True)
     parser.add_argument("--split", choices=("train", "dev"), default="dev")
     parser.add_argument("--domains", nargs="+")
@@ -301,6 +394,7 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=100)
     parser.add_argument("--cache", type=Path, help="trusted local persistent index directory")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     report = run_release(
         args.data,
@@ -312,6 +406,7 @@ def main() -> None:
         top_k=args.top_k,
         cache=args.cache,
         workers=args.workers,
+        resume=args.resume,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

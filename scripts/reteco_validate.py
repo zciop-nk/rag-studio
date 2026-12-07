@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -24,7 +25,9 @@ CASES = (
 
 
 def save(path: Path, value: dict[str, Any]) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
 
 
 def compare(local: dict[str, Any], official: dict[str, Any]) -> None:
@@ -44,20 +47,62 @@ def compare(local: dict[str, Any], official: dict[str, Any]) -> None:
 
 
 def validate(
-    scope: str, data: Path, official: Path, out: Path, cache: Path | None = None, workers: int = 1
+    scope: str,
+    data: Path,
+    official: Path,
+    out: Path,
+    cache: Path | None = None,
+    workers: int = 1,
+    *,
+    revision: str | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
-    out.mkdir(parents=True, exist_ok=False)
-    report: dict[str, Any] = {"status": "running", "scope": scope, "results": []}
+    if resume:
+        if not (out / "summary.json").is_file():
+            raise ValueError("resume requires summary.json")
+    else:
+        out.mkdir(parents=True, exist_ok=False)
+    lock_path = out / ".validation.lock"
+    with lock_path.open("x", encoding="utf-8") as lock:
+        lock.write("active validation; remove only after confirming process stopped")
+    try:
+        return _validate(scope, data, official, out, cache, workers, revision=revision, resume=resume)
+    finally:
+        lock_path.unlink()
+
+
+def _validate(
+    scope: str,
+    data: Path,
+    official: Path,
+    out: Path,
+    cache: Path | None,
+    workers: int,
+    *,
+    revision: str | None,
+    resume: bool,
+) -> dict[str, Any]:
     target = out / "summary.json"
+    prior = json.loads(target.read_text(encoding="utf-8")) if resume else {}
+    resolved = revision or prior.get("dataset_revision") or HfApi().dataset_info(DATASET, token=False).sha
+    if not isinstance(resolved, str) or len(resolved) != 40 or any(c not in "0123456789abcdef" for c in resolved):
+        raise ValueError("dataset revision must be an exact commit SHA")
+    official_commit = subprocess.check_output(["git", "-C", str(official), "rev-parse", "HEAD"], text=True).strip()
+    scorer_path = official / "starter_kit/score_runs.py"
+    with scorer_path.open("rb") as stream:
+        scorer_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    identity = {
+        "scope": scope,
+        "dataset_revision": resolved,
+        "official_commit": official_commit,
+        "official_scorer_sha256": scorer_sha,
+    }
+    if resume and any(prior.get(key) != value for key, value in identity.items()):
+        raise ValueError("resume scope or revision changed")
+    report: dict[str, Any] = {"status": "running", **identity, "results": []}
     save(target, report)
     try:
-        info = HfApi().dataset_info(DATASET, token=False)
-        if not info.sha:
-            raise ValueError("dataset revision is not resolved")
-        report["dataset_revision"] = info.sha
-        report["official_commit"] = subprocess.check_output(
-            ["git", "-C", str(official), "rev-parse", "HEAD"], text=True
-        ).strip()
+        data = data / resolved
         patterns = (
             ["track1_tempo/iota/*", "track2_recor/drones/*"]
             if scope == "representative"
@@ -66,7 +111,7 @@ def validate(
         snapshot_download(
             repo_id=DATASET,
             repo_type="dataset",
-            revision=info.sha,
+            revision=resolved,
             local_dir=data,
             allow_patterns=patterns,
             token=False,
@@ -79,7 +124,15 @@ def validate(
             run_dir = out / f"{subtrack}-{'history' if history else 'current'}"
             domains = [domain] if scope == "representative" else None
             local = run_release(
-                data, run_dir, subtrack, "dev", domains=domains, history=history, cache=cache, workers=workers
+                data,
+                run_dir,
+                subtrack,
+                "dev",
+                domains=domains,
+                history=history,
+                cache=cache,
+                workers=workers,
+                resume=resume and run_dir.exists(),
             )
             cmd = [
                 sys.executable,
@@ -107,6 +160,7 @@ def validate(
                 "topics": sum(d["topics"] for d in local["per_domain"].values()),
                 "ndcg_at_10": local["macro_ndcg_cut_10"],
                 "scorer_parity": True,
+                "resumed_domains": len(local["resumed_domains"]),
                 "index_reused": sum(d["index_reused"] for d in local["per_domain"].values()),
                 "index_seconds": sum(d["index_seconds"] for d in local["per_domain"].values()),
                 "search_seconds": sum(d["search_seconds"] for d in local["per_domain"].values()),
@@ -126,14 +180,45 @@ def validate(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--scope", choices=("representative", "full"), default="representative")
-    ap.add_argument("--data", type=Path, required=True)
-    ap.add_argument("--official", type=Path, required=True)
+    ap.add_argument("--scope", choices=("fast", "representative", "standard", "full"), default="representative")
+    ap.add_argument("--data", type=Path)
+    ap.add_argument("--official", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cache", type=Path, help="trusted local persistent index directory")
     ap.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    ap.add_argument("--revision", help="exact public dataset commit SHA")
+    ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
-    validate(args.scope, args.data, args.official, args.out, args.cache, args.workers)
+    if args.scope == "fast":
+        if args.resume:
+            ap.error("fast mode does not use checkpoints")
+        args.out.mkdir(parents=True, exist_ok=False)
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "tests/backend/unit/test_reteco_local.py",
+                "tests/backend/unit/test_reasoning.py",
+                "-q",
+            ],
+            check=False,
+        )
+        save(args.out / "summary.json", {"scope": "fast", "exit_code": result.returncode})
+        raise SystemExit(result.returncode)
+    if args.data is None or args.official is None:
+        ap.error("--data and --official are required for public data evaluation")
+    scope = "representative" if args.scope == "standard" else args.scope
+    validate(
+        scope,
+        args.data,
+        args.official,
+        args.out,
+        args.cache,
+        args.workers,
+        revision=args.revision,
+        resume=args.resume,
+    )
 
 
 if __name__ == "__main__":
