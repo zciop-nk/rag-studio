@@ -1,0 +1,49 @@
+name: RETECO real public release validation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reteco-real.yml'
+      - 'scripts/reteco_validate.py'
+      - 'backend/src/rag_studio/runtime/reteco_local.py'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Representative domains or full public dev release'
+        type: choice
+        options: [representative, full]
+        default: representative
+permissions:
+  contents: read
+concurrency:
+  group: reteco-real-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  public-dev:
+    name: Public RETECO dev, independent scorer parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Fetch official public scorer
+        run: git clone --depth 1 https://github.com/DataScienceUIBK/RETECO.git "$RUNNER_TEMP/reteco-official"
+      - name: Download public data and compare
+        env:
+          RS_SCOPE: ${{ inputs.scope || 'representative' }}
+        run: |
+          uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-real-public-dev
+          path: |
+            dist/reteco-real/summary.json
+            dist/reteco-real/**/report.json
+            dist/reteco-real/**/official.json
