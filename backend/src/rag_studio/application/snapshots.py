@@ -269,6 +269,89 @@ def snapshot_hash(entries: list[tuple[str, list[str]]], cfg_hash: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+
+def revision_provenance(
+    source_sha: str,
+    parser: str | None,
+    options: dict[str, Any],
+    text: str,
+    blocks: list[dict[str, Any]],
+    chunks: list[dict[str, Any]],
+) -> str:
+    """파일 복원 시 변경되는 내부 ID를 제외한 실제 원문/파싱/위치 지문."""
+    payload = {
+        "v": 1,
+        "source": source_sha,
+        "parser": parser,
+        "options": options,
+        "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "blocks": [
+            {
+                "text": b["text"],
+                "kind": b["kind"],
+                "page": b.get("page"),
+                "meta": b.get("meta"),
+                "span": [b["locator"]["char_start"], b["locator"]["char_end"]],
+            }
+            for b in blocks
+        ],
+        "chunks": [
+            {k: c[k] for k in ("seq", "page", "char_start", "char_end", "content_hash")}
+            for c in chunks
+        ],
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def provenance_hash(entries: list[str], cfg_hash: str) -> str:
+    payload = json.dumps({"v": 1, "cfg": cfg_hash, "revisions": sorted(entries)}, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _revision_fingerprint(s: Session, files: FileStore, rev: DocumentRevision, cfg_hash: str) -> str:
+    chunks = s.scalars(
+        select(Chunk)
+        .where(Chunk.revision_id == rev.id, Chunk.config_hash == cfg_hash)
+        .order_by(Chunk.seq)
+    )
+    return revision_provenance(
+        rev.sha256,
+        rev.parser,
+        rev.parse_options or {},
+        read_text(files, rev.project_id, rev.id),
+        read_blocks(files, rev.project_id, rev.id),
+        [
+            {
+                "seq": c.seq,
+                "page": c.page,
+                "char_start": c.char_start,
+                "char_end": c.char_end,
+                "content_hash": c.content_hash,
+            }
+            for c in chunks
+        ],
+    )
+
+
+def verify_provenance(s: Session, files: FileStore, snap: Snapshot) -> None:
+    """과거 스냅샷은 미검증으로 유지. 신규 스냅샷의 색인 생성 전 지문을 확인한다."""
+    if snap.provenance_hash is None:
+        return
+    entries = []
+    try:
+        for rid in snap.revision_ids:
+            rev = s.get(DocumentRevision, rid)
+            if rev is None or rev.project_id != snap.project_id:
+                raise ValueError("revision scope")
+            entries.append(_revision_fingerprint(s, files, rev, snap.chunk_config_hash))
+        if provenance_hash(entries, snap.chunk_config_hash) != snap.provenance_hash:
+            raise ValueError("provenance mismatch")
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise DomainError(
+            "SOURCE_INTEGRITY", "스냅샷의 파싱 근거가 변경됐어요. 새 리비전을 만드세요", status_code=409
+        ) from exc
+
+
 def request_snapshot(
     s: Session,
     pid: str,
@@ -322,6 +405,7 @@ def _create_snapshot(ctx: jobs.JobContext) -> None:
     included: list[str] = []
     excluded: list[dict[str, Any]] = []
     entries: list[tuple[str, list[str]]] = []
+    provenance: list[str] = []
     total = 0
     for rid in ctx.items(ctx.params["revision_ids"]):
         with ctx.db.session() as s:
@@ -347,6 +431,7 @@ def _create_snapshot(ctx: jobs.JobContext) -> None:
                 )
             )
             entries.append((rev.sha256, hashes))
+            provenance.append(_revision_fingerprint(s, files, rev, cfg.hash()))
             included.append(rid)
     if not included:
         raise DomainError(
@@ -366,6 +451,7 @@ def _create_snapshot(ctx: jobs.JobContext) -> None:
                 chunk_config=json.loads(cfg.canonical()),
                 chunk_config_hash=cfg.hash(),
                 content_hash=snapshot_hash(entries, cfg.hash()),
+                provenance_hash=provenance_hash(provenance, cfg.hash()),
                 chunk_count=total,
                 excluded=excluded,
                 job_id=ctx.job_id,
@@ -389,6 +475,7 @@ def snapshot_out(sn: Snapshot) -> dict[str, Any]:
         "chunk_config": sn.chunk_config,
         "chunk_config_hash": sn.chunk_config_hash,
         "content_hash": sn.content_hash,
+        "provenance_hash": sn.provenance_hash,
         "chunk_count": sn.chunk_count,
         "excluded": sn.excluded,
         "job_id": sn.job_id,
