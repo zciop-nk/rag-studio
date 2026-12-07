@@ -66,14 +66,36 @@ class CaseTrace:
     citations: Sequence[Locator] = ()
     evidence: Sequence[Locator] = ()  # 생성 입력(근거)
     notes: dict[str, Any] = field(default_factory=dict)
+    edges: Sequence[tuple[str, str]] = ()  # 실제 버전의 DAG 연결
 
 
 def _rank(cands: Sequence[Locator], g: Locator) -> int | None:
     return next((i for i, c in enumerate(cands, 1) if g.matches(c)), None)
 
 
+def _graph_loss(t: CaseTrace, ranks: dict[str, int | None]) -> StageView | None:
+    """최종 선택 후보의 조상 노드에서 실제 연결된 후보 손실만 찾는다."""
+    if not t.edges or not t.stages:
+        return None
+    by_id = {st.name.split(":", 1)[0]: st for st in t.stages if st.type != "selected_candidates"}
+    target = t.stages[-1].name.split(":", 1)[0]
+    ancestors = {target}
+    while True:
+        expanded = ancestors | {a for a, b in t.edges if b in ancestors}
+        if expanded == ancestors:
+            break
+        ancestors = expanded
+    losses = []
+    for a, b in t.edges:
+        if a in by_id and b in by_id and b in ancestors:
+            parent, child = by_id[a], by_id[b]
+            if ranks[parent.name] is not None and ranks[child.name] is None:
+                losses.append(child)
+    return next((st for st in reversed(t.stages) if st in losses), None)
+
+
 def gold_verdicts(t: CaseTrace) -> list[dict[str, Any]]:
-    """gold마다 단계별 순위와 판정. lost_at = 처음 빠진 단계."""
+    """gold마다 단계별 순위와 판정. DAG가 있으면 실제 연결의 손실만 진단한다."""
     out = []
     final = t.stages[-1].candidates if t.stages else []
     for gi, g in enumerate(t.gold):
@@ -86,11 +108,10 @@ def gold_verdicts(t: CaseTrace) -> list[dict[str, Any]]:
                 v["verdict"] = "rank_low"
         else:
             observed = [i for i, st in enumerate(t.stages) if ranks[st.name] is not None]
-            if not observed:
+            lost = _graph_loss(t, ranks) if t.edges else t.stages[observed[-1] + 1] if observed else None
+            if lost is None:
                 v["verdict"] = "retrieval_miss"
             else:
-                # 마지막으로 관측된 뒤의 탈락만 가설로 사용한다. 선행 분기의 일시 누락은 제외한다.
-                lost = t.stages[observed[-1] + 1]
                 v["lost_at"] = lost.name
                 v["verdict"] = (
                     "filter_drop"
