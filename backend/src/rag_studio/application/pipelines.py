@@ -77,6 +77,12 @@ def _embedder(name: str) -> Embedder:
     return get_embedder(name)
 
 
+def local_embedding_revision() -> str | None:
+    # 자동 비교에서는 설치·해시 검증이 끝난 모델만 사용한다.
+    meta = model_library.installed(_model_root, verify=True) if _model_root is not None else None
+    return str(meta["revision"]) if meta else None
+
+
 def embedder_factory(name: str) -> Embedder:
     try:
         return _embedder(name)

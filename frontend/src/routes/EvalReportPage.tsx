@@ -355,19 +355,20 @@ function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:st
   const navigate=useNavigate();
   const [version,setVersion]=useState(target);
   const [confirmed,setConfirmed]=useState(false);
+  const [strategy,setStrategy]=useState("parameter");
   const versions=useQuery({queryKey:["versions",pid],queryFn:()=>api.get<{id:string;seq:number;note?:string}[]>(`/projects/${pid}/pipelines/default/versions`)});
   const request={repeat_of:eid,version_id:version,confirm_cost:confirmed};
   const pf=useMutation({mutationFn:()=>api.post<import("../api/client").PreflightInfo>(`/projects/${pid}/evaluations:preflight`,request)});
   const run=useMutation({mutationFn:()=>api.post<{evaluation_id:string}>(`/projects/${pid}/evaluations`,request),onSuccess:r=>navigate(`/projects/${pid}/evaluations/${r.evaluation_id}`)});
-  const preview=useMutation({mutationFn:()=>api.get<{plan_hash:string;node:string;parameter:string;candidates:{label:string}[]}>(`/projects/${pid}/evaluations/${eid}/improvement`)});
-  const compare=useMutation({mutationFn:()=>api.post<{experiment_id:string}>(`/projects/${pid}/evaluations/${eid}/improvement`,{confirmed:true,plan_hash:preview.data?.plan_hash}),onSuccess:r=>navigate(`/projects/${pid}/experiments/${r.experiment_id}`)});
+  const preview=useMutation({mutationFn:()=>api.get<{plan_hash:string;node:string;parameter:string;candidates:{label:string}[]}>(`/projects/${pid}/evaluations/${eid}/improvement?strategy=${strategy}`)});
+  const compare=useMutation({mutationFn:()=>api.post<{experiment_id:string}>(`/projects/${pid}/evaluations/${eid}/improvement`,{confirmed:true,plan_hash:preview.data?.plan_hash,strategy}),onSuccess:r=>navigate(`/projects/${pid}/experiments/${r.experiment_id}`)});
   return <Card title="같은 DEV로 다시 평가 및 개선 실험">
     <p className="field__hint">잠긴 DEV 평가셋의 문항·자료·K·지표·모드·제한·판정 조건을 유지하고 RAG 버전만 선택해요. 조건이 다르면 차단해요.</p>
     <SelectField id="repeat-version" label="비교할 RAG 버전" value={version} options={(versions.data??[]).map(v=>({value:v.id,label:`v${v.seq} ${v.note??""}`}))} onChange={e=>{setVersion(e.target.value);pf.reset();setConfirmed(false);}} />
     <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);pf.reset();}}/>외부 전송과 비용이 필요한 경우 실행 전 확인</label>
     <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>
     {pf.data&&<><p>예상 비용 {pf.data.est_cost??"미측정"}원 · {pf.data.eligible_counts.total}문항</p>{pf.data.blockers.map(b=><Notice key={b.code} tone="warn">{b.message}</Notice>)}<Button disabled={!!pf.data.blockers.length||run.isPending} onClick={()=>run.mutate()}>재평가 실행</Button></>}
-    {(mode==="retrieve"||mode==="answer")&&<><Button disabled={preview.isPending||compare.isPending} onClick={()=>preview.mutate()}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}<Button disabled={compare.isPending} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
+    {(mode==="retrieve"||mode==="answer")&&<><SelectField id="improvement-strategy" label="비교 전략" value={strategy} options={[{value:"parameter",label:"실패 기반 숫자 설정"},{value:"architecture",label:"검색 구조 변경"},{value:"embedding",label:"설치된 임베딩 비교"}]} onChange={e=>{setStrategy(e.target.value);preview.reset();}}/><p className="field__hint">같은 원문·DEV·K를 유지해요. 임베딩 비교는 설치된 E5와 테스트용 hash에 한정해요.</p><Button disabled={preview.isPending||compare.isPending} onClick={()=>preview.mutate()}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}<Button disabled={compare.isPending} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
     {[pf.error,run.error,preview.error,compare.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
   </Card>;
 }

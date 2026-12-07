@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
-from ..runtime import design_advisor
+from ..runtime import design_advisor, improvement_graph
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
 from . import budget, datasets, evaluations, experiments, jobs, pipelines
@@ -245,8 +245,9 @@ def recommend(
 
 
 def _local_only(raw: dict[str, Any]) -> bool:
-    return not any(
-        n["type"] == "index.dense" and n["params"].get("embedder", "onnx.e5_small_q8") != "hash" for n in raw["nodes"]
+    models = {n["params"].get("embedder", "onnx.e5_small_q8") for n in raw["nodes"] if n["type"] == "index.dense"}
+    return models <= {"hash"} or (
+        models <= {"hash", "onnx.e5_small_q8"} and pipelines.local_embedding_revision() is not None
     )
 
 
@@ -380,6 +381,7 @@ def prepare_experiment(
             "version_ids": vids,
             "index_job_ids": index_job_ids,
             "approved_providers": approved_providers,
+            "embedding_revision": pipelines.local_embedding_revision(),
         },
     )
     return {"experiment_id": e.id, "job_id": job.id, "version_ids": vids}
@@ -393,6 +395,9 @@ def compare_job(ctx: jobs.JobContext) -> None:
             dependency = s.get(Job, jid)
             if dependency is None or dependency.project_id != ctx.project_id or dependency.status != "succeeded":
                 raise DomainError("INDEX_PREPARATION_FAILED", "선행 색인 작업에 실패했어요 — 새 비교 실험을 시작하세요")
+    revision = ctx.params.get("embedding_revision")
+    if revision and pipelines.local_embedding_revision() != revision:
+        raise DomainError("MODEL_CHANGED", "승인한 임베딩 모델 리비전이 변경됐어요", status_code=409)
     eid = ctx.params["experiment_id"]
     for vid in ctx.items(ctx.params["version_ids"]):
         with ctx.db.session() as s:
@@ -404,7 +409,7 @@ def compare_job(ctx: jobs.JobContext) -> None:
                 experiments.add_candidate(s, ctx.project_id, eid, vid)
 
 
-def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
+def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "parameter") -> dict[str, Any]:
     ev = evaluations.get_evaluation(s, pid, eid)
     d = datasets.get_dataset(s, pid, ev.dataset_id)
     if (
@@ -435,6 +440,43 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
             for m in ("answer_exact_match", "answer_char_f1", "abstention_accuracy")
         )
     )
+    if strategy not in ("parameter", "architecture", "embedding"):
+        raise DomainError("VALIDATION_ERROR", "지원하지 않는 개선 전략이에요", status_code=422)
+    if strategy != "parameter":
+        candidates = [{"label": "기존 구성", "spec": v.spec}]
+        if strategy == "architecture":
+            candidates.extend(improvement_graph.variants(v.spec, ev.k))
+        else:
+            if pipelines.local_embedding_revision() is None:
+                raise DomainError("MODEL_UNAVAILABLE", "모델 라이브러리에서 E5 모델을 먼저 설치하세요", status_code=422)
+            for node in v.spec["nodes"]:
+                if node["type"] != "index.dense":
+                    continue
+                raw = copy.deepcopy(v.spec)
+                changed = next(n for n in raw["nodes"] if n["id"] == node["id"])
+                current = node["params"].get("embedder", "onnx.e5_small_q8")
+                changed["params"]["embedder"] = "onnx.e5_small_q8" if current == "hash" else "hash"
+                candidates.append({"label": f"{node['id']} → {changed['params']['embedder']}", "spec": raw})
+                break
+        if len(candidates) < 2:
+            raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 구성 후보가 없어요", status_code=422)
+        plan = {
+            "evaluation_id": eid,
+            "dataset_id": d.id,
+            "snapshot_id": ev.snapshot_id,
+            "k": ev.k,
+            "mode": ev.mode,
+            "metrics": ev.metrics,
+            "limits": ev.limits,
+            "node": "RAG",
+            "parameter": strategy,
+            "strategy": strategy,
+            "approved_providers": approved_providers,
+            "embedding_revision": pipelines.local_embedding_revision(),
+            "reason": "동일 DEV에서 구성 가설 비교",
+            "candidates": candidates,
+        }
+        return _with_plan_hash(plan)
     choices: list[tuple[dict[str, Any], tuple[str, ...]]] = []
     if answer_problem:
         choices.extend(
@@ -478,16 +520,23 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "parameter": param,
                 "current": current,
                 "approved_providers": approved_providers,
+                "strategy": strategy,
                 "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
                 "candidates": candidates,
             }
-            digest = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            return {**plan, "plan_hash": digest}
+            return _with_plan_hash(plan)
     raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 숫자 설정이 없어요", status_code=422)
 
 
-def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str) -> dict[str, Any]:
-    plan = improvement_preview(s, pid, eid)
+def _with_plan_hash(plan: dict[str, Any]) -> dict[str, Any]:
+    digest = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {**plan, "plan_hash": digest}
+
+
+def improvement_submit(
+    s: Session, pid: str, eid: str, plan_hash: str, strategy: str = "parameter"
+) -> dict[str, Any]:
+    plan = improvement_preview(s, pid, eid, strategy)
     if plan_hash != plan["plan_hash"]:
         raise DomainError("CONDITION_MISMATCH", "개선 계획이 변경됐어요. 다시 확인하세요", status_code=409)
     return prepare_experiment(

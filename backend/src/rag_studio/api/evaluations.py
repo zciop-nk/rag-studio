@@ -94,12 +94,16 @@ def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) ->
 
 
 @router.get("/projects/{pid}/evaluations/{eid}/improvement")
-def improvement_preview(pid: str, eid: str, s: DB) -> dict[str, Any]:
-    return {"data": learning.improvement_preview(s, pid, eid)}
+def improvement_preview(pid: str, eid: str, s: DB, strategy: str = "parameter") -> dict[str, Any]:
+    return {"data": learning.improvement_preview(s, pid, eid, strategy)}
 
 
 @router.post("/projects/{pid}/evaluations/{eid}/improvement", status_code=202)
 def improvement_submit(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
     if body.get("confirmed") is not True:
         raise DomainError("CONFIRM_REQUIRED", "비교할 설정을 먼저 확인하세요", status_code=422)
-    return {"data": learning.improvement_submit(s, pid, eid, str(body.get("plan_hash", "")))}
+    return {
+        "data": learning.improvement_submit(
+            s, pid, eid, str(body.get("plan_hash", "")), str(body.get("strategy", "parameter"))
+        )
+    }
