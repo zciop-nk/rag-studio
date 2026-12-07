@@ -50,3 +50,46 @@ def test_invalid_topic_or_rank_is_not_scored(run):
     with pytest.raises(DomainError) as err:
         score(OfficialScorerInput.model_validate(body))
     assert err.value.code == "SCORER_INPUT"
+
+
+def test_reteco_release_policy_missing_duplicates_unknown_and_ties():
+    body = {
+        "subtrack": "1a",
+        "release": "synthetic-fixture",
+        "domains": [
+            {
+                "name": "a",
+                "qrels": "q1 0 a 1\nq2 0 a 1",
+                "corpus_ids": "a\nz",
+                "run": (
+                    "q1 Q0 a 4 1 fixture\n"
+                    "q1 Q0 a 1 99 fixture\n"
+                    "q1 Q0 z 4 1 fixture\n"
+                    "q1 Q0 missing 2 100 fixture\n"
+                    "other Q0 a 1 1 fixture\n"
+                    "bad line"
+                ),
+            },
+            {"name": "b", "qrels": "q3 0 a 1", "corpus_ids": "a", "run": ""},
+        ],
+    }
+    result = score(OfficialScorerInput.model_validate(body))
+    a, b = result["domains"]
+    assert result["scoring_policy"] == "reteco_release_input"
+    assert a["topics"] == 2 and a["topics_with_results"] == 1
+    assert a["ndcg_at_10"] == pytest.approx(1 / (2 * math.log2(3)))
+    assert a["warnings"]["duplicate_documents"] == 1
+    assert a["warnings"]["unknown_documents"] == 1
+    assert a["warnings"]["unknown_topics"] == 1
+    assert a["warnings"]["malformed_lines"] == 1
+    assert a["warnings"]["duplicate_ranks"] == 1
+    assert b["ndcg_at_10"] == 0 and b["topics"] == 1
+    assert result["macro"] == pytest.approx(1 / (4 * math.log2(3)))
+    assert result["domain_coverage_verified"] is False
+
+
+def test_reteco_release_rejects_mixed_corpus_availability():
+    body = input_body()
+    body["domains"][0]["corpus_ids"] = "d1"
+    with pytest.raises(DomainError, match="corpus"):
+        score(OfficialScorerInput.model_validate(body))
