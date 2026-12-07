@@ -46,6 +46,8 @@ def recover_local(store: FileStore, target: Path) -> dict[str, Any]:
     tables = [t for t in Base.metadata.sorted_tables if t.name not in deployment.OMIT]
     if record["format"] != 1 or set(rows) != {t.name for t in tables}:
         raise ValueError("백업 스키마 불일치")
+    for row in rows["snapshots"]:
+        row.setdefault("provenance_hash", None)
     for t in tables:
         if any(set(row) != set(t.c.keys()) for row in rows[t.name]):
             raise ValueError("백업 열 불일치")
