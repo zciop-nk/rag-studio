@@ -614,3 +614,18 @@ def test_long_question_source_segments_cover_entire_chunk():
     assert [c.char_start for c in parts] == [100, 1600, 3100]
     assert [c.char_end for c in parts] == [1600, 3100, 3101]
     assert len({c.id for c in parts}) == 3
+
+
+def test_ai_draft_preserves_exact_reference_and_quote():
+    from rag_studio.application.ai_questions import Draft
+
+    draft = Draft.model_validate(
+        {
+            "question": " 질문? ",
+            "reference_answer": " 원문 정답 ",
+            "type": "fact",
+            "evidence": [{"chunk_id": "chunk", "quote": " 원문 정답 "}],
+        }
+    )
+    assert draft.question == "질문?"
+    assert draft.reference_answer == draft.evidence[0].quote == " 원문 정답 "

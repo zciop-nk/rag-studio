@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -76,7 +76,7 @@ class Quote(BaseModel):
 
 
 class Draft(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=1, max_length=2000)
     reference_answer: str = Field(max_length=4000)
     type: Kind
@@ -84,6 +84,13 @@ class Draft(BaseModel):
     answerable: bool = True
     case_id: str | None = None
     turn_group: str | None = Field(default=None, max_length=80)
+
+    @field_validator("question")
+    @classmethod
+    def clean_question(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("빈 질문")
+        return value.strip()
 
 
 class AuditVerdict(BaseModel):
