@@ -135,9 +135,7 @@ def parse_release(
     for entries in ranked.values():
         counts["duplicate_ranks"] += len(entries) - len({rank for rank, _ in entries})
         entries.sort()
-        counts["rank_score_disagreements"] += sum(
-            b > a for (_, a), (_, b) in zip(entries, entries[1:], strict=False)
-        )
+        counts["rank_score_disagreements"] += sum(b > a for (_, a), (_, b) in zip(entries, entries[1:], strict=False))
     return qrels, run, counts
 
 
