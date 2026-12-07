@@ -73,7 +73,7 @@ export function EvalReportPage() {
       <header className="page__head">
         <div>
           <p className="muted mono">
-            {eid} · {s.external ? "외부 대상" : "버전"} {c?.target} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id || "—"} · 지표 정의 v{c?.metric_def_version}
+            {eid} · {s.external ? "외부 대상" : "버전"} {c?.target} {c?.revision_label ? ` · ${c.revision_label}` : ""} · 평가셋 v{c?.dataset_version} {c?.split ?? "전체"} · {s.total}문항 · 스냅샷 {c?.snapshot_id || "—"} · 지표 정의 v{c?.metric_def_version}
           </p>
           <h1 className="page__title">평가 결과</h1>
         </div>

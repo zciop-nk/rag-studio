@@ -641,3 +641,37 @@ def test_repeat_preserves_conditions_and_improvement_candidates(client: TestClie
     drain(app)
     experiment = client.get(f"{base}/experiments/{result.json()['data']['experiment_id']}").json()["data"]
     assert experiment
+
+
+def test_answer_improvement_preserves_answer_mode(client: TestClient, app):
+    pid, did = setup(client, app, answer=True)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        split="dev",
+        mode="answer",
+        k=3,
+        metrics=["recall", "abstention_accuracy"],
+    )
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "abstain_wrong"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["mode"] == "answer" and plan["node"] == "ans"
+    assert plan["parameter"] == "min_overlap"
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert result["fixed"]["mode"] == "answer"
+    assert result["fixed"]["metrics"] == ["recall", "abstention_accuracy"]
+    assert len(result["candidates"]) == len(plan["candidates"])

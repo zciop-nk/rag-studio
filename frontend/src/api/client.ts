@@ -397,6 +397,7 @@ export interface DatasetInfo {
   split_seed: number;
   split_policy?: "internal" | "official";
   active_ai_jobs?: string[];
+  generation_totals?: {requested:Record<string,number>;generated:Record<string,number>;missing:Record<string,number>};
   generation_history?: { audit_stale?: boolean; quality_flags?: Record<string,string[]>; quality_reviews?: Record<string,{support:string;context:string;reason:string}>; status?: string; error?: string; mode: string; model: string; sampled_chunks?: number; sample_ids: string[]; cost: number | null; created_at: string; by_type: Record<string, number> }[];
   created_at: string;
   frozen_at: string | null;
@@ -519,6 +520,8 @@ export interface EvaluationSummary {
     k: number;
     metrics: string[];
     metric_def_version: string;
+    revision_label?: string;
+    repeat_of?: string | null;
   } | null;
   preflight_counts: PreflightInfo["eligible_counts"] | null;
   job_id: string | null;

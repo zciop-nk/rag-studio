@@ -780,7 +780,7 @@ def interpret(
         for cause in sorted(causes, key=lambda c: -causes[c]["count"]):
             actions.append(f"{diagnose.CAUSE_LABEL[cause]}: {NEXT_ACTION[cause]}")
     elif executed:
-        lines.append("분류된 실패가 없어요.")
+        lines.append("확정·분류된 실패 원인이 없어요. 미측정 지표와 답변 불일치는 따로 확인하세요.")
     return {"sentences": lines, "next_actions": actions}
 
 

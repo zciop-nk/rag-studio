@@ -297,3 +297,27 @@ def test_external_reference_answer_is_scored_without_retrieval(app):
     assert result["metrics"]["answer_exact_match"]["value"] == 1
     assert result["metrics"]["answer_char_f1"]["value"] == 1
     assert result["metrics"]["recall"]["value"] is None
+
+
+def test_external_repeat_pins_dev_and_k(app):
+    client = TestClient(app)
+    base, _, did = setup(client, app, with_reference=True)
+    cases = client.get(f"{base}/datasets/{did}/cases", params={"split": "dev"}).json()["data"]
+    body = {
+        "dataset_id": did,
+        "k": 7,
+        "text": "\n".join(
+            json.dumps({"case_id": c["id"], "response": {"answer": "검토 대상 응답"}}, ensure_ascii=False)
+            for c in cases
+        ),
+    }
+    first = client.post(f"{base}/imports", json=body)
+    assert first.status_code == 201, first.text
+    eid = first.json()["data"]["evaluation_id"]
+    assert client.post(f"{base}/imports", json=body | {"repeat_of": eid, "k": 5}).status_code == 422
+    second = client.post(f"{base}/imports", json=body | {"repeat_of": eid, "revision_label": "수정 v2"})
+    assert second.status_code == 201, second.text
+    result = client.get(f"{base}/evaluations/{second.json()['data']['evaluation_id']}").json()["data"]
+    assert result["conditions"]["repeat_of"] == eid
+    assert result["conditions"]["revision_label"] == "수정 v2"
+    assert eid in result["comparable_with"]

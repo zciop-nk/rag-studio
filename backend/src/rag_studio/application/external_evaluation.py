@@ -220,6 +220,37 @@ def _record(
         values.update(
             answer_metrics.text_values(data.get("answer"), case.reference_answer, case.answerable, status, error)
         )
+    hypotheses: list[dict[str, Any]] = []
+    if error:
+        hypotheses.append(
+            {
+                "cause": "system_error",
+                "label": "외부 실행 오류",
+                "strength": "weak",
+                "evidence": "외부 단계 trace가 없어 내부 원인은 확정할 수 없어요",
+            }
+        )
+    else:
+        recall = values["recall"]
+        if recall.value is not None and recall.value < 1:
+            hypotheses.append(
+                {
+                    "cause": "retrieval_miss",
+                    "label": "검색 범위·순위 확인 필요",
+                    "strength": "weak",
+                    "evidence": "상위 K 후보에 일부 정답 근거가 없어요. 파싱·검색·필터·순위를 별도 확인하세요.",
+                }
+            )
+        exact = values.get("answer_exact_match")
+        if exact is not None and exact.value == 0:
+            hypotheses.append(
+                {
+                    "cause": "generation_error",
+                    "label": "답변 표현·정답 검토 필요",
+                    "strength": "weak",
+                    "evidence": "검수 정답과 표현이 달라요. 실제 오류인지 확인 후 생성·근거 구성을 검토하세요.",
+                }
+            )
     rid = jobs.new_id("run")
     run = Run(
         run_id=rid,
@@ -271,16 +302,7 @@ def _record(
             cause="system_error" if error else None,
             diagnosis={
                 "verdicts": [],
-                "hypotheses": [
-                    {
-                        "cause": "system_error",
-                        "label": "외부 실행 오류",
-                        "strength": "weak",
-                        "evidence": "외부 단계 trace가 없어 내부 원인은 확정할 수 없어요",
-                    }
-                ]
-                if error
-                else [],
+                "hypotheses": hypotheses,
             },
             latency_ms=latency,
         )

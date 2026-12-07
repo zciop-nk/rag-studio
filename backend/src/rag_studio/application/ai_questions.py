@@ -243,6 +243,8 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     )[: min(req.count, 8)]
     if req.mode in ("enrich", "audit") and not targets:
         raise DomainError("NO_TARGETS", "보완할 미검수 질문이 없어요", status_code=422)
+    if final_test.used_question_hashes(s, pid, final_test.hashes(targets)):
+        raise DomainError("FINAL_TEST_USED", "최종 평가에 예약된 질문은 AI에 전송하지 않아요", status_code=409)
     prior = {
         cid
         for h in d.generation_history
@@ -353,6 +355,8 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
             }
             for c in sorted(context.values(), key=lambda c: c.seq)
         ]
+        if final_test.used_question_hashes(s, pid, final_test.hashes(context.values())):
+            raise DomainError("FINAL_TEST_USED", "관련 문항에 최종 평가 질문이 포함돼 있어요", status_code=409)
         audit_hashes = {c.id: datasets.case_fingerprint(c) for c in context.values()}
         messages[0]["content"] = (
             "문항 검토 모델이다. 관련 문항은 비교·대화 맥락 전용이며 대상 ID만 판정한다. "
@@ -741,6 +745,9 @@ def generate(
             {"revision_id": c.revision_id, "start": c.char_start, "end": c.char_end} for c in plan.sample
         ],
         "quota": plan.quotas,
+        "missing_by_type": (
+            {t: max(0, n - actual.get(t, 0)) for t, n in plan.quotas.items()} if req.mode == "generate" else {}
+        ),
         "by_type": actual,
         "case_ids": added,
         "tokens_in": reply.tokens_in,
@@ -847,6 +854,8 @@ def run_batch(ctx: jobs.JobContext) -> None:
     did = str(ctx.params["dataset_id"])
     total_cost = 0.0
     completed = 0
+    saved = 0
+    shortfall = 0
     for _ in ctx.items(str(i) for i in range(int(ctx.params["max_batches"]))):
         try:
             with ctx.db.session() as s:
@@ -873,10 +882,15 @@ def run_batch(ctx: jobs.JobContext) -> None:
                 return
             raise jobs.PolicyStopped(exc, completed=bool(completed)) from exc
         completed += 1
+        saved += result["added"]
+        shortfall += sum(result["missing_by_type"].values())
         ctx.event(
             "log",
             "문항 생성 배치 완료",
-            {k: result[k] for k in ("added", "rejected", "covered_chunks", "total_chunks", "cost")},
+            {
+                **{k: result[k] for k in ("added", "rejected", "covered_chunks", "total_chunks", "cost")},
+                "missing_by_type": result["missing_by_type"],
+            },
         )
         if paid and result["cost"] is None:
             raise jobs.PolicyStopped(
@@ -896,6 +910,12 @@ def run_batch(ctx: jobs.JobContext) -> None:
         job = jobs.get_job(s, ctx.job_id)
         job.progress_done = completed
         job.progress_total = completed if completed else job.progress_total
+    ctx.event("log", "생성 결과 합계", {"saved": saved, "missing": shortfall, "cost": total_cost})
+    if shortfall:
+        raise jobs.PolicyStopped(
+            DomainError("AI_QUOTA_SHORTFALL", "일부 목표 문항을 생성하지 못했어요. 부족 유형을 확인하세요"),
+            completed=bool(saved),
+        )
 
 
 def recover(s: Session, pid: str, did: str, confirmed: bool) -> dict[str, Any]:

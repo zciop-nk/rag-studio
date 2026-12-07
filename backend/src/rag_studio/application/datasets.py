@@ -87,6 +87,15 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
             hashes = h.get("audit_hashes") or {}
             copied["audit_stale"] = not hashes or any(fingerprints.get(cid) != digest for cid, digest in hashes.items())
         history.append(copied)
+    requested: dict[str, int] = {}
+    generated: dict[str, int] = {}
+    for h in history:
+        if h.get("mode") != "generate" or h.get("status") not in (None, "succeeded"):
+            continue
+        for key, count in h.get("quota", {}).items():
+            requested[key] = requested.get(key, 0) + count
+        for key, count in h.get("by_type", {}).items():
+            generated[key] = generated.get(key, 0) + count
     active_jobs = [
         j.id
         for j in s.scalars(
@@ -106,6 +115,11 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "split_policy": d.split_policy,
         "generation_history": history,
         "active_ai_jobs": active_jobs,
+        "generation_totals": {
+            "requested": requested,
+            "generated": generated,
+            "missing": {key: max(0, value - generated.get(key, 0)) for key, value in requested.items()},
+        },
         "import_manifest": d.import_manifest,
         "created_at": d.created_at,
         "frozen_at": d.frozen_at,
