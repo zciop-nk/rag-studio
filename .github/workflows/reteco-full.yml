@@ -1,0 +1,39 @@
+name: RETECO full public dev evaluation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reteco-full.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reteco-full-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  full-dev:
+    name: Full public dev (13 TEMPO and 11 RECOR domains)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Fetch official public scorer
+        run: git clone --depth 1 https://github.com/DataScienceUIBK/RETECO.git "$RUNNER_TEMP/reteco-official"
+      - name: Evaluate all public domains
+        run: |
+          uv run --no-sync python scripts/reteco_validate.py --scope full --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-full
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-full-public-dev
+          path: |
+            dist/reteco-full/summary.json
+            dist/reteco-full/**/report.json
+            dist/reteco-full/**/official.json
