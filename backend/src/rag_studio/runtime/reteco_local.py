@@ -217,6 +217,7 @@ def run_release(
     }
     report_path = out / "report.json"
     _write_json(report_path, report)
+
     def evaluate_domain(domain: str) -> dict[str, Any]:
         started = time.perf_counter()
         folder = root / domain
