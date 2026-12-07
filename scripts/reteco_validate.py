@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -87,7 +88,15 @@ def _validate(
     if not isinstance(resolved, str) or len(resolved) != 40 or any(c not in "0123456789abcdef" for c in resolved):
         raise ValueError("dataset revision must be an exact commit SHA")
     official_commit = subprocess.check_output(["git", "-C", str(official), "rev-parse", "HEAD"], text=True).strip()
-    identity = {"scope": scope, "dataset_revision": resolved, "official_commit": official_commit}
+    scorer_path = official / "starter_kit/score_runs.py"
+    with scorer_path.open("rb") as stream:
+        scorer_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    identity = {
+        "scope": scope,
+        "dataset_revision": resolved,
+        "official_commit": official_commit,
+        "official_scorer_sha256": scorer_sha,
+    }
     if resume and any(prior.get(key) != value for key, value in identity.items()):
         raise ValueError("resume scope or revision changed")
     report: dict[str, Any] = {"status": "running", **identity, "results": []}
