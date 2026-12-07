@@ -23,6 +23,7 @@ from rag_studio.runtime.reteco_local import (
     _id,
     _records,
     open_index,
+    search,
     search_rank,
     topics,
 )
@@ -235,9 +236,35 @@ def recover(data: Path, parts: Path, out: Path, official: Path, count: int, revi
     )
 
 
+def verify_public_rank(data: Path, revision: str) -> None:
+    snapshot_download(
+        repo_id=DATASET,
+        repo_type="dataset",
+        revision=revision,
+        local_dir=data,
+        allow_patterns=["track1_tempo/iota/documents.jsonl", "track1_tempo/iota/*dev*"],
+        token=False,
+    )
+    folder = data / TRACK / "iota"
+    corpus = folder / "documents.jsonl"
+    with open_index(corpus, "id", _file_hash(corpus), None, data) as (conn, ids, _):
+        count = 0
+        for case, filename in (("1a", "examples_dev.jsonl"), ("1b", "steps_dev.jsonl")):
+            for qid, query in load_queries(folder / filename, case):
+                if search_rank(conn, query, 100) != search(conn, query, 100):
+                    raise ValueError(f"rank search differs from original: {case}/{qid}")
+                count += 1
+        if count == 0:
+            raise ValueError("no public rank parity queries")
+        print(f"PUBLIC_RANK_PARITY PASS: {count} queries, {len(ids)} documents", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    v = sub.add_parser("parity")
+    v.add_argument("--data", type=Path, required=True)
+    v.add_argument("--revision", required=True)
     p = sub.add_parser("part")
     p.add_argument("--case", choices=CASES, required=True)
     p.add_argument("--part", type=int, required=True)
@@ -250,7 +277,9 @@ def main() -> None:
         child.add_argument("--count", type=int, required=True)
         child.add_argument("--revision", required=True)
     args = parser.parse_args()
-    if args.command == "part":
+    if args.command == "parity":
+        verify_public_rank(args.data, args.revision)
+    elif args.command == "part":
         run_part(args.data, args.out, args.case, args.part, args.count, args.revision)
     else:
         recover(args.data, args.parts, args.out, args.official, args.count, args.revision)
