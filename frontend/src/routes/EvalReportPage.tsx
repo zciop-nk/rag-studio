@@ -108,6 +108,7 @@ export function EvalReportPage() {
 
       {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
       {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
+      {!running && !!s.diagnostic_priorities?.length && <Card title="실패 원인별 개선 우선순위"><p className="muted">데이터·실행·필터 문제를 먼저 검토하고, 실제 실패 건수를 기준으로 정렬해요. 자동 판정은 가설이며 원인 확정 및 비용 승인은 별도예요.</p>{s.diagnostic_priorities.map((p) => <div key={p.cause} className="stack"><strong>{p.label} · {p.count}건 (확정 {p.confirmed}건)</strong><p>{p.action}{p.stages.length ? ` · 관련 단계 ${p.stages.join(", ")}` : ""}</p><div className="row wrap">{p.case_result_ids.map((id, i) => <Link key={id} to={`${base}/cases/${id}`}>근거 문항 {i + 1}</Link>)}</div></div>)}</Card>}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
