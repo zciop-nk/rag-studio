@@ -663,6 +663,9 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and set(e.case_ids) == set(ev.case_ids)
             and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
             and e.mode == ev.mode
+            and e.snapshot_id == ev.snapshot_id
+            and bool(e.preflight.get("conditions", {}).get("external"))
+            == bool(ev.preflight.get("conditions", {}).get("external"))
             and set(e.metrics) == set(ev.metrics)
             and len(results_of(s, e.id)) == len(e.case_ids)
             and len(rows) == len(ev.case_ids)
@@ -745,7 +748,8 @@ def interpret(
     if causes:
         top, v = max(causes.items(), key=lambda kv: kv[1]["count"])
         lines.append(f"가장 많은 실패 원인은 '{diagnose.CAUSE_LABEL[top]}'({v['count']}건)예요.")
-        actions.append(NEXT_ACTION[top])
+        for cause in sorted(causes, key=lambda c: -causes[c]["count"]):
+            actions.append(f"{diagnose.CAUSE_LABEL[cause]}: {NEXT_ACTION[cause]}")
     elif executed:
         lines.append("분류된 실패가 없어요.")
     return {"sentences": lines, "next_actions": actions}

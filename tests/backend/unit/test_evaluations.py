@@ -580,3 +580,16 @@ def test_remote_interrupted_case_rolls_back_and_resumes(client: TestClient, app,
     with app.state.db.session() as s:
         rows = list(s.scalars(select(CaseResultRow).where(CaseResultRow.evaluation_id == eid)))
         assert len(rows) == len({row.case_id for row in rows}) == 2
+
+
+def test_internal_answer_text_metrics(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    base = f"/api/v1/projects/{pid}"
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    one = next(c for c in cases if c["answerable"])
+    r = client.patch(f"{base}/cases/{one['id']}", json={"reference_answer": "검수 정답"})
+    assert r.is_success, r.text
+    result = run_eval(client, app, pid, dataset_id=did, mode="answer")
+    assert result["metrics"]["answer_exact_match"]["n"] == result["total"]
+    assert result["metrics"]["answer_exact_match"]["eligible"] == 1
+    assert result["metrics"]["answer_char_f1"]["eligible"] == 1

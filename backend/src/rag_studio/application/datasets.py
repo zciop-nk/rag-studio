@@ -106,6 +106,8 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
     final_test.lock(s)
     d = get_dataset(s, pid, did)
     editable(d)
+    if any(h.get("status") == "running" for h in d.generation_history):
+        raise DomainError("AI_BUSY", "AI 문항 작업이 끝난 뒤 평가셋을 잠그세요", status_code=409)
     reviewed = [c for c in cases_of(s, d.id) if c.review_status == "reviewed"]
     if not reviewed:
         raise DomainError("DATASET_EMPTY", "검수 완료된 문항이 없어 잠글 수 없어요", status_code=422)

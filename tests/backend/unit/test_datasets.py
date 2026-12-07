@@ -342,6 +342,8 @@ def test_official_dev_preserved_and_answer_only(client: TestClient, app):
     assert r.is_success, r.text
     assert client.get(f"{base}/cases").json()["data"] == []
     normalized = r.json()["data"]["rows"]
+    bad = client.post(f"{base}:commit-questions", json={"rows": normalized[:-1], "official_split": "dev"})
+    assert bad.status_code == 422 and bad.json()["error"]["code"] == "OFFICIAL_SOURCE_CHANGED"
     assert client.post(f"{base}:commit-questions", json={"rows": normalized, "official_split": "dev"}).is_success
     cases = client.get(f"{base}/cases").json()["data"]
     assert [c["external_id"] for c in cases] == [row["id"] for row in rows]
@@ -440,3 +442,13 @@ def test_generation_sampling_rotates_and_spreads_documents():
     second = _sample(rows, "프린터", {c.id for c in first}, [])
     assert len(second) == 16
     assert not {c.id for c in first}.intersection(c.id for c in second)
+
+
+def test_question_profile_allocation():
+    from rag_studio.runtime.question_profiles import PROFILES, allocate
+
+    for weights in PROFILES.values():
+        result = allocate(17, weights)
+        assert sum(result.values()) == 17
+        assert set(result) == set(weights)
+    assert allocate(10, {"fact": 30, "comparison": 70}) == {"fact": 3, "comparison": 7}

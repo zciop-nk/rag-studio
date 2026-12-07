@@ -198,12 +198,12 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     sample = _sample(rows, req.purpose, prior if req.mode == "generate" else set(), targets)
     if req.mode == "generate" and not req.reuse_covered:
         sample = [c for c in sample if c.id not in prior]
-    types = list(dict.fromkeys(req.types))
+    types: list[str] = list(dict.fromkeys(req.types))
     previous = Counter(c.qtype for c in cases if c.origin == "generated" and c.review_status != "excluded" and c.qtype)
     ordered = sorted(types, key=lambda t: (previous[t], types.index(t)))
     quotas = {t: req.count // len(types) + int(i < req.count % len(types)) for i, t in enumerate(ordered)}
     if req.profile != "custom" or req.weights:
-        weights = req.weights or question_profiles.PROFILES.get(req.profile, {})
+        weights = {str(k): v for k, v in req.weights.items()} or question_profiles.PROFILES.get(req.profile, {})
         try:
             quotas = question_profiles.allocate(req.count, weights)
         except ValueError as exc:
@@ -362,6 +362,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         "model": req.model,
         "target_ids": [c.id for c in plan.targets],
         "sample_ids": [],
+        "planned_sample_ids": [c.id for c in plan.sample],
         "by_type": {},
         "cost": None,
         "created_at": jobs.now().isoformat(),
@@ -400,7 +401,9 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
     final_test.lock(s)
     d = plan.dataset
     s.refresh(d)
-    datasets.editable(d)
+    if d.frozen:
+        _finish_failed(s, plan, "DATASET_FROZEN", cost, info)
+        raise DomainError("DATASET_FROZEN", "호출 중 평가셋이 잠겼어요", status_code=409)
     if len(d.generation_history) != plan.history_length + 1 or d.generation_history[-1].get("plan_hash") != plan.digest:
         raise DomainError("AI_PLAN_CHANGED", "생성 이력이 변경됐어요", status_code=409)
     allowed = {c.id: c for c in plan.sample}

@@ -80,6 +80,7 @@ export function EvalReportPage() {
       </header>
 
       {s.external && <Notice tone="neutral">외부 RAG 평가 · 제공되지 않은 값은 N/A이며, 내부 단계의 실패 원인은 확정할 수 없어요. 문자열 일치·문자 F1은 표현 비교이며 사실 정확성·의미 동등성 검증은 아니에요.</Notice>}
+      {!!s.metrics.answer_exact_match && !s.external && <Notice tone="neutral">정답 문자열 지표는 표현 비교이며 의미·사실 정확성은 별도 검증이 필요해요.</Notice>}
       {s.final && <Notice tone="neutral">최종 평가 · test 사용 이력이 접수 시점에 고정되며 재실행할 수 없어요.</Notice>}
 
       {running && (
@@ -104,7 +105,7 @@ export function EvalReportPage() {
         </Card>
       )}
 
-      {!s.external && !running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
+      {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
         <div className="report__main">
           <Card emphasis>
@@ -113,13 +114,14 @@ export function EvalReportPage() {
                 {t}
               </p>
             ))}
-            {s.interpretation.next_actions.length > 0 && <p className="muted">다음 행동: {s.interpretation.next_actions.join(" · ")}</p>}
+            {s.interpretation.next_actions.length > 0 && <><h3>개선 실험 후보</h3><ul>{s.interpretation.next_actions.map((a) => <li key={a}>{a}</li>)}</ul><p className="muted">원인 후보는 실제 근거·Trace와 대조하고 한 번에 한 변수를 바꿔 같은 DEV로 검증하세요.</p></>}
             <div className="row">
               {firstFail && (
                 <Link className="btn btn--primary btn--sm" to={`${base}/cases/${firstFail.id}`}>
                   실패 {failedCases.length}건 보기
                 </Link>
               )}
+              {!s.final && !s.external && !running && c?.dataset_id && c.split === "dev" && <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/evaluations?new=1&ds=${c.dataset_id}&split=dev`}>같은 DEV로 다시 평가</Link>}
               {s.external ? <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/connections`}>외부 연결 확인</Link> : <Link className="btn btn--secondary btn--sm" to={`/projects/${pid}/experiments`}>실험으로 비교하기</Link>}
             </div>
           </Card>

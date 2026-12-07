@@ -133,7 +133,8 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
         raise DomainError("REGRESSION_CONDITIONS", "완료된 동일 조건 평가끼리만 비교할 수 있어요", status_code=409)
     for e in (a, b):
         job = s.get(Job, e.job_id) if e.job_id else None
-        if not job or job.status != "succeeded":
+        imported = e.target == "external:jsonl" and e.ended_at is not None and e.job_id is None
+        if not imported and (not job or job.status != "succeeded"):
             raise DomainError("REGRESSION_INCOMPLETE", "성공적으로 완료된 평가가 필요해요", status_code=409)
     before = {r.case_id: r for r in evaluations.results_of(s, a.id)}
     after = {r.case_id: r for r in evaluations.results_of(s, b.id)}
@@ -145,7 +146,10 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
         for key in sorted(
             set(a.metrics)
             & set(b.metrics)
-            & {"recall", "hit", "precision", "mrr", "map", "ndcg", "abstention_accuracy", "citation_validity"}
+            & {
+                "recall", "hit", "precision", "mrr", "map", "ndcg",
+                "abstention_accuracy", "citation_validity", "answer_exact_match", "answer_char_f1",
+            }
         ):
             old, new = before[cid].values.get(key), after[cid].values.get(key)
             if not old or not new or old.get("value") is None or new.get("value") is None:
