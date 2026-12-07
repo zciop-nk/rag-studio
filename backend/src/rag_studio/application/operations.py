@@ -125,6 +125,9 @@ def regression(s: Session, pid: str, baseline_id: str, candidate_id: str) -> dic
             e.k,
             e.metric_def_version,
             set(e.case_ids),
+            set(e.metrics),
+            e.limits,
+            e.preflight.get("conditions", {}).get("judge"),
             e.preflight.get("conversation", {}),
             bool(e.preflight.get("conditions", {}).get("external")),
         )

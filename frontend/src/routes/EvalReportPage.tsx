@@ -106,6 +106,7 @@ export function EvalReportPage() {
       )}
 
       {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
+      {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
@@ -366,7 +367,7 @@ function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:st
     <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);pf.reset();}}/>외부 전송과 비용이 필요한 경우 실행 전 확인</label>
     <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>
     {pf.data&&<><p>예상 비용 {pf.data.est_cost??"미측정"}원 · {pf.data.eligible_counts.total}문항</p>{pf.data.blockers.map(b=><Notice key={b.code} tone="warn">{b.message}</Notice>)}<Button disabled={!!pf.data.blockers.length||run.isPending} onClick={()=>run.mutate()}>재평가 실행</Button></>}
-    {mode==="retrieve"&&<><Button disabled={preview.isPending||compare.isPending} onClick={()=>preview.mutate()}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}<Button disabled={compare.isPending} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
+    {(mode==="retrieve"||mode==="answer")&&<><Button disabled={preview.isPending||compare.isPending} onClick={()=>preview.mutate()}>실패 기반 개선 후보 생성</Button>{preview.data&&<><p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}<Button disabled={compare.isPending} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
     {[pf.error,run.error,preview.error,compare.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
   </Card>;
 }

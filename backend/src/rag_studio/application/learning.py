@@ -250,9 +250,15 @@ def _local_only(raw: dict[str, Any]) -> bool:
     )
 
 
-def parameter_variants(raw: dict[str, Any], node_id: str, parameter: str) -> list[dict[str, Any]]:
+def parameter_variants(
+    raw: dict[str, Any], node_id: str, parameter: str, *, allow_answer: bool = False
+) -> list[dict[str, Any]]:
     target = next((n for n in raw["nodes"] if n["id"] == node_id), None)
-    if target is None or target["type"].startswith("answer.") or target["type"] not in REGISTRY:
+    if (
+        target is None
+        or (target["type"].startswith("answer.") and not allow_answer)
+        or target["type"] not in REGISTRY
+    ):
         raise DomainError("PARAM_UNSUPPORTED", "검색·색인의 숫자 설정만 비교할 수 있어요", status_code=422)
     schema = REGISTRY[target["type"]].schema().get("properties", {}).get(parameter, {})
     if schema.get("type") not in ("integer", "number") or "minimum" not in schema or "maximum" not in schema:
@@ -290,12 +296,13 @@ def prepare_experiment(
     primary_metric: str = "ndcg",
     metrics: list[str] | None = None,
     limits: dict[str, Any] | None = None,
+    mode: str = "retrieve",
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
     if not d.frozen or split not in ("dev", "train") or not cases:
         raise DomainError("DATASET_NOT_READY", "잠긴 평가셋의 검수된 dev 또는 train 문항이 필요해요", status_code=409)
-    if not any(c.answerable and c.gold_locators for c in cases):
+    if mode == "retrieve" and not any(c.answerable and c.gold_locators for c in cases):
         raise DomainError("NO_GOLD", "검색 비교에는 정답 근거를 지정한 문항이 필요해요", status_code=409)
     p = pipelines.get_pipeline(s, pid)
     e = experiments.create(
@@ -306,7 +313,7 @@ def prepare_experiment(
             "dataset_id": d.id,
             "split": split,
             "snapshot_id": snapshot_id,
-            "mode": "retrieve",
+            "mode": mode,
             "k": k,
             "primary_metric": primary_metric,
             "metrics": metrics,
@@ -323,6 +330,8 @@ def prepare_experiment(
             if n["type"] == "source.snapshot":
                 n["params"]["snapshot_id"] = snapshot_id
         spec = pipelines.parse_spec(raw)
+        if mode == "answer" and any(n["type"] == "answer.llm" for n in raw["nodes"]):
+            raise DomainError("PAID_EXPERIMENT_UNSUPPORTED", "자동 답변 실험은 추출형 답변만 지원해요", status_code=422)
         if not _local_only(raw) or validate_spec(spec):
             raise DomainError("SPEC_INVALID", "다운로드 없는 로컬 검색 구성만 비교할 수 있어요", status_code=422)
         v = PipelineVersion(
@@ -370,32 +379,56 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, ev.dataset_id)
     if (
         ev.split != "dev"
-        or ev.mode != "retrieve"
         or not d.frozen
         or not ev.ended_at
         or ev.preflight.get("conditions", {}).get("external")
         or len(evaluations.results_of(s, eid)) != len(ev.case_ids)
     ):
-        raise DomainError("IMPROVEMENT_UNSUPPORTED", "잠긴 내부 DEV 검색 평가 완료 후 실행하세요", status_code=422)
+        raise DomainError("IMPROVEMENT_UNSUPPORTED", "잠긴 내부 DEV 평가 완료 후 실행하세요", status_code=422)
     v = s.get(PipelineVersion, ev.target)
     if v is None or not _local_only(v.spec) or not ev.snapshot_id:
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
-    causes = {r.confirmed_cause or r.cause for r in evaluations.results_of(s, eid)}
-    if not causes.intersection({"retrieval_miss", "rerank_drop", "rank_low"}):
-        raise DomainError("IMPROVEMENT_UNSUPPORTED", "검색 누락·순위 저하가 확인된 평가에서 지원해요", status_code=422)
-    for node in v.spec["nodes"]:
-        if not node["type"].startswith(("retrieve.", "rerank.", "fuse.")):
-            continue
-        for param in ("k", "top"):
+    rows = evaluations.results_of(s, eid)
+    causes = {r.confirmed_cause or r.cause for r in rows}
+    if ev.mode == "answer" and (
+        "faithfulness_judge" in ev.metrics or any(n["type"] == "answer.llm" for n in v.spec["nodes"])
+    ):
+        raise DomainError(
+            "IMPROVEMENT_UNSUPPORTED", "LLM 생성·판정은 비용 확인이 필요한 동일 DEV 수동 재평가를 사용하세요",
+            status_code=422,
+        )
+    answer_problem = ev.mode == "answer" and (
+        bool(causes.intersection({"abstain_wrong", "generation_error"}))
+        or any(
+            r.values.get(m, {}).get("value") is not None and r.values[m]["value"] < 1
+            for r in rows
+            for m in ("answer_exact_match", "answer_char_f1", "abstention_accuracy")
+        )
+    )
+    choices: list[tuple[dict[str, Any], tuple[str, ...]]] = []
+    if answer_problem:
+        choices.extend(
+            (n, ("min_overlap", "evidence_k", "max_sentences"))
+            for n in v.spec["nodes"]
+            if n["type"] == "answer.extractive"
+        )
+    if causes.intersection({"retrieval_miss", "rerank_drop", "rank_low"}):
+        choices.extend(
+            (n, ("top",) if n["type"].startswith(("rerank.", "fuse.")) else ("k",))
+            for n in v.spec["nodes"]
+            if n["type"].startswith(("retrieve.", "rerank.", "fuse."))
+        )
+    for node, parameters in choices:
+        for param in parameters:
             try:
-                variants = parameter_variants(v.spec, node["id"], param)
+                variants = parameter_variants(v.spec, node["id"], param, allow_answer=ev.mode == "answer")
             except DomainError:
                 continue
             current = node["params"].get(param, REGISTRY[node["type"]].schema()["properties"][param].get("default"))
             candidates = [{"label": "기존 구성", "spec": v.spec}]
             for candidate in variants:
                 value = next(n for n in candidate["spec"]["nodes"] if n["id"] == node["id"])["params"][param]
-                if value != current and value >= ev.k:
+                if value != current and (node["type"].startswith("answer.") or value >= ev.k):
                     candidates.append(candidate)
             if len(candidates) < 2:
                 continue
@@ -404,11 +437,13 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "dataset_id": d.id,
                 "snapshot_id": ev.snapshot_id,
                 "k": ev.k,
+                "mode": ev.mode,
                 "metrics": ev.metrics,
                 "limits": ev.limits,
                 "node": node["id"],
                 "parameter": param,
                 "current": current,
+                "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
                 "candidates": candidates,
             }
             digest = hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -427,9 +462,13 @@ def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str) -> dict[s
         "dev",
         plan["snapshot_id"],
         plan["candidates"],
-        "실패 진단 기반 검색 후보 비교",
+        "실패 진단 기반 구성 비교",
         k=plan["k"],
-        primary_metric="ndcg" if "ndcg" in plan["metrics"] else plan["metrics"][0],
+        primary_metric=next(
+            (m for m in ("answer_char_f1", "answer_exact_match", "ndcg", "recall") if m in plan["metrics"]),
+            plan["metrics"][0],
+        ),
         metrics=plan["metrics"],
         limits=plan["limits"],
+        mode=plan["mode"],
     )

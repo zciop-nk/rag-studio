@@ -287,10 +287,38 @@ def _record(
     )
 
 
+def _repeat_conditions(
+    s: Session, pid: str, ev: EvaluationRow, repeat_of: str | None, revision_label: str
+) -> None:
+    if repeat_of:
+        prior = evaluations.get_evaluation(s, pid, repeat_of)
+        if (
+            prior.split != "dev"
+            or not prior.ended_at
+            or not prior.preflight.get("conditions", {}).get("external")
+            or prior.dataset_id != ev.dataset_id
+            or prior.case_ids != ev.case_ids
+            or prior.k != ev.k
+            or prior.split != ev.split
+            or prior.metric_def_version != ev.metric_def_version
+            or prior.metrics != ev.metrics
+        ):
+            raise _error("CONDITION_MISMATCH", "기존 외부 DEV 평가의 문항·K·지표 조건과 같아야 해요")
+    ev.preflight = {
+        **ev.preflight,
+        "conditions": {
+            **ev.preflight["conditions"],
+            "repeat_of": repeat_of,
+            "revision_label": revision_label.strip(),
+        },
+    }
+
+
 def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
     if len(body.text.encode()) > 1000000:
         raise _error("IMPORT_SIZE", "JSONL은 1MB까지 가져올 수 있어요")
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, "external:jsonl", body.mapping.model_dump(mode="json"))
+    _repeat_conditions(s, pid, ev, body.repeat_of, body.revision_label)
     seen: set[str] = set()
     aliases: dict[str, set[str]] = {}
     for case in datasets.cases_of(s, body.dataset_id):
@@ -343,6 +371,7 @@ def submit(s: Session, pid: str, cid: str, body: ExternalEvaluationInput) -> Eva
         raise _error("EXTERNAL_TEST_REQUIRED", "연결 테스트와 매핑 확인을 먼저 마치세요")
     _security(s, cfg, body.confirm_external, body.confirm_no_cost)
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, cid, row.config)
+    _repeat_conditions(s, pid, ev, body.repeat_of, body.revision_label)
     if len(ev.case_ids) > 100:
         raise _error("EXTERNAL_LIMIT", "HTTP 실행은 한 번에 100문항까지 지원해요")
     ev.job_id = jobs.submit(s, pid, "external.evaluate", {"evaluation_id": ev.id}).id

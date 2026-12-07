@@ -91,7 +91,10 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
         k=int(body.get("k", 5)),
         metrics=metrics,
         metric_def_version=M.METRIC_DEF_VERSION,
-        limits={"timeout_s": float((body.get("limits") or {}).get("timeout_s", 30))},
+        limits={
+            "timeout_s": float((body.get("limits") or {}).get("timeout_s", 30)),
+            "max_cost": (body.get("limits") or {}).get("max_cost"),
+        },
         seed=int(body.get("seed", 42)),
         primary_metric=primary,
     )
