@@ -108,3 +108,38 @@ def test_cache_corruption_fails_closed(tmp_path: Path):
         stream.write(b"corrupt")
     with pytest.raises(ValueError, match="invalid index cache"):
         run_release(data, tmp_path / "corrupt", "1a", "dev", cache=cache)
+
+
+def test_resume_checkpoint_reuses_valid_and_repairs_corrupt_run(tmp_path: Path):
+    data = tmp_path / "data"
+    for domain in ("a", "b"):
+        folder = data / "track1_tempo" / domain
+        folder.mkdir(parents=True)
+        write_jsonl(folder / "documents.jsonl", [{"id": "d", "content": "text"}])
+        write_jsonl(folder / "examples_dev.jsonl", [{"id": "q", "query": "text"}])
+        (folder / "qrels_dev.txt").write_text("q 0 d 1\n", encoding="utf-8")
+    out = tmp_path / "out"
+    first = run_release(data, out, "1a", "dev", workers=2)
+    damaged = out / "track1_tempo/b/run_1a_dev.trec"
+    damaged.write_text("corrupt", encoding="utf-8")
+    resumed = run_release(data, out, "1a", "dev", resume=True)
+    assert resumed["resumed_domains"] == ["a"]
+    assert resumed["per_domain"]["a"] == first["per_domain"]["a"]
+    assert resumed["per_domain"]["b"]["run_sha256"] == first["per_domain"]["b"]["run_sha256"]
+    assert resumed["macro_ndcg_cut_10"] == first["macro_ndcg_cut_10"]
+    with pytest.raises(ValueError, match="configuration or source"):
+        run_release(data, out, "1a", "dev", top_k=20, resume=True)
+    (data / "track1_tempo/a/qrels_dev.txt").write_text("q 0 d 2\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="configuration or source"):
+        run_release(data, out, "1a", "dev", resume=True)
+    assert not (out / ".evaluation.lock").exists()
+
+
+def test_resume_refuses_concurrent_writer(tmp_path: Path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "report.json").write_text("{}", encoding="utf-8")
+    (out / ".evaluation.lock").write_text("active", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        run_release(tmp_path / "data", out, "1a", "dev", resume=True)
+    assert (out / ".evaluation.lock").read_text(encoding="utf-8") == "active"
