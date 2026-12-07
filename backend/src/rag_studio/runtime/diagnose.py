@@ -75,31 +75,30 @@ def _rank(cands: Sequence[Locator], g: Locator) -> int | None:
 def gold_verdicts(t: CaseTrace) -> list[dict[str, Any]]:
     """gold마다 단계별 순위와 판정. lost_at = 처음 빠진 단계."""
     out = []
-    retrieve = [st for st in t.stages if st.type.startswith("retrieve.")]
-    downstream = [st for st in t.stages if not st.type.startswith("retrieve.")]
     final = t.stages[-1].candidates if t.stages else []
     for gi, g in enumerate(t.gold):
         ranks = {st.name: _rank(st.candidates, g) for st in t.stages}
-        v: dict[str, Any] = {"gold_index": gi, "ranks": ranks, "lost_at": None, "verdict": "ok"}
-        if not any(ranks[st.name] for st in retrieve):
-            v["verdict"] = "retrieval_miss"
+        fr = _rank(final, g)
+        v: dict[str, Any] = {"gold_index": gi, "ranks": ranks, "lost_at": None, "verdict": "ok", "final_rank": fr}
+        # 병렬 분기나 인접 문맥 확장에서 근거가 다시 등장하면 앞 단계 누락을 실패로 집계하지 않는다.
+        if fr is not None:
+            if fr > t.k:
+                v["verdict"] = "rank_low"
         else:
-            for st in downstream:
-                if ranks[st.name] is None:
-                    v["lost_at"] = st.name
-                    v["verdict"] = (
-                        "filter_drop"
-                        if st.type.startswith("filter.")
-                        else "rerank_drop"
-                        if st.type.startswith("rerank.")
-                        else "rank_low"
-                    )
-                    break
+            observed = [i for i, st in enumerate(t.stages) if ranks[st.name] is not None]
+            if not observed:
+                v["verdict"] = "retrieval_miss"
             else:
-                fr = _rank(final, g)
-                if fr is None or fr > t.k:
-                    v["verdict"] = "rank_low"
-        v["final_rank"] = _rank(final, g)
+                # 마지막으로 관측된 뒤의 탈락만 가설로 사용한다. 선행 분기의 일시 누락은 제외한다.
+                lost = t.stages[observed[-1] + 1]
+                v["lost_at"] = lost.name
+                v["verdict"] = (
+                    "filter_drop"
+                    if lost.type.startswith("filter.")
+                    else "rerank_drop"
+                    if lost.type.startswith("rerank.")
+                    else "rank_low"
+                )
         out.append(v)
     return out
 
