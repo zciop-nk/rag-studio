@@ -138,10 +138,28 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
     revisions = {r["id"]: r for r in rows["document_revisions"]}
     documents = {r["id"] for r in rows["documents"]}
     for rev in revisions.values():
-        if rev["parse_status"] == "parsed" and any(
-            f"parsed/{rev['id']}/{name}" not in files for name in ("text.txt", "blocks.json")
-        ):
+        if rev["parse_status"] not in ("parsed", "needs_ocr"):
+            continue
+        prefix = f"parsed/{rev['id']}/"
+        if any(prefix + name not in files for name in ("text.txt", "blocks.json")):
             raise ValueError("missing parsed artifact")
+        text = files[prefix + "text.txt"].decode("utf-8")
+        blocks = json.loads(files[prefix + "blocks.json"])
+        if not isinstance(blocks, list) or len(blocks) != rev["block_count"] or len(text) != rev["char_count"]:
+            raise ValueError("parsed artifact count")
+        for block in blocks:
+            loc = block["locator"]
+            start, end = loc["char_start"], loc["char_end"]
+            if (
+                loc["document_id"] != rev["document_id"]
+                or loc["revision_id"] != rev["id"]
+                or loc.get("page") != block.get("page")
+                or type(start) is not int
+                or type(end) is not int
+                or not 0 <= start <= end <= len(text)
+                or text[start:end] != block["text"]
+            ):
+                raise ValueError("block source span")
     chunks = rows["chunks"]
     for c in chunks:
         if c["document_id"] not in documents or revisions[c["revision_id"]]["document_id"] != c["document_id"]:
@@ -149,7 +167,8 @@ def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, by
         if sha(c["text"].encode()) != c["content_hash"]:
             raise ValueError("chunk hash")
         text = files[f"parsed/{c['revision_id']}/text.txt"].decode("utf-8")
-        if text[c["char_start"] : c["char_end"]] != c["text"]:
+        start, end = c["char_start"], c["char_end"]
+        if not 0 <= start <= end <= len(text) or text[start:end] != c["text"]:
             raise ValueError("chunk source span")
     for sn in rows["snapshots"]:
         cfg = ChunkConfig(**sn["chunk_config"])
