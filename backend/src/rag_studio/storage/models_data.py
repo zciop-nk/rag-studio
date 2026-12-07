@@ -226,6 +226,7 @@ class Dataset(Base):
     split_seed: Mapped[int] = mapped_column(Integer, default=42)
     split_policy: Mapped[str] = mapped_column(String(16), default="internal", server_default="internal")
     generation_history: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, server_default="[]")
+    import_manifest: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

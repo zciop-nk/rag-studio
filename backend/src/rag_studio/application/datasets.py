@@ -83,6 +83,7 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "split_seed": d.split_seed,
         "split_policy": d.split_policy,
         "generation_history": d.generation_history,
+        "import_manifest": d.import_manifest,
         "created_at": d.created_at,
         "frozen_at": d.frozen_at,
         "case_count": len(cs),
@@ -124,6 +125,7 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
         split_seed=d.split_seed,
         split_policy=d.split_policy,
         generation_history=list(d.generation_history),
+        import_manifest=d.import_manifest,
     )
     s.add(nxt)
     s.flush()
@@ -449,6 +451,23 @@ def locate_quote(s: Session, files: FileStore, pid: str, doc_name: str, quote: s
     return {"document_id": doc.id, "revision_id": rev.id, "page": page, "char_start": start, "char_end": end}
 
 
+def record_preview(
+    s: Session, pid: str, did: str, rows: list[dict[str, Any]], source_hash: str, source_name: str
+) -> None:
+    final_test.lock(s)
+    d = get_dataset(s, pid, did)
+    editable(d)
+    if d.split_policy == "official":
+        raise DomainError("OFFICIAL_IMMUTABLE", "공식 문항 목록은 변경할 수 없어요", status_code=422)
+    d.import_manifest = {
+        "status": "preview",
+        "source_sha256": source_hash,
+        "source_name": source_name,
+        "rows": rows,
+        "count": len(rows),
+    }
+
+
 def import_rows(
     s: Session,
     files: FileStore,
@@ -470,6 +489,16 @@ def import_rows(
             raise DomainError("OFFICIAL_SPLIT", "공식 split을 지정하세요", status_code=422)
         if cases_of(s, did) or d.split_policy == "official":
             raise DomainError("OFFICIAL_EMPTY_REQUIRED", "빈 평가셋에서 공식 문항을 가져오세요", status_code=409)
+        original = d.import_manifest
+        if original and original.get("status") == "preview" and rows != original.get("rows"):
+            raise DomainError("OFFICIAL_SOURCE_CHANGED", "원본 변환 결과와 달라요. 원본부터 다시 가져오세요", status_code=422)
+        d.import_manifest = {
+            **(original or {}),
+            "status": "accepted",
+            "rows": [dict(r) for r in rows],
+            "count": len(rows),
+            "default_split": official_split,
+        }
         ids = [str(r.get("external_id") or f"row-{i}") for i, r in enumerate(rows, 1)]
         if not rows or len(ids) != len(set(ids)) or any(not r.get("question") for r in rows):
             raise DomainError("OFFICIAL_INVALID", "공식 문항의 중복 ID 또는 빈 질문을 확인하세요", status_code=422)
@@ -481,6 +510,8 @@ def import_rows(
                 raise DomainError("OFFICIAL_SPLIT", "원본 split을 확인하세요", status_code=422)
     elif d.split_policy == "official":
         raise DomainError("OFFICIAL_IMMUTABLE", "공식 문항 목록은 변경할 수 없어요", status_code=422)
+    else:
+        d.import_manifest = None
     added, missing_q, unresolved = 0, 0, []
     for i, r in enumerate(rows, 1):
         q = str(r.get("question") or "").strip()

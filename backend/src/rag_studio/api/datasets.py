@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 from importlib import resources
@@ -163,9 +164,10 @@ def generate(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
 
 @router.post("/projects/{pid}/datasets/{did}:import-questions")
 def import_questions(pid: str, did: str, s: DB, fs: FS, body: BODY) -> dict[str, Any]:
-    rows = question_import.convert(str(body.get("text", "")), str(body.get("format", "text")))
+    original = str(body.get("text", ""))
+    rows = question_import.convert(original, str(body.get("format", "text")))
     if body.get("preview") is True:
-        svc.editable(svc.get_dataset(s, pid, did))
+        svc.record_preview(s, pid, did, rows, hashlib.sha256(original.encode()).hexdigest(), "붙여넣기")
         return {"data": {"rows": rows}}
     return {"data": svc.import_rows(s, _fs(fs), pid, did, rows, official_split=body.get("official_split"))}
 
@@ -195,6 +197,7 @@ def import_question_file(
     # 문서의 줄을 그대로 초안으로 변환한다. 제목·줄바꿈은 사람이 확인한다.
     rows = question_import.convert(text, fmt)
     if preview:
+        svc.record_preview(s, pid, did, rows, hashlib.sha256(data).hexdigest(), name[:255])
         return {"data": {"rows": rows}}
     return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
 

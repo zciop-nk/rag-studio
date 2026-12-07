@@ -16,15 +16,31 @@ from sqlalchemy.orm import Session
 
 from ..domain.providers import Provider
 from ..errors import DomainError, NotFoundError
-from ..runtime import llm
+from ..runtime import llm, question_profiles
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Dataset, EvalCaseRow, Snapshot
 from . import budget, datasets, final_test, jobs
 from .projects import get_project
 from .sources import read_text
 
-Kind = Literal["fact", "comparison", "temporal", "table", "multi_hop", "reasoning", "conflict", "procedure", "context"]
-PROMPT_VERSION = "grounded_v2"
+Kind = Literal[
+    "fact",
+    "comparison",
+    "temporal",
+    "table",
+    "multi_hop",
+    "reasoning",
+    "conflict",
+    "procedure",
+    "context",
+    "troubleshooting",
+    "condition",
+    "exception",
+    "numerical",
+    "causal",
+    "cross_document",
+]
+PROMPT_VERSION = "grounded_v3"
 MAX_TOKENS = 4096
 
 
@@ -34,7 +50,10 @@ class GenerateInput(BaseModel):
     provider_id: str = Field(min_length=1, max_length=40)
     model: str = Field(min_length=1, max_length=120)
     count: int = Field(default=10, ge=1, le=20)
-    types: list[Kind] = Field(min_length=1, max_length=9)
+    types: list[Kind] = Field(min_length=1, max_length=15)
+    profile: Literal["custom", "general", "technical", "structure", "reasoning", "temporal", "conversation"] = "custom"
+    weights: dict[Kind, int] = Field(default_factory=dict, max_length=15)
+    document_ids: list[str] = Field(default_factory=list, max_length=200)
     snapshot_id: str | None = None
     mode: Literal["generate", "enrich"] = "generate"
     reuse_covered: bool = False
@@ -134,6 +153,10 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
             .order_by(Chunk.document_id, Chunk.seq)
         )
     )
+    if req.document_ids:
+        if not set(req.document_ids) <= {c.document_id for c in rows}:
+            raise DomainError("AI_SCOPE_INVALID", "선택 자료가 스냅샷에 없어요", status_code=422)
+        rows = [c for c in rows if c.document_id in req.document_ids]
     if not rows:
         raise DomainError("SNAPSHOT_EMPTY", "검색 자료 스냅샷이 비어 있어요", status_code=422)
     cases = datasets.cases_of(s, did)
@@ -179,6 +202,13 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     previous = Counter(c.qtype for c in cases if c.origin == "generated" and c.review_status != "excluded" and c.qtype)
     ordered = sorted(types, key=lambda t: (previous[t], types.index(t)))
     quotas = {t: req.count // len(types) + int(i < req.count % len(types)) for i, t in enumerate(ordered)}
+    if req.profile != "custom" or req.weights:
+        weights = req.weights or question_profiles.PROFILES.get(req.profile, {})
+        try:
+            quotas = question_profiles.allocate(req.count, weights)
+        except ValueError as exc:
+            raise DomainError("AI_WEIGHTS_INVALID", str(exc), status_code=422) from exc
+        types = list(quotas)
     brief = (get_project(s, pid).settings or {}).get("rag_brief") or {}
     assessment = brief.get("assessment") or {}
     criteria = str(assessment.get("official_criteria") or "")[:6000]
@@ -191,7 +221,9 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
                 "자료에서 확인 가능한 정답만 사용한다. 답변 불가 문항은 만들지 않는다. "
                 "각 행은 question, reference_answer, type, evidence 필드와 선택 case_id, turn_group만 사용한다. "
                 "evidence는 chunk_id와 원문 그대로의 quote 배열이다. "
-                "comparison/multi_hop/conflict는 서로 겹치지 않는 두 원문 근거 이상을 사용한다. "
+                "comparison/multi_hop/conflict/cross_document는 겹치지 않는 두 근거 이상을 사용한다. "
+                "cross_document는 다른 문서 두 개, condition/exception은 적용 조건, "
+                "numerical은 계산에 필요한 값·단위, causal은 원인·결과, troubleshooting은 상황별 조치를 묻는다. "
                 "generate 모드는 유형별 quota 이하로 생성하고 부족하면 적게 반환한다. "
                 "context 유형은 같은 turn_group의 연속된 2개 이상의 문항으로, 첫 문항은 독립 질문, "
                 "후속 문항은 그 문맥에 의존하도록 구성한다. "
@@ -208,6 +240,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
                     "rules_excerpt": rules,
                     "mode": req.mode,
                     "types": types,
+                    "profile": req.profile,
                     "quota": quotas,
                     "count": len(targets) if targets else req.count,
                     "targets": [{"case_id": c.id, "question": c.question} for c in targets],
@@ -251,7 +284,7 @@ def preflight(s: Session, pid: str, did: str, req: GenerateInput) -> dict[str, A
         "snapshot_id": plan.snapshot.id,
         "sampled_chunks": len(plan.sample),
         "total_chunks": len(plan.rows),
-        "previously_sent": len(plan.prior),
+        "previously_sent": len(plan.prior & {c.id for c in plan.rows}),
         "input_characters": len(prompt),
         "targets": len(plan.targets),
         "target_ids": [c.id for c in plan.targets],
@@ -282,12 +315,14 @@ def _locations(files: FileStore, pid: str, draft: Draft, allowed: dict[str, Chun
         }
         if loc not in gold:
             gold.append(loc)
-    if draft.type in ("comparison", "multi_hop", "conflict") and not any(
+    if draft.type in ("comparison", "multi_hop", "conflict", "cross_document") and not any(
         a["revision_id"] != b["revision_id"] or a["char_end"] <= b["char_start"] or b["char_end"] <= a["char_start"]
         for i, a in enumerate(gold)
         for b in gold[i + 1 :]
     ):
         raise ValueError("독립된 복수 근거 필요")
+    if draft.type == "cross_document" and len({g["document_id"] for g in gold}) < 2:
+        raise ValueError("서로 다른 문서 근거 필요")
     return gold
 
 
@@ -464,6 +499,8 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         "mode": req.mode,
         "reuse_covered": req.reuse_covered,
         "prompt_version": PROMPT_VERSION,
+        "profile": req.profile,
+        "document_ids": req.document_ids,
         "plan_hash": plan.digest,
         "snapshot_id": plan.snapshot.id,
         "provider": plan.provider.id,
@@ -490,7 +527,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         ),
         "sampled_chunks": len(plan.sample),
         "total_chunks": len(plan.rows),
-        "covered_chunks": len(plan.prior | {c.id for c in plan.sample}),
+        "covered_chunks": len((plan.prior | {c.id for c in plan.sample}) & {c.id for c in plan.rows}),
         "snapshot_id": plan.snapshot.id,
         "method": PROMPT_VERSION,
         "cost": cost,

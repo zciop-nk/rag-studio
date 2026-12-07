@@ -73,7 +73,9 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
                 raise ValueError("질문 유형 형식 오류")
             if group is not None and (not isinstance(group, str) or len(group) > 80):
                 raise ValueError("문항 그룹 형식 오류")
-            external_id = item.get("external_id", item.get("id", item.get("qid", item.get("case_id"))))
+            external_id = item.get(
+                "external_id", item.get("id", item.get("qid", item.get("query_id", item.get("case_id"))))
+            )
             if external_id is not None:
                 if not isinstance(external_id, (str, int)) or not str(external_id).strip():
                     raise ValueError("원본 ID 형식 오류")

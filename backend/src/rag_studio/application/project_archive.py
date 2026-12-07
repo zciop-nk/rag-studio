@@ -207,6 +207,7 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
                 if t.name == "datasets":
                     row.setdefault("split_policy", "internal")
                     row.setdefault("generation_history", [])
+                    row.setdefault("import_manifest", None)
                 elif t.name == "eval_cases":
                     row.setdefault("external_id", None)
                     row.setdefault("source_split", None)
@@ -245,6 +246,8 @@ def read(raw: bytes) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]], d
 
 
 def _remap(value: Any, mapping: dict[str, str], key: str = "") -> Any:
+    if key == "import_manifest":
+        return value
     if isinstance(value, str):
         if key in TEXT_KEYS:
             return value
