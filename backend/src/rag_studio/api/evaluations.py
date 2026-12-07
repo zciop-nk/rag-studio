@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..application import evaluations as svc
+from ..application import rubric_scoring
 from ..application.projects import get_project
 from ..errors import DomainError
 from .deps import db_session
@@ -85,3 +86,8 @@ def report_md(pid: str, eid: str, s: DB) -> PlainTextResponse:
 @router.get("/projects/{pid}/evaluations/{eid}/cases.csv", response_class=PlainTextResponse)
 def cases_csv(pid: str, eid: str, s: DB) -> PlainTextResponse:
     return PlainTextResponse(svc.cases_csv(s, svc.get_evaluation(s, pid, eid)), media_type="text/csv; charset=utf-8")
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/rubric-score")
+def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) -> dict[str, Any]:
+    return {"data": rubric_scoring.score(s, pid, eid, body)}

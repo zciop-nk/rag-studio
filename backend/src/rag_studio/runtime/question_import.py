@@ -85,7 +85,24 @@ def convert(text: str, fmt: str) -> list[dict[str, Any]]:
             source_split = item.get("source_split") or item.get("split") or None
             if source_split is not None and source_split not in ("train", "dev", "test"):
                 raise ValueError("원본 split은 train/dev/test 중 하나여야 함")
+            facts = item.get("key_facts") or []
+            pages = item.get("gold_pages") or []
+            if not isinstance(facts, list) or len(facts) > 50 or any(
+                not isinstance(fact, str) or not fact.strip() or len(fact) > 1000 for fact in facts
+            ):
+                raise ValueError("key_facts는 최대 50개 문자열")
+            if not isinstance(pages, list) or len(pages) > 100 or any(
+                not isinstance(page, dict)
+                or not isinstance(page.get("doc"), str)
+                or not page["doc"].strip()
+                or type(page.get("page")) is not int
+                or page["page"] < 1
+                for page in pages
+            ):
+                raise ValueError("gold_pages는 문서 이름과 1부터 시작하는 page 목록")
             row = {
+                "key_facts": list(dict.fromkeys(facts)),
+                "gold_pages": [{"doc": p["doc"], "page": p["page"]} for p in pages],
                 "external_id": external_id,
                 "source_split": source_split,
                 "question": q.strip(),

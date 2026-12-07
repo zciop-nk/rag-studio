@@ -1,9 +1,9 @@
 // P13 평가 결과 리포트: 해석 문장(규칙 기반) → 요약 지표(분모 포함) → 유형별 성능 → 실패 원인 분류 → 비교 가능 여부 → 보고서
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, errorMessage, type CaseResultInfo, type EvaluationSummary, type JobInfo, type MetricResultInfo } from "../api/client";
-import { Badge, Card, EmptyState, Notice, Segmented, Spinner } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, Spinner, TextField } from "../components/ui";
 import { QTYPE_LABEL } from "./DatasetsPage";
 import { METRIC_LABEL } from "./EvaluationsPage";
 import { formatMetric, HelpButton } from "../features/learning/Learning";
@@ -105,6 +105,7 @@ export function EvalReportPage() {
         </Card>
       )}
 
+      {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
         <div className="report__main">
@@ -329,4 +330,21 @@ export function EvalReportPage() {
       </div>
     </div>
   );
+}
+
+
+type RubricPart = {eligible:number;scored:number;value:number|null};
+type RubricResult = {weighted_proxy:number|null;answer:RubricPart;evidence:RubricPart;case_count:number;notes:string[]};
+function RubricPanel({pid,eid}:{pid:string;eid:string}) {
+  const [open,setOpen]=useState(false);
+  const [answer,setAnswer]=useState(70);
+  const [evidence,setEvidence]=useState(30);
+  const run=useMutation({mutationFn:()=>api.post<RubricResult>(`/projects/${pid}/evaluations/${eid}/rubric-score`,{answer_weight:answer,evidence_weight:evidence})});
+  return <Card title="사용자 채점 기준 대조" actions={<Button size="sm" onClick={()=>setOpen(!open)}>{open?"접기":"열기"}</Button>}>
+    {open && <><p className="muted">공식 문항 원본에 제공된 key_facts와 gold_pages만 사용해요. 예시 가중치는 공식 규칙이 아닙니다. 핵심 사실 문자열 포함률과 검색 후보 페이지 일치율을 계산하며 주최 측 점수는 계산하지 않아요.</p>
+      <div className="row"><TextField id="rubric-answer" label="핵심 사실 비중 (%)" type="number" min={0} max={100} value={answer} onChange={(e)=>{setAnswer(Number(e.target.value));run.reset();}}/><TextField id="rubric-evidence" label="검색 페이지 비중 (%)" type="number" min={0} max={100} value={evidence} onChange={(e)=>{setEvidence(Number(e.target.value));run.reset();}}/><Button disabled={run.isPending || answer<0 || evidence<0 || answer+evidence!==100} onClick={()=>run.mutate()}>대조 점수 계산</Button></div>
+      {run.isError && <Notice tone="warn">{errorMessage(run.error)}</Notice>}
+      {run.data && <><p>자체 가중 점수: {run.data.weighted_proxy===null?"N/A":run.data.weighted_proxy.toFixed(2)} / 100 · 공식 점수 미측정</p><p>핵심 사실 {run.data.answer.value===null?"N/A":(run.data.answer.value*100).toFixed(1)+"%"} ({run.data.answer.scored}/{run.data.answer.eligible}) · 페이지 {run.data.evidence.value===null?"N/A":(run.data.evidence.value*100).toFixed(1)+"%"} ({run.data.evidence.scored}/{run.data.evidence.eligible})</p>{run.data.notes.map((n)=><p key={n} className="field__hint">{n}</p>)}</>}
+    </>}
+  </Card>;
 }
