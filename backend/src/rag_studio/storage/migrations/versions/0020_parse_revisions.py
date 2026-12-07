@@ -17,11 +17,15 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # base 삭제는 명시적으로 모든 테이블을 제거하는 경우에만 복원 제약을 생략한다.
-    if op.get_context().config.attributes.get("drop_all_tables"):
+    cfg = op.get_context().config
+    if cfg is not None and cfg.attributes.get("drop_all_tables"):
         return
     bind = op.get_bind()
     duplicates = bind.execute(
-        sa.text("SELECT project_id, sha256 FROM document_revisions GROUP BY project_id, sha256 HAVING COUNT(*) > 1 LIMIT 1")
+        sa.text(
+            "SELECT project_id, sha256 FROM document_revisions "
+            "GROUP BY project_id, sha256 HAVING COUNT(*) > 1 LIMIT 1"
+        )
     ).first()
     if duplicates:
         raise RuntimeError("재파싱 리비전이 있어 무손실 다운그레이드할 수 없습니다. 백업을 사용하세요.")
