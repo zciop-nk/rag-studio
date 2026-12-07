@@ -85,7 +85,9 @@ def uses(s: Session) -> list[dict[str, Any]]:
                 {
                     "id": idx.id,
                     "status": idx.status,
-                    "revisions": [m.get("revision") for m in idx.models if m.get("model_id") in (MODEL_ID, LEGACY_MODEL_ID)],
+                    "revisions": [
+                        m.get("revision") for m in idx.models if m.get("model_id") in (MODEL_ID, LEGACY_MODEL_ID)
+                    ],
                 }
             )
     return [{"project_id": pid, "name": names.get(pid, pid), **value} for pid, value in sorted(by.items())]
