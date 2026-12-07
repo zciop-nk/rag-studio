@@ -245,7 +245,7 @@ def _record(
             status=run.status.value,
             answer_status=run.answer_status.value if run.answer_status else None,
             question=case.question,
-            payload={"run": run.model_dump(mode="json"), "external": True},
+            payload={"run": run.model_dump(mode="json"), "external": True, "candidate_locators_provided": locs is not None},
         )
     )
     s.add(

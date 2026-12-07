@@ -52,7 +52,7 @@ export function DatasetsPage() {
   const [aiOpen, setAiOpen] = useState(false);
   const [newName, setNewName] = useState("기준 평가셋");
 
-  const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`) });
+  const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`), refetchInterval: q => q.state.data?.some(d=>d.active_ai_jobs?.length) ? 1500 : false });
   const list = datasets.data ?? [];
   const did = params.get("ds") ?? list.find((d) => !d.frozen)?.id ?? list[0]?.id ?? "";
   const ds = list.find((d) => d.id === did);
@@ -193,8 +193,9 @@ export function DatasetsPage() {
             )}
           </div>
 
+          {!!ds?.active_ai_jobs?.length && <Notice tone="neutral">자동 문항 작업 진행 중 · <Link to={`/projects/${pid}/jobs`}>실행 이력에서 진행률·취소 확인</Link></Notice>}
           {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.status ?? "succeeded"} · {h.error ?? ""} · {h.mode === "audit" ? "의미 검토" : h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
-          {!!ds?.generation_history?.some((h)=>Object.keys(h.quality_flags ?? {}).length || Object.keys(h.quality_reviews ?? {}).length) && <Card title="문항 품질 검토 기록">{ds.generation_history.slice(-10).reverse().flatMap((h)=>[...Object.entries(h.quality_flags ?? {}).map(([id,flags])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {flags.join(" · ")}</p>),...Object.entries(h.quality_reviews ?? {}).map(([id,v])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {v.support} · {v.context} · {v.reason} (AI 추정)</p>)])}</Card>}
+          {!!ds?.generation_history?.some((h)=>Object.keys(h.quality_flags ?? {}).length || Object.keys(h.quality_reviews ?? {}).length) && <Card title="문항 품질 검토 기록">{ds.generation_history.slice(-10).reverse().flatMap((h)=>[...Object.entries(h.quality_flags ?? {}).map(([id,flags])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {flags.join(" · ")}</p>),...Object.entries(h.quality_reviews ?? {}).map(([id,v])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {v.support} · {v.context} · {v.reason} ({h.audit_stale ? "문항 변경 또는 이전 기록: 재검토 필요" : "AI 추정"})</p>)])}</Card>}
           {ds?.generation_history?.slice(-1)[0]?.status === "running" && <Card title="중단된 AI 호출 확인"><p>5분 이상 지난 실행만 복구할 수 있어요. 제공자 사용량 및 앱의 미정산 비용을 먼저 확인하세요.</p><label className="checkbox"><input type="checkbox" checked={recoverConfirm} onChange={(e)=>setRecoverConfirm(e.target.checked)} />기존 호출이 종료됐고 사용량을 확인했어요.</label><Button disabled={!recoverConfirm || recover.isPending} onClick={()=>recover.mutate()}>중단 기록으로 전환</Button></Card>}
           {ds?.split_policy === "official" && <Notice tone="neutral">공식 평가셋 · 원본 ID·순서·split 유지. 자체 문항은 별도 평가셋에 추가하세요.</Notice>}
           {ds?.frozen && <Notice tone="neutral">잠긴 버전이에요. 고치려면 평가셋 목록에서 다음 버전을 고르세요.</Notice>}
@@ -422,10 +423,9 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
   const [snapshot, setSnapshot] = useState("");
   const [documentIds, setDocumentIds] = useState<string[]>([]);
   const [weights, setWeights] = useState<Record<string, number>>({});
-  const snapshots = useQuery({ queryKey: ["snapshots", pid], enabled: open, queryFn: () => api.get<{ id: string; seq: number; chunk_count: number; revision_ids: string[] }[]>(`/projects/${pid}/snapshots`) });
-  const documents = useQuery({ queryKey: ["sources", pid], enabled: open, queryFn: () => api.get<{ id: string; name: string; current_revision?: { id: string } }[]>(`/projects/${pid}/sources`) });
+  const snapshots = useQuery({ queryKey: ["snapshots", pid], enabled: open, queryFn: () => api.get<{ id: string; seq: number; chunk_count: number; revision_ids: string[]; documents?: {id:string;name:string;revision_id:string}[] }[]>(`/projects/${pid}/snapshots`) });
   const selectedSnapshot = snapshots.data?.find((s) => s.id === snapshot) ?? snapshots.data?.[0];
-  const selectableDocs = (documents.data ?? []).filter((d) => d.current_revision && selectedSnapshot?.revision_ids.includes(d.current_revision.id));
+  const selectableDocs = selectedSnapshot?.documents ?? [];
   const saved = useQuery({ queryKey: ["rag-brief", pid], enabled: open, queryFn: () => api.get<{ purpose: string; assessment?: { official_criteria?: string } } | null>(`/projects/${pid}/rag-brief`) });
   const purpose = purposeEdit ?? saved.data?.purpose ?? "";
   const providers = useQuery({ queryKey: ["question-providers"], enabled: open, queryFn: () => api.get<{ items: { id: string; kind: string; enabled: boolean }[] }>("/settings/providers") });
@@ -444,7 +444,7 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
     onSuccess: (r) => { setJobId(r.job_id); setConfirm(false); setBatchConfirm(false); plan.reset(); onDone(); },
   });
   const job = useQuery({queryKey:["job",jobId],enabled:!!jobId,queryFn:() => api.get<JobInfo>(`/jobs/${jobId}`),refetchInterval: (q) => ["queued","running"].includes(q.state.data?.status ?? "queued") ? 1000 : false});
-  const active = !!jobId && (!job.data || ["queued","running"].includes(job.data.status));
+  const active = !!jobId && !job.isError && (!job.data || ["queued","running"].includes(job.data.status));
   const cancel = useMutation({mutationFn:() => api.post(`/jobs/${jobId}:cancel`,{}),onSuccess:()=>{job.refetch();onDone();}});
   const busy = run.isPending || plan.isPending || batch.isPending || active;
 
@@ -469,7 +469,7 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
     {mode === "generate" && profile === "custom" && <fieldset disabled={busy}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); reset(); }} />{QTYPE_LABEL[t]}</label>)}</div>{types.map((t) => <TextField key={t} id={`weight-${t}`} label={`${QTYPE_LABEL[t]} 상대 비중`} type="number" min={1} max={100} value={weights[t] ?? 1} onChange={(e) => { setWeights((old) => ({...old,[t]:Math.max(1,Math.min(100,Math.floor(Number(e.target.value) || 1)))})); reset(); }} />)}</fieldset>}
     <p className="field__hint">답변 불가 후보·잘못된 전제·적대적 입력은 전체 자료 부재를 자동 확정하지 않아요. 사람이 검수하세요.</p>
     <p className="field__hint">생성은 미사용 청크를 우선하며 한 번 최대 16개 청크·20문항이에요. 보완은 최대 8개 기존 질문이며 공식 test는 전송하지 않아요.</p>
-    {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 청크 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>
+    {checked && <Card title="실행 조건 · 사전 확인"><p>{checked.destination} · {checked.model}</p><p>전송 입력 {checked.input_characters.toLocaleString()}자 · 이번 원문 구간 {checked.sampled_chunks}/{checked.total_chunks} · 기존 전송 {checked.previously_sent} · 보완 {checked.targets}문항</p><p>예상 비용 {checked.budget.estimate.toLocaleString()}원 · {Object.entries(checked.quota).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}</p>
       {checked.budget.paid && <label className="checkbox"><input type="checkbox" checked={confirm} disabled={busy} onChange={(e) => setConfirm(e.target.checked)} />표시된 API로 자료·목적·평가 기준을 전송하고 예상 비용을 확인했어요.</label>}
     </Card>}
     {checked && mode === "generate" && !reuseCovered && <Card title="자료 자동 배치 생성">
@@ -479,13 +479,13 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
       <label className="checkbox"><input type="checkbox" checked={batchConfirm} onChange={(e)=>setBatchConfirm(e.target.checked)} />선택 자료 범위와 최대 배치·비용 한도 내 반복 호출을 확인했어요.</label>
       <Button disabled={busy || !batchConfirm || !Number.isInteger(maxBatches) || maxBatches<1 || maxBatches>100 || (checked.budget.paid && (!confirm || maxCost<=0 || maxCost<checked.budget.estimate))} onClick={()=>batch.mutate()}>자동 배치 시작</Button>
     </Card>}
-    {jobId && <Card title="자동 생성 작업"><p>{job.data?.status ?? "queued"} · {job.data?.progress_done ?? 0}/{job.data?.progress_total ?? maxBatches} 배치</p>{job.data?.error && <Notice tone="warn">{job.data.error.message}</Notice>}{active && <Button disabled={cancel.isPending || job.data?.cancel_requested} onClick={()=>cancel.mutate()}>다음 배치부터 취소</Button>}{!active && <Button onClick={()=>{onDone();setJobId(null);}}>결과 새로고침</Button>}<p className="field__hint">완료한 문항은 보존되며 모두 미검수 상태예요.</p></Card>}
+    {jobId && <Card title="자동 생성 작업">{job.isError && <Notice tone="warn">작업을 조회하지 못했어요. <Link to={`/projects/${pid}/jobs`}>실행 이력</Link>에서 확인하세요.</Notice>}<p>{job.data?.status ?? "queued"} · {job.data?.progress_done ?? 0}/{job.data?.progress_total ?? maxBatches} 배치</p>{job.data?.error && <Notice tone="warn">{job.data.error.message}</Notice>}{active && <Button disabled={cancel.isPending || job.data?.cancel_requested} onClick={()=>cancel.mutate()}>다음 배치부터 취소</Button>}{!active && <Button onClick={()=>{onDone();setJobId(null);}}>결과 새로고침</Button>}<p className="field__hint">완료한 문항은 보존되며 모두 미검수 상태예요.</p></Card>}
     {batch.isError && <Notice tone="err">{errorMessage(batch.error)}</Notice>}
     {cancel.isError && <Notice tone="err">{errorMessage(cancel.error)}</Notice>}
     {busy && <Spinner label="AI 문항 처리 중" />}
     {plan.isError && <Notice tone="err">{errorMessage(plan.error)}</Notice>}
     {run.isError && <Notice tone="err">{errorMessage(run.error)}</Notice>}
     {run.data?.quality_reviews && <Card title={`AI 의미 검토 후보 · ${run.data.reviewed_candidates ?? 0}개`}>{Object.entries(run.data.quality_reviews).map(([id,v])=><div key={id}><p>{cases.find((c)=>c.id===id)?.question ?? id}</p><p className="muted">{v.support} · {v.context} · {v.reason}{v.duplicate_of ? ` · 유사 문항 ${v.duplicate_of}` : ""}</p></div>)}</Card>}
-    {run.data && !run.data.quality_reviews && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 청크 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
+    {run.data && !run.data.quality_reviews && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 원문 구간 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
   </Modal>;
 }

@@ -77,7 +77,9 @@ def score(s: Session, pid: str, eid: str, body: RubricInput) -> dict[str, Any]:
                         candidate_pages.add((doc.name, loc["page"]))
                 if not candidate_pages:
                     candidate_pages = None
-            elif not ev.preflight.get("conditions", {}).get("external"):
+            elif not ev.preflight.get("conditions", {}).get("external") or (
+                run is not None and (run.payload or {}).get("candidate_locators_provided") is True
+            ):
                 candidate_pages = set()
             evidence_score = 0.0 if result.failed and expected else page_coverage(expected, candidate_pages)
         else:

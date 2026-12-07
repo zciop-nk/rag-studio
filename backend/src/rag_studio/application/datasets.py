@@ -70,10 +70,32 @@ def cases_of(s: Session, did: str) -> list[EvalCaseRow]:
     return list(s.scalars(select(EvalCaseRow).where(EvalCaseRow.dataset_id == did).order_by(EvalCaseRow.seq)))
 
 
+def case_fingerprint(c: EvalCaseRow) -> str:
+    payload = [c.question, c.reference_answer, c.answerable, c.gold_locators, c.group_id, c.qtype, c.seq]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
 def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
     cs = cases_of(s, d.id)
     count = {st: sum(1 for c in cs if c.review_status == st) for st in ("draft", "reviewed", "excluded")}
     splits = {sp: sum(1 for c in cs if c.split == sp and c.review_status == "reviewed") for sp in SPLITS}
+    fingerprints = {c.id: case_fingerprint(c) for c in cs}
+    history = []
+    for h in d.generation_history:
+        copied = dict(h)
+        if h.get("quality_reviews"):
+            hashes = h.get("audit_hashes") or {}
+            copied["audit_stale"] = not hashes or any(fingerprints.get(cid) != digest for cid, digest in hashes.items())
+        history.append(copied)
+    active_jobs = [
+        j.id
+        for j in s.scalars(
+            select(Job).where(
+                Job.project_id == d.project_id, Job.kind == "questions.batch", Job.status.in_(("queued", "running"))
+            )
+        )
+        if j.params.get("dataset_id") == d.id
+    ]
     return {
         "id": d.id,
         "name": d.name,
@@ -82,7 +104,8 @@ def dataset_out(s: Session, d: Dataset) -> dict[str, Any]:
         "parent_id": d.parent_id,
         "split_seed": d.split_seed,
         "split_policy": d.split_policy,
-        "generation_history": d.generation_history,
+        "generation_history": history,
+        "active_ai_jobs": active_jobs,
         "import_manifest": d.import_manifest,
         "created_at": d.created_at,
         "frozen_at": d.frozen_at,
@@ -171,7 +194,7 @@ def freeze(s: Session, pid: str, did: str) -> dict[str, Any]:
         for key in ("target_ids", "unresolved_ids", "case_ids"):
             if key in copied:
                 copied[key] = [copied_ids[cid] for cid in copied[key] if cid in copied_ids]
-        for key in ("quality_flags", "quality_reviews"):
+        for key in ("quality_flags", "quality_reviews", "audit_hashes"):
             if key in copied:
                 copied[key] = {copied_ids[cid]: value for cid, value in copied[key].items() if cid in copied_ids}
         for cid, verdict in copied.get("quality_reviews", {}).items():

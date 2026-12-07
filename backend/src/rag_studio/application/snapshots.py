@@ -360,6 +360,16 @@ def snapshot_out(sn: Snapshot) -> dict[str, Any]:
 def list_snapshots(s: Session, pid: str) -> list[dict[str, Any]]:
     get_project(s, pid)
     return [
-        snapshot_out(x)
+        {
+            **snapshot_out(x),
+            "documents": [
+                {"id": doc.id, "name": doc.name, "revision_id": rev.id}
+                for rev, doc in s.execute(
+                    select(DocumentRevision, Document)
+                    .join(Document, Document.id == DocumentRevision.document_id)
+                    .where(DocumentRevision.id.in_(x.revision_ids), Document.project_id == pid)
+                )
+            ],
+        }
         for x in s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc()))
     ]

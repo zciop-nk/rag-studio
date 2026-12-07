@@ -119,3 +119,36 @@ def test_blob_store_not_faked(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("BLOB_READ_WRITE_TOKEN", raising=False)
     with pytest.raises(NotConfiguredError):
         BlobFileStore()
+
+
+def test_assessment_migration_preserves_referenced_rows(migrated_url: str):
+    from rag_studio.storage.migrate import downgrade, upgrade
+    from rag_studio.storage.models_data import Dataset, EvalCaseRow
+
+    db = Database(migrated_url)
+    with db.session() as s:
+        s.add(Project(id="migration_project", name="평가셋 이전 검증"))
+        s.flush()
+        s.add(Dataset(id="migration_dataset", project_id="migration_project", name="DEV", version=1))
+        s.flush()
+        s.add(
+            EvalCaseRow(
+                id="migration_case",
+                project_id="migration_project",
+                dataset_id="migration_dataset",
+                seq=1,
+                question="원문 질문",
+                origin="human",
+            )
+        )
+    downgrade(migrated_url, "0017")
+    with db.engine.connect() as c:
+        assert c.exec_driver_sql("SELECT question FROM eval_cases WHERE id='migration_case'").scalar() == "원문 질문"
+        if db.engine.dialect.name == "sqlite":
+            assert not c.exec_driver_sql("PRAGMA foreign_key_check").all()
+    upgrade(migrated_url)
+    with db.session() as s:
+        case = s.get(EvalCaseRow, "migration_case")
+        assert case is not None and case.question == "원문 질문"
+        assert s.get(Dataset, "migration_dataset") is not None
+    db.engine.dispose()
