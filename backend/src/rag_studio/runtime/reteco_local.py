@@ -110,6 +110,28 @@ def search(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, f
     ]
 
 
+def search_rank(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, float]]:
+    """FTS5 rank top-k plus exact doc-id tie handling; avoid reading every matched document."""
+    words = list(dict.fromkeys(re.findall(r"[^\W_]+", question.casefold())))[:MAX_QUERY_TERMS]
+    if not words:
+        return []
+    match = " OR ".join(f'"{word}"' for word in words)
+    ranked = conn.execute(
+        "SELECT rowid, rank FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?", (match, k + 1)
+    ).fetchall()
+    if len(ranked) > k and ranked[k - 1][1] == ranked[k][1]:
+        return search(conn, question, k)
+    hits = []
+    for rowid, cost in ranked[:k]:
+        doc = conn.execute("SELECT doc_id FROM docs WHERE rowid = ?", (rowid,)).fetchone()
+        if doc is None:
+            raise ValueError("rank returned a missing row")
+        hits.append((str(doc[0]), -float(cost)))
+    hits.sort(key=lambda hit: hit[0], reverse=True)
+    hits.sort(key=lambda hit: hit[1], reverse=True)
+    return hits
+
+
 def _checkpoint_hash(row: dict[str, Any]) -> str:
     payload = {k: v for k, v in row.items() if k != "checkpoint_sha256"}
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
