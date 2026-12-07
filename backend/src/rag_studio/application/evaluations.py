@@ -296,7 +296,9 @@ def _cost_check(
 # ---------------------------------------------------------------- 실행
 
 
-def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, str]:
+def create(
+    s: Session, pid: str, body: dict[str, Any], *, auto_approval: dict[str, Any] | None = None
+) -> tuple[EvaluationRow, str]:
     final_test.lock(s)
     pf = preflight(s, pid, body)
     if pf["blockers"]:
@@ -324,6 +326,8 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> tuple[EvaluationRow, s
         preflight={**{k: v for k, v in pf.items() if k != "case_ids"}, "budget_scope_version": 1},
         case_ids=pf["case_ids"],
     )
+    if auto_approval is not None:
+        ev.preflight = {**ev.preflight, "auto_approval": auto_approval}
     s.add(ev)
     s.flush()
     if ev.split == "test":

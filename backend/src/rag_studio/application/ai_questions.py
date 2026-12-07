@@ -209,11 +209,7 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     datasets.editable(d)
     if d.split_policy == "official" and req.mode == "generate":
         raise DomainError("OFFICIAL_IMMUTABLE", "공식 평가셋은 질문 보완만 할 수 있어요", status_code=422)
-    snap = (
-        s.get(Snapshot, req.snapshot_id)
-        if req.snapshot_id
-        else snapshots.latest_regular(s, pid)
-    )
+    snap = s.get(Snapshot, req.snapshot_id) if req.snapshot_id else snapshots.latest_regular(s, pid)
     if snap is None:
         raise DomainError("SNAPSHOT_REQUIRED", "자료 화면에서 스냅샷을 먼저 만드세요", status_code=422)
     if snap.project_id != pid:

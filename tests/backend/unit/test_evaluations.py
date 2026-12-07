@@ -771,3 +771,74 @@ def test_chunk_improvement_keeps_default_snapshot_and_revisions(client: TestClie
     assert sum(s["experimental"] for s in snapshots if s["id"] in ids) == len(ids) - 1
     repeat = pf(client, pid, repeat_of=original["id"], version_id=original["conditions"]["target"])
     assert not repeat["blockers"], repeat
+
+
+def test_paid_improvement_approval_and_group_limit(client: TestClient, app, monkeypatch):
+    pid, did = setup(client, app, answer=False, activate=False)
+    base = f"/api/v1/projects/{pid}"
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append(
+        {"id": "ans", "type": "answer.llm", "params": {"provider_id": "ext", "model": "gpt-x", "max_tokens": 100}}
+    )
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    monkeypatch.setenv("RS_EXT_KEY", "test-only")
+    ext = {"id": "ext", "kind": "openai_compat", "base_url": "https://api.example.com", "api_key_env": "RS_EXT_KEY"}
+    assert client.patch("/api/v1/settings/providers", json={"items": [ext]}).is_success
+    assert client.patch("/api/v1/settings/security", json={"external_transfer": "ask"}).is_success
+    assert client.patch("/api/v1/settings/budget", json={"app_limit": 5000}).is_success
+    assert client.patch(base, json={"budget_limit": 3000}).is_success
+    price = {"provider_kind": "openai_compat", "model": "gpt-x", "input_per_1k": 1.0, "output_per_1k": 4.0}
+    assert client.patch("/api/v1/settings/pricing", json={"items": [price | {"updated_at": "2026-12-01"}]}).is_success
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "근거에 따른 답변 [1]"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            },
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "abstention_accuracy"],
+        confirm_cost=True,
+    )
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "generation_error"},
+    ).is_success
+    before = len(calls)
+    assert not client.get(path).is_success
+    r = client.get(path, params={"max_cost": 500})
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["approval"]["paid"] and plan["approval"]["max_total"] == 500
+    body = {"confirmed": True, "plan_hash": plan["plan_hash"], "max_cost": 500}
+    assert client.post(path, json=body).status_code == 409
+    assert len(calls) == before
+    body["confirm_paid"] = True
+    r = client.post(path, json=body)
+    assert r.status_code == 202, r.text
+    duplicate = client.post(path, json=body)
+    assert duplicate.json()["data"]["experiment_id"] == r.json()["data"]["experiment_id"]
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+    assert result["approval"]["settled_est"] > 0 and result["approval"]["settled_est"] <= 500
+    assert len(calls) > before

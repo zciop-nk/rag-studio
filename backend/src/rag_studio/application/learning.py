@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -18,7 +19,7 @@ from ..runtime import design_advisor, improvement_graph
 from ..runtime.chunking import ChunkConfig
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion, Snapshot
-from . import budget, datasets, evaluations, experiments, jobs, pipelines, similarity, snapshots
+from . import budget, datasets, evaluations, experiments, final_test, jobs, pipelines, similarity, snapshots
 from .projects import get_project
 from .sources import read_text
 
@@ -282,8 +283,8 @@ def parameter_variants(
     return out
 
 
-def _answer_providers(s: Session, pid: str, raw: dict[str, Any]) -> dict[str, Any]:
-    """자동 비교는 네트워크 외부 전송이나 유료 호출을 승인하지 않는다."""
+def _answer_providers(s: Session, pid: str, raw: dict[str, Any], *, allow_paid: bool = False) -> dict[str, Any]:
+    """제공자 설정과 전송 정책 확인. 유료 호출은 별도 계획 승인이 필요하다."""
     providers: dict[str, Any] = {}
     for node in raw["nodes"]:
         if node["type"] != "answer.llm":
@@ -293,13 +294,13 @@ def _answer_providers(s: Session, pid: str, raw: dict[str, Any]) -> dict[str, An
         provider_id = params.get("provider_id", schema["provider_id"]["default"])
         model = params.get("model", schema["model"]["default"])
         p = budget.provider(s, provider_id)
-        if p.paid:
+        if p.paid and not allow_paid:
             raise DomainError(
                 "PAID_EXPERIMENT_UNSUPPORTED",
                 "유료 LLM은 비용 승인 후 동일 DEV 수동 재평가를 사용하세요",
                 status_code=422,
             )
-        budget.gate(s, pid, p, model, "", 16, False)
+        budget.gate(s, pid, p, model, "", 16, allow_paid)
         providers[p.id] = p.model_dump(mode="json")
     return providers
 
@@ -320,6 +321,8 @@ def prepare_experiment(
     mode: str = "retrieve",
     experiment_id: str | None = None,
     snapshot_variants: list[str] | None = None,
+    approval: dict[str, Any] | None = None,
+    approved_plan_hash: str | None = None,
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -363,7 +366,7 @@ def prepare_experiment(
                 n["params"]["snapshot_id"] = sid
         spec = pipelines.parse_spec(raw)
         if mode == "answer":
-            approved_providers.update(_answer_providers(s, pid, raw))
+            approved_providers.update(_answer_providers(s, pid, raw, allow_paid=bool(approval and approval["paid"])))
         if not _local_only(raw) or validate_spec(spec):
             raise DomainError("SPEC_INVALID", "다운로드 없는 로컬 검색 구성만 비교할 수 있어요", status_code=422)
         v = PipelineVersion(
@@ -385,6 +388,13 @@ def prepare_experiment(
             if requested["job_id"] is not None:
                 index_job_ids.append(requested["job_id"])
             hashes.add(index_key)
+    if approval is not None:
+        if any(approval["providers"].get(key) != value for key, value in approved_providers.items()):
+            raise DomainError("PROVIDER_CHANGED", "승인한 제공자 설정이 변경됐어요", status_code=409)
+        e.limits = {
+            **e.limits,
+            "auto_approval": {**approval, "experiment_id": e.id, "version_ids": vids},
+        }
     job = jobs.submit(
         s,
         pid,
@@ -395,6 +405,7 @@ def prepare_experiment(
             "index_job_ids": index_job_ids,
             "approved_providers": approved_providers,
             "embedding_revision": pipelines.local_embedding_revision(),
+            "approved_plan_hash": approved_plan_hash,
         },
     )
     return {"experiment_id": e.id, "job_id": job.id, "version_ids": vids}
@@ -414,15 +425,22 @@ def compare_job(ctx: jobs.JobContext) -> None:
     eid = ctx.params["experiment_id"]
     for vid in ctx.items(ctx.params["version_ids"]):
         with ctx.db.session() as s:
-            experiments.get(s, ctx.project_id, eid)
+            e = experiments.get(s, ctx.project_id, eid)
+            approval = e.limits.get("auto_approval") or {}
             for provider_id, approved in ctx.params.get("approved_providers", {}).items():
                 if budget.provider(s, provider_id).model_dump(mode="json") != approved:
                     raise DomainError("PROVIDER_CHANGED", "비교 승인 이후 제공자 설정이 변경됐어요", status_code=409)
             if not any(c.version_id == vid for c in experiments.candidates_of(s, eid)):
-                experiments.add_candidate(s, ctx.project_id, eid, vid)
+                experiments.add_candidate(
+                    s, ctx.project_id, eid, vid, confirm_cost=bool(approval.get("paid")), automatic=True
+                )
 
 
-def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "parameter") -> dict[str, Any]:
+def improvement_preview(
+    s: Session, pid: str, eid: str, strategy: str = "parameter", max_cost: float = 0
+) -> dict[str, Any]:
+    if not math.isfinite(max_cost) or max_cost < 0:
+        raise DomainError("VALIDATION_ERROR", "총 예상 비용 한도를 확인하세요", status_code=422)
     ev = evaluations.get_evaluation(s, pid, eid)
     d = datasets.get_dataset(s, pid, ev.dataset_id)
     if (
@@ -438,13 +456,8 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
     rows = evaluations.results_of(s, eid)
     causes = {r.confirmed_cause or r.cause for r in rows}
-    if ev.mode == "answer" and "faithfulness_judge" in ev.metrics:
-        raise DomainError(
-            "IMPROVEMENT_UNSUPPORTED",
-            "LLM 판정 조건은 동일 DEV 수동 재평가를 사용하세요",
-            status_code=422,
-        )
-    approved_providers = _answer_providers(s, pid, v.spec) if ev.mode == "answer" else {}
+    judge = ev.preflight.get("conditions", {}).get("judge") if "faithfulness_judge" in ev.metrics else None
+    approved_providers = _answer_providers(s, pid, v.spec, allow_paid=max_cost > 0) if ev.mode == "answer" else {}
     answer_problem = ev.mode == "answer" and (
         bool(causes.intersection({"abstain_wrong", "generation_error"}))
         or any(
@@ -510,7 +523,7 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
             "reason": "동일 DEV에서 구성 가설 비교",
             "candidates": candidates,
         }
-        return _with_plan_hash(plan)
+        return _approved_plan(s, pid, plan, max_cost, judge, len(ev.case_ids))
     choices: list[tuple[dict[str, Any], tuple[str, ...]]] = []
     if answer_problem:
         choices.extend(
@@ -558,8 +571,62 @@ def improvement_preview(s: Session, pid: str, eid: str, strategy: str = "paramet
                 "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
                 "candidates": candidates,
             }
-            return _with_plan_hash(plan)
+            return _approved_plan(s, pid, plan, max_cost, judge, len(ev.case_ids))
     raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 숫자 설정이 없어요", status_code=422)
+
+
+def _approved_plan(
+    s: Session, pid: str, plan: dict[str, Any], max_cost: float, judge: dict[str, Any] | None, count: int
+) -> dict[str, Any]:
+    providers: dict[str, Any] = {}
+    prices: dict[str, Any] = {}
+    estimates: list[float] = []
+    for candidate in plan["candidates"]:
+        calls = []
+        if plan["mode"] == "answer":
+            for node in candidate["spec"]["nodes"]:
+                if node["type"] == "answer.llm":
+                    p = REGISTRY[node["type"]].params.model_validate(node["params"])
+                    calls.append(p.model_dump())
+            if judge:
+                calls.append(judge)
+        estimate = 0.0
+        for call in calls:
+            provider = budget.provider(s, call["provider_id"])
+            providers[provider.id] = provider.model_dump(mode="json")
+            if provider.paid and max_cost <= 0:
+                raise DomainError("EXPERIMENT_COST_REQUIRED", "유료 비교 전체 예상 비용 한도를 지정하세요", status_code=422)
+            info = budget.gate(s, pid, provider, call["model"], "x" * 3000, call["max_tokens"], True)
+            if provider.paid:
+                price = budget.price_of(s, provider, call["model"])
+                assert price is not None
+                prices[f"{provider.id}:{call['model']}"] = price.model_dump(mode="json")
+                estimate += float(info["estimate"]) * count
+        estimates.append(round(estimate, 2))
+    paid = bool(prices)
+    per_candidate = max_cost / len(estimates) if paid else plan["limits"].get("max_cost")
+    total = round(sum(estimates), 2)
+    if paid and (max(estimates) > float(per_candidate) or max_cost > budget.remaining_budget(s, pid)):
+        raise DomainError(
+            "EXPERIMENT_COST_LIMIT",
+            "후보별 예상 비용 또는 전체 한도가 남은 예산을 넘어요",
+            status_code=402,
+            details={"estimates": estimates, "total_estimate": total, "per_candidate": per_candidate},
+        )
+    plan["approval"] = {
+        "paid": paid,
+        "providers": providers,
+        "prices": prices,
+        "judge": judge,
+        "max_total": max_cost if paid else None,
+        "per_candidate": per_candidate,
+        "estimates": estimates,
+        "total_estimate": total,
+        "case_count": count,
+    }
+    if paid:
+        plan["limits"] = {**plan["limits"], "max_cost": per_candidate}
+    return _with_plan_hash(plan)
 
 
 def _with_plan_hash(plan: dict[str, Any]) -> dict[str, Any]:
@@ -567,10 +634,25 @@ def _with_plan_hash(plan: dict[str, Any]) -> dict[str, Any]:
     return {**plan, "plan_hash": digest}
 
 
-def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str, strategy: str = "parameter") -> dict[str, Any]:
-    plan = improvement_preview(s, pid, eid, strategy)
+def improvement_submit(
+    s: Session,
+    pid: str,
+    eid: str,
+    plan_hash: str,
+    strategy: str = "parameter",
+    max_cost: float = 0,
+    confirm_paid: bool = False,
+) -> dict[str, Any]:
+    final_test.lock(s)
+    plan = improvement_preview(s, pid, eid, strategy, max_cost)
     if plan_hash != plan["plan_hash"]:
         raise DomainError("CONDITION_MISMATCH", "개선 계획이 변경됐어요. 다시 확인하세요", status_code=409)
+    if plan["approval"]["paid"] and not confirm_paid:
+        raise DomainError("COST_CONFIRM_REQUIRED", "외부 전송 및 전체 비용을 승인하세요", status_code=409)
+    if plan["approval"]["paid"]:
+        for j in s.scalars(select(Job).where(Job.project_id == pid)):
+            if j.params.get("approved_plan_hash") == plan_hash:
+                return {"experiment_id": j.params["experiment_id"], "job_id": j.id}
     if strategy == "chunking":
         return _submit_chunk_compare(s, pid, plan)
     return prepare_experiment(
@@ -589,6 +671,8 @@ def improvement_submit(s: Session, pid: str, eid: str, plan_hash: str, strategy:
         metrics=plan["metrics"],
         limits=plan["limits"],
         mode=plan["mode"],
+        approval=plan["approval"],
+        approved_plan_hash=plan["plan_hash"],
     )
 
 
@@ -611,7 +695,17 @@ def _submit_chunk_compare(s: Session, pid: str, plan: dict[str, Any]) -> dict[st
         snapshots.request_snapshot(s, pid, cfg, plan["revision_ids"], experimental=True)
         for cfg in plan["chunk_configs"][1:]
     ]
-    job = jobs.submit(s, pid, "learning.chunk_compare", {"experiment_id": e.id, "plan": plan, "snapshot_jobs": job_ids})
+    job = jobs.submit(
+        s,
+        pid,
+        "learning.chunk_compare",
+        {
+            "experiment_id": e.id,
+            "plan": plan,
+            "snapshot_jobs": job_ids,
+            "approved_plan_hash": plan["plan_hash"],
+        },
+    )
     return {"experiment_id": e.id, "job_id": job.id}
 
 
@@ -653,7 +747,8 @@ def chunk_compare_job(ctx: jobs.JobContext) -> None:
         if plan["embedding_revision"] and pipelines.local_embedding_revision() != plan["embedding_revision"]:
             raise DomainError("MODEL_CHANGED", "승인한 임베딩 모델 리비전이 변경됐어요", status_code=409)
         if plan["mode"] == "answer" and (
-            _answer_providers(s, ctx.project_id, plan["candidates"][0]["spec"]) != plan["approved_providers"]
+            _answer_providers(s, ctx.project_id, plan["candidates"][0]["spec"], allow_paid=plan["approval"]["paid"])
+            != plan["approved_providers"]
         ):
             raise DomainError("PROVIDER_CHANGED", "승인한 제공자가 변경됐어요", status_code=409)
         prepare_experiment(
@@ -670,4 +765,6 @@ def chunk_compare_job(ctx: jobs.JobContext) -> None:
             mode=plan["mode"],
             experiment_id=ctx.params["experiment_id"],
             snapshot_variants=ids,
+            approval=plan["approval"],
+            approved_plan_hash=plan["plan_hash"],
         )

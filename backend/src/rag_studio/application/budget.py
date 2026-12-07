@@ -20,7 +20,7 @@ from ..domain.providers import Price, PricingSettings, Provider, ProvidersSettin
 from ..errors import DomainError
 from ..runtime import llm
 from ..storage.db import BudgetLock, BudgetReservation, Project, UsageRecord
-from ..storage.models_data import EvaluationRow
+from ..storage.models_data import EvaluationRow, ExperimentCandidateRow
 from .settings_service import app_budget, get_section
 
 
@@ -104,6 +104,9 @@ STOP_CODES = frozenset(
         "PRICE_INVALID",
         "COST_CONFIRM_REQUIRED",
         "PROVIDER_CHANGED",
+        "PRICE_CHANGED",
+        "EXPERIMENT_COST_LIMIT",
+        "EXPERIMENT_APPROVAL_REQUIRED",
         "PROVIDER_UNKNOWN",
         "PROVIDER_DISABLED",
         "LOCAL_PROVIDER_REQUIRED",
@@ -134,6 +137,42 @@ def evaluation_cost(s: Session, evaluation_id: str) -> dict[str, Any]:
         )
     ).one()
     return {"settled_est": float(row[0]), "reserved_est": float(row[1]), "tracked_calls": int(row[2])}
+
+
+def experiment_cost(s: Session, experiment_id: str) -> dict[str, float]:
+    ids = select(ExperimentCandidateRow.evaluation_id).where(ExperimentCandidateRow.experiment_id == experiment_id)
+    row = s.execute(
+        select(
+            func.coalesce(
+                func.sum(case((BudgetReservation.state == "settled", BudgetReservation.actual_cost), else_=0.0)), 0.0
+            ),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (BudgetReservation.state.in_(("reserved", "unknown")), BudgetReservation.estimate),
+                        else_=0.0,
+                    )
+                ),
+                0.0,
+            ),
+        ).where(BudgetReservation.evaluation_id.in_(ids))
+    ).one()
+    return {"settled_est": float(row[0]), "reserved_est": float(row[1])}
+
+
+def _check_approval(s: Session, ev: EvaluationRow, p: Provider, model: str) -> dict[str, Any] | None:
+    approval = ev.preflight.get("auto_approval")
+    if approval is None:
+        return None
+    if approval["providers"].get(p.id) != p.model_dump(mode="json"):
+        raise DomainError("PROVIDER_CHANGED", "실험 승인 이후 제공자 설정이 변경됐어요", status_code=409)
+    if p.paid:
+        price = price_of(s, p, model)
+        if price is None or price.model_dump(mode="json") != approval["prices"].get(f"{p.id}:{model}"):
+            raise DomainError("PRICE_CHANGED", "실험 승인 이후 모델·단가가 변경됐어요", status_code=409)
+        if not approval["paid"]:
+            raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "유료 실험 승인이 없어요", status_code=409)
+    return approval
 
 
 def remaining_budget(s: Session, project_id: str) -> float:
@@ -283,6 +322,22 @@ def reserve(
                 ev = ledger.get(EvaluationRow, evaluation_id)
                 if ev is None or ev.project_id != project_id:
                     raise DomainError("EVALUATION_UNKNOWN", "비용을 기록할 평가가 없어요", status_code=404)
+                approval = _check_approval(ledger, ev, current, model)
+                if approval and approval["paid"]:
+                    scope = approval["experiment_id"]
+                    member = ledger.scalar(
+                        select(ExperimentCandidateRow.id).where(
+                            ExperimentCandidateRow.experiment_id == scope,
+                            ExperimentCandidateRow.evaluation_id == ev.id,
+                        )
+                    )
+                    if member is None:
+                        raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "실험 후보 연결을 확인하세요", status_code=409)
+                    used_group = experiment_cost(ledger, scope)
+                    if used_group["settled_est"] + used_group["reserved_est"] + amount > approval["max_total"]:
+                        raise DomainError(
+                            "EXPERIMENT_COST_LIMIT", "전체 실험 예상 비용 한도에 도달했어요", status_code=402
+                        )
                 limit = ev.limits.get("max_cost")
                 if limit is not None:
                     if ev.preflight.get("budget_scope_version") != 1:
@@ -387,6 +442,10 @@ def call(
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     if s.info.get("remote"):
         raise DomainError("REMOTE_LOCAL_REQUIRED", "LLM 호출은 현재 로컬에서만 지원해요", status_code=409)
+    if evaluation_id is not None:
+        ev = s.get(EvaluationRow, evaluation_id)
+        if ev is not None:
+            _check_approval(s, ev, p, model)
     prompt = "\n".join(m["content"] for m in messages)
     cfg = llm.ProviderConfig(p.kind, p.base_url, model, p.api_key_env)
     llm.check_deadline(deadline)
