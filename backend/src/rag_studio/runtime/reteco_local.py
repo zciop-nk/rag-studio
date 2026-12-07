@@ -193,8 +193,16 @@ def run_release(
         lock.write("active evaluation; remove only after confirming the process has stopped")
     try:
         return _run_release(
-            data, out, subtrack, split, domains=domains, history=history,
-            top_k=top_k, cache=cache, workers=workers, resume=resume,
+            data,
+            out,
+            subtrack,
+            split,
+            domains=domains,
+            history=history,
+            top_k=top_k,
+            cache=cache,
+            workers=workers,
+            resume=resume,
         )
     finally:
         lock_path.unlink()
@@ -337,7 +345,8 @@ def _run_release(
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending = {
-                pool.submit(evaluate_domain, domain): domain for domain in selected
+                pool.submit(evaluate_domain, domain): domain
+                for domain in selected
                 if domain not in report["per_domain"]
             }
             for future in as_completed(pending):
