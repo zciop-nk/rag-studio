@@ -452,3 +452,85 @@ def test_question_profile_allocation():
         assert sum(result.values()) == 17
         assert set(result) == set(weights)
     assert allocate(10, {"fact": 30, "comparison": 70}) == {"fact": 3, "comparison": 7}
+
+
+def test_negative_question_and_independent_audit(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        if payload["mode"] == "audit":
+            row = {"case_id": payload["targets"][0]["case_id"], "support": "supported", "reason": "표본 검토"}
+        else:
+            row = {
+                "question": "우주 여행 지원금의 지급 조건은?",
+                "reference_answer": "",
+                "type": "unanswerable",
+                "answerable": False,
+                "evidence": [],
+            }
+        return llm.LLMReply(json.dumps([row], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {"purpose": "규정 검증", "provider_id": "ollama", "model": "fixture", "count": 1, "types": ["unanswerable"]}
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    r = client.post(f"{path}:generate-ai", json=req | {"plan_hash": pre.json()["data"]["plan_hash"]})
+    assert r.is_success, r.text
+    case = client.get(f"{path}/cases").json()["data"][0]
+    assert not case["answerable"] and case["review_status"] == "draft"
+    assert case["id"] in r.json()["data"]["quality_flags"]
+    req = req | {"mode": "audit", "model": "independent-fixture"}
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    r = client.post(f"{path}:generate-ai", json=req | {"plan_hash": pre.json()["data"]["plan_hash"]})
+    assert r.is_success, r.text
+    assert r.json()["data"]["quality_reviews"][case["id"]]["support"] == "uncertain"
+    assert client.get(f"{path}/cases").json()["data"][0]["review_status"] == "draft"
+
+
+def test_auto_batch_queue_cancel_and_execute(client: TestClient, app, monkeypatch):
+    pid = sample(client, app)
+    did = new_ds(client, pid)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    path = f"{base}/datasets/{did}"
+    calls = []
+
+    def fake_chat(cfg, messages, max_tokens, temperature, transport=None):
+        payload = json.loads(messages[-1]["content"])
+        chunk = payload["sources"][0]
+        calls.append(chunk["chunk_id"])
+        row = {
+            "question": f"자료 확인 질문 {len(calls)}",
+            "reference_answer": chunk["text"][:20],
+            "type": "fact",
+            "evidence": [{"chunk_id": chunk["chunk_id"], "quote": chunk["text"][:20]}],
+        }
+        return llm.LLMReply(json.dumps([row], ensure_ascii=False), 100, 50)
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    req = {"purpose": "규정 검증", "provider_id": "ollama", "model": "fixture", "count": 1, "types": ["fact"]}
+    pre = client.post(f"{path}:generate-ai-preflight", json=req)
+    assert pre.is_success, pre.text
+    body = {"request": req | {"plan_hash": pre.json()["data"]["plan_hash"]}, "max_batches": 2}
+    queued = client.post(f"{path}:generate-ai-batch", json=body)
+    assert queued.status_code == 202, queued.text
+    job_id = queued.json()["data"]["job_id"]
+    assert client.post(f"{path}:generate-ai-batch", json=body).status_code == 409
+    assert client.post(f"/api/v1/jobs/{job_id}:cancel").is_success
+    drain(app)
+    assert not calls
+    queued = client.post(f"{path}:generate-ai-batch", json=body)
+    assert queued.status_code == 202, queued.text
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{queued.json()['data']['job_id']}").json()["data"]
+    assert job["status"] == "succeeded", job["error"]
+    assert 1 <= len(calls) <= 2 and len(calls) == len(set(calls))
+    assert len(client.get(f"{path}/cases").json()["data"]) == len(calls)

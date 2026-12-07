@@ -254,11 +254,12 @@ def reserve(
     confirmed: bool,
     *,
     evaluation_id: str | None = None,
+    reservation_id: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """독립 트랜잭션에서 검사+예약을 원자적으로 커밋한다. 실패 시 호출 금지."""
     if not p.paid:
         raise ValueError("유료 제공자만 예약할 수 있어요")
-    rid = uuid4().hex
+    rid = reservation_id or uuid4().hex
     try:
         with Session(_engine(s)) as ledger, ledger.begin():
             _lock(ledger)
@@ -373,6 +374,7 @@ def call(
     transport: httpx.BaseTransport | None = None,
     evaluation_id: str | None = None,
     deadline: float | None = None,
+    reservation_id: str | None = None,
 ) -> tuple[llm.LLMReply, float | None, dict[str, Any]]:
     """Studio의 공통 유료 호출 경계: 예약 커밋 → 네트워크 → 독립 정산."""
     if s.info.get("remote"):
@@ -386,7 +388,17 @@ def call(
         reply = llm.chat(cfg, messages, max_tokens, temperature, transport=transport)
         llm.check_deadline(deadline)
         return reply, None, info
-    rid, info = reserve(s, project_id, p, model, prompt, max_tokens, confirmed, evaluation_id=evaluation_id)
+    rid, info = reserve(
+        s,
+        project_id,
+        p,
+        model,
+        prompt,
+        max_tokens,
+        confirmed,
+        evaluation_id=evaluation_id,
+        reservation_id=reservation_id,
+    )
     try:
         cfg.timeout = llm.remaining_timeout(deadline)
     except llm.LLMError:

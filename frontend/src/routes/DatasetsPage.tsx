@@ -193,7 +193,8 @@ export function DatasetsPage() {
             )}
           </div>
 
-          {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.status ?? "succeeded"} · {h.error ?? ""} · {h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
+          {!!ds?.generation_history?.length && <Card title="AI 생성·보완 이력">{ds.generation_history.slice(-10).reverse().map((h, i) => <p key={i} className="field__hint">{h.created_at} · {h.status ?? "succeeded"} · {h.error ?? ""} · {h.mode === "audit" ? "의미 검토" : h.mode === "enrich" ? "보완" : "생성"} · {h.model} · 청크 {h.sample_ids.length} · 비용 {h.cost ?? "미측정/로컬"} · {Object.entries(h.by_type).map(([t,n]) => `${QTYPE_LABEL[t] ?? t} ${n}개`).join(" · ")}</p>)}</Card>}
+          {!!ds?.generation_history?.some((h)=>Object.keys(h.quality_flags ?? {}).length || Object.keys(h.quality_reviews ?? {}).length) && <Card title="문항 품질 검토 기록">{ds.generation_history.slice(-10).reverse().flatMap((h)=>[...Object.entries(h.quality_flags ?? {}).map(([id,flags])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {flags.join(" · ")}</p>),...Object.entries(h.quality_reviews ?? {}).map(([id,v])=><p key={h.created_at+id}>{cases.data?.find((c)=>c.id===id)?.question ?? id} · {v.support} · {v.context} · {v.reason} (AI 추정)</p>)])}</Card>}
           {ds?.generation_history?.slice(-1)[0]?.status === "running" && <Card title="중단된 AI 호출 확인"><p>5분 이상 지난 실행만 복구할 수 있어요. 제공자 사용량 및 앱의 미정산 비용을 먼저 확인하세요.</p><label className="checkbox"><input type="checkbox" checked={recoverConfirm} onChange={(e)=>setRecoverConfirm(e.target.checked)} />기존 호출이 종료됐고 사용량을 확인했어요.</label><Button disabled={!recoverConfirm || recover.isPending} onClick={()=>recover.mutate()}>중단 기록으로 전환</Button></Card>}
           {ds?.split_policy === "official" && <Notice tone="neutral">공식 평가셋 · 원본 ID·순서·split 유지. 자체 문항은 별도 평가셋에 추가하세요.</Notice>}
           {ds?.frozen && <Notice tone="neutral">잠긴 버전이에요. 고치려면 평가셋 목록에서 다음 버전을 고르세요.</Notice>}
@@ -287,7 +288,7 @@ export function DatasetsPage() {
         </>
       )}
 
-      {ds && <AIQuestionModal key={did} official={ds.split_policy === "official"} open={aiOpen} onOpenChange={setAiOpen} pid={pid} did={did} onDone={refresh} />}
+      {ds && <AIQuestionModal key={did} official={ds.split_policy === "official"} cases={cases.data ?? []} open={aiOpen} onOpenChange={setAiOpen} pid={pid} did={did} onDone={refresh} />}
       {ds && <ImportModal key={did} open={importOpen} onOpenChange={setImportOpen} pid={pid} did={did} onDone={refresh} />}
     </div>
   );
@@ -400,11 +401,13 @@ function ImportModal({ open, onOpenChange, pid, did, onDone }: { open: boolean; 
 
 const AI_TYPES = ["fact", "procedure", "comparison", "temporal", "table", "multi_hop", "reasoning", "conflict", "context", "troubleshooting", "condition", "exception", "numerical", "causal", "cross_document", "unanswerable", "false_premise", "adversarial"];
 type AIPreflight = { plan_hash: string; destination: string; model: string; sampled_chunks: number; total_chunks: number; previously_sent: number; input_characters: number; targets: number; quota: Record<string, number>; budget: { paid: boolean; estimate: number } };
-type AIResult = { added: number; rejected: number; requested: number; by_type: Record<string, number>; missing_by_type: Record<string, number>; sampled_chunks: number; total_chunks: number; covered_chunks: number; cost: number | null };
-function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; official: boolean; onDone: () => void }) {
+type AIResult = { reviewed_candidates?: number; quality_reviews?: Record<string,{support:string; context:string; reason:string; duplicate_of?:string|null}>; added: number; rejected: number; requested: number; by_type: Record<string, number>; missing_by_type: Record<string, number>; sampled_chunks: number; total_chunks: number; covered_chunks: number; cost: number | null };
+function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; pid: string; did: string; official: boolean; cases: EvalCaseItem[]; onDone: () => void }) {
   const [purposeEdit, setPurpose] = useState<string | null>(null);
-  const [modeEdit, setMode] = useState<"generate" | "enrich" | null>(null);
-  const mode = official ? "enrich" : modeEdit ?? "generate";
+  const [modeEdit, setMode] = useState<"generate" | "enrich" | "audit" | null>(null);
+  const mode = official ? (modeEdit === "audit" ? "audit" : "enrich") : modeEdit ?? "generate";
+  const [targets, setTargets] = useState<string[]>([]);
+  const eligible = cases.filter((c)=>c.review_status === "draft" && c.source_split !== "test" && c.split !== "test" && (mode === "audit" || (c.answerable && (!c.gold_locators.length || !c.reference_answer?.trim()))));
   const [provider, setProvider] = useState("ollama");
   const [model, setModel] = useState("qwen2.5:7b");
   const [count, setCount] = useState(10);
@@ -427,7 +430,7 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
   const purpose = purposeEdit ?? saved.data?.purpose ?? "";
   const providers = useQuery({ queryKey: ["question-providers"], enabled: open, queryFn: () => api.get<{ items: { id: string; kind: string; enabled: boolean }[] }>("/settings/providers") });
   const selected = providers.data?.items.find((p) => p.id === provider && p.enabled);
-  const request = { purpose, provider_id: provider, model, count, types, mode, reuse_covered: reuseCovered, profile, weights: profile === "custom" ? Object.fromEntries(types.map((t) => [t, weights[t] ?? 1])) : {}, snapshot_id: selectedSnapshot?.id, document_ids: documentIds };
+  const request = { purpose, provider_id: provider, model, count, types, mode, reuse_covered: reuseCovered, profile, weights: profile === "custom" ? Object.fromEntries(types.map((t) => [t, weights[t] ?? 1])) : {}, snapshot_id: selectedSnapshot?.id, document_ids: documentIds, target_ids: mode === "generate" ? [] : targets };
   const key = JSON.stringify(request);
   const plan = useMutation({ mutationFn: async () => ({ key, value: await api.post<AIPreflight>(`/projects/${pid}/datasets/${did}:generate-ai-preflight`, request) }), onSuccess: () => setConfirm(false) });
   const checked = plan.data?.key === key ? plan.data.value : null;
@@ -448,7 +451,9 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
   const valid = !!selectedSnapshot && !!selected && !!purpose.trim() && !!model.trim() && types.length > 0 && Number.isInteger(count) && count >= 1 && count <= 20;
   const reset = () => { setConfirm(false); setBatchConfirm(false); plan.reset(); };
   return <Modal open={open} onOpenChange={(o) => { if (!busy) { if (!o) reset(); onOpenChange(o); } }} title="목적별 AI 질문 생성" description="자료 스냅샷의 청크를 배치별로 선택하고 원문 인용을 검증해요. 기존 질문 보완은 질문을 바꾸지 않습니다." footer={<><Button disabled={busy || !valid} onClick={() => plan.mutate()}>호출 조건 확인</Button><Button variant="primary" disabled={busy || !valid || !checked || (!!checked.budget.paid && !confirm)} onClick={() => run.mutate()}>AI 문항 생성·보완</Button></>}>
-    <SelectField id="ai-question-mode" label="작업" value={mode} onChange={(e) => { setMode(e.target.value as "generate" | "enrich"); reset(); }} options={official ? [{value:"enrich",label:"기존 공식 질문의 정답·근거 보완"}] : [{value:"generate",label:"새 질문 생성"},{value:"enrich",label:"기존 질문의 정답·근거 보완"}]} />
+    <SelectField id="ai-question-mode" label="작업" value={mode} onChange={(e) => { setMode(e.target.value as "generate" | "enrich" | "audit"); setTargets([]); reset(); }} options={official ? [{value:"enrich",label:"기존 공식 질문의 정답·근거 보완"},{value:"audit",label:"문항 의미·정답 독립 검토"}] : [{value:"generate",label:"새 질문 생성"},{value:"enrich",label:"기존 질문의 정답·근거 보완"},{value:"audit",label:"문항 의미·정답 독립 검토"}]} />
+    {mode !== "generate" && <fieldset disabled={busy}><legend>대상 문항 선택 (선택 없음 = 미검수 문항 자동 순환, 최대 8개)</legend>{eligible.map((c)=><label key={c.id} className="checkbox"><input type="checkbox" checked={targets.includes(c.id)} disabled={!targets.includes(c.id) && targets.length>=8} onChange={(e)=>{setTargets((old)=>e.target.checked?[...old,c.id]:old.filter((id)=>id!==c.id));reset();}} />{c.question}</label>)}</fieldset>}
+    {mode === "audit" && <Notice tone="neutral">생성에 사용하지 않은 모델을 선택하면 별도의 의미·정답 검토를 할 수 있어요. 표본 근거 기반 추정이며 검수 상태는 변경하지 않아요.</Notice>}
     <label htmlFor="ai-question-purpose">RAG 목적 및 평가 요구사항</label>
     <textarea id="ai-question-purpose" className="input" rows={4} maxLength={3000} value={purpose} disabled={busy} onChange={(e) => { setPurpose(e.target.value); reset(); }} />
     {saved.data?.assessment?.official_criteria && <p className="field__hint">저장된 공식 심사 기준도 생성에 반영해요.</p>}
@@ -480,6 +485,7 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, onDone }: { o
     {busy && <Spinner label="AI 문항 처리 중" />}
     {plan.isError && <Notice tone="err">{errorMessage(plan.error)}</Notice>}
     {run.isError && <Notice tone="err">{errorMessage(run.error)}</Notice>}
-    {run.data && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 청크 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
+    {run.data?.quality_reviews && <Card title={`AI 의미 검토 후보 · ${run.data.reviewed_candidates ?? 0}개`}>{Object.entries(run.data.quality_reviews).map(([id,v])=><div key={id}><p>{cases.find((c)=>c.id===id)?.question ?? id}</p><p className="muted">{v.support} · {v.context} · {v.reason}{v.duplicate_of ? ` · 유사 문항 ${v.duplicate_of}` : ""}</p></div>)}</Card>}
+    {run.data && !run.data.quality_reviews && <Notice tone={run.data.added === run.data.requested ? "ok" : "warn"}>{run.data.requested}개 요청 · {run.data.added}개 저장 · {run.data.rejected}개 검증 탈락 · 누적 전송 청크 {run.data.covered_chunks}/{run.data.total_chunks} · 비용 {run.data.cost === null ? "미측정/로컬" : run.data.cost.toLocaleString() + "원"} · {Object.entries(run.data.by_type).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ")}. 부족 유형: {Object.entries(run.data.missing_by_type).filter(([,n]) => n > 0).map(([t,n]) => `${QTYPE_LABEL[t]} ${n}개`).join(" · ") || "없음"}. 모두 미검수예요.</Notice>}
   </Modal>;
 }
