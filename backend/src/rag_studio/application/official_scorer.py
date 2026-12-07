@@ -68,8 +68,84 @@ def parse(domain: ScorerDomain) -> tuple[dict[str, dict[str, int]], dict[str, di
     return qrels, run
 
 
+
+def parse_release(
+    domain: ScorerDomain,
+) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, float]], dict[str, int]]:
+    """원본 corpus ID를 입력한 경우 RETECO score_runs.py의 집계 정책을 적용한다."""
+    assert domain.corpus_ids is not None
+    corpus = set(domain.corpus_ids.split())
+    if not corpus:
+        raise invalid("원본 corpus의 전체 문서 ID가 필요해요")
+    qrels: dict[str, dict[str, int]] = {}
+    try:
+        for line in domain.qrels.splitlines():
+            if not line.strip():
+                continue
+            qid, _, docid, grade = line.split()
+            rel = int(grade)
+            docs = qrels.setdefault(qid, {})
+            if rel < 0 or (docid in docs and docs[docid] != rel):
+                raise ValueError("qrels")
+            docs[docid] = rel
+    except ValueError as exc:
+        raise invalid("qrels 열과 음수가 아닌 relevance 및 충돌 여부를 확인하세요") from exc
+    if not qrels:
+        raise invalid("qrels에 채점할 topic이 없어요")
+    run: dict[str, dict[str, float]] = {}
+    seen: dict[str, set[str]] = {}
+    ranked: dict[str, list[tuple[int, float]]] = {}
+    counts = dict.fromkeys(
+        (
+            "malformed_lines",
+            "unknown_topics",
+            "duplicate_documents",
+            "unknown_documents",
+            "duplicate_ranks",
+            "rank_score_disagreements",
+        ),
+        0,
+    )
+    for line in domain.run.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        try:
+            qid, _, docid, rank, raw_score, _ = parts
+            val = float(raw_score)
+            if not math.isfinite(val):
+                raise ValueError("score")
+        except ValueError:
+            counts["malformed_lines"] += 1
+            continue
+        if qid not in qrels:
+            counts["unknown_topics"] += 1
+            continue
+        try:
+            ranked.setdefault(qid, []).append((int(rank), val))
+        except ValueError:
+            pass
+        ids = seen.setdefault(qid, set())
+        if docid in ids:
+            counts["duplicate_documents"] += 1
+            continue
+        ids.add(docid)
+        if docid not in corpus:
+            counts["unknown_documents"] += 1
+            continue
+        run.setdefault(qid, {})[docid] = val
+    for entries in ranked.values():
+        counts["duplicate_ranks"] += len(entries) - len({rank for rank, _ in entries})
+        entries.sort()
+        counts["rank_score_disagreements"] += sum(
+            b > a for (_, a), (_, b) in zip(entries, entries[1:], strict=False)
+        )
+    return qrels, run, counts
+
+
 def score(body: OfficialScorerInput) -> dict[str, Any]:
-    if sum(len(d.qrels.encode()) + len(d.run.encode()) for d in body.domains) > 2000000:
+    size = sum(len(d.qrels.encode()) + len(d.run.encode()) + len((d.corpus_ids or "").encode()) for d in body.domains)
+    if size > 2000000:
         raise invalid("도메인 전체 입력은 2MB까지 가능해요")
     if len({d.name.strip() for d in body.domains}) != len(body.domains) or any(
         not d.name.strip() for d in body.domains
@@ -80,13 +156,20 @@ def score(body: OfficialScorerInput) -> dict[str, Any]:
         engine_version = version(PACKAGE)
     except (ImportError, OSError) as exc:
         raise DomainError("SCORER_UNAVAILABLE", "채점 엔진을 설치한 뒤 실행하세요", status_code=503) from exc
+    release_mode = all(d.corpus_ids is not None for d in body.domains)
+    if not release_mode and any(d.corpus_ids is not None for d in body.domains):
+        raise invalid("모든 도메인에 corpus ID를 제공하거나 모두 생략하세요")
     rows = []
     for d in body.domains:
-        qrels, run = parse(d)
-        evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run)
-        if set(evaluated) != set(qrels):
+        if release_mode:
+            qrels, run, counts = parse_release(d)
+        else:
+            qrels, run = parse(d)
+            counts = {}
+        evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
+        if not release_mode and set(evaluated) != set(qrels):
             raise invalid("채점 엔진이 일부 topic을 반환하지 않았어요")
-        values = [float(v["ndcg_cut_10"]) for v in evaluated.values()]
+        values = [float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels]
         if not all(math.isfinite(v) and 0 <= v <= 1 for v in values):
             raise invalid("채점 엔진이 유효하지 않은 점수를 반환했어요")
         rows.append(
@@ -96,6 +179,9 @@ def score(body: OfficialScorerInput) -> dict[str, Any]:
                 "ndcg_at_10": mean(values),
                 "qrels_sha256": hashlib.sha256(d.qrels.encode()).hexdigest(),
                 "run_sha256": hashlib.sha256(d.run.encode()).hexdigest(),
+                "corpus_ids_sha256": hashlib.sha256(d.corpus_ids.encode()).hexdigest() if d.corpus_ids else None,
+                "topics_with_results": len(run),
+                "warnings": counts,
             }
         )
     return {
@@ -107,6 +193,8 @@ def score(body: OfficialScorerInput) -> dict[str, Any]:
         "engine": PACKAGE,
         "engine_version": engine_version,
         "scope": "local_user_input",
+        "scoring_policy": "reteco_release_input" if release_mode else "strict_input",
+        "domain_coverage_verified": False,
         "organizer_verified": False,
         "macro": mean(r["ndcg_at_10"] for r in rows),
         "domains": rows,
