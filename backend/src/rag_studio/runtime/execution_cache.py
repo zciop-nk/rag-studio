@@ -7,9 +7,7 @@ import hashlib
 import json
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, TypeVar
-
-T = TypeVar("T")
+from typing import Any
 
 
 class ExecutionCache:
@@ -26,7 +24,7 @@ class ExecutionCache:
         self.misses = 0
         self.evictions = 0
 
-    def compute(self, operation: str, identity: Any, fn: Callable[[], T]) -> T:
+    def compute[T](self, operation: str, identity: Any, fn: Callable[[], T]) -> T:
         encoded = json.dumps([operation, identity], ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
         key = hashlib.sha256(encoded).hexdigest()
         if key in self.entries:
