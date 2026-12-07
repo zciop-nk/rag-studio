@@ -95,7 +95,7 @@ def parse_release(
     run: dict[str, dict[str, float]] = {}
     seen: dict[str, set[str]] = {}
     ranked: dict[str, list[tuple[int, float]]] = {}
-    counts = dict.fromkeys(
+    counts: dict[str, int] = dict.fromkeys(
         (
             "malformed_lines",
             "unknown_topics",
