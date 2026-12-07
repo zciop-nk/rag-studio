@@ -19,7 +19,6 @@ export const QTYPE_LABEL: Record<string, string> = {
   reasoning: "추론",
   conflict: "충돌",
   cross_lingual: "다국어",
-  unanswerable: "답 없음",
   cloze: "빈칸(자동)",
   procedure: "절차",
   context: "맥락",
@@ -29,7 +28,7 @@ export const QTYPE_LABEL: Record<string, string> = {
   numerical: "수치 계산",
   causal: "인과",
   cross_document: "문서 간 결합",
-  unanswerable: "답변 불가 후보",
+  unanswerable: "답변 불가",
   false_premise: "잘못된 전제",
   adversarial: "적대적 입력",
 };

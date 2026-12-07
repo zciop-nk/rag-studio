@@ -55,8 +55,10 @@ class GenerateInput(BaseModel):
     model: str = Field(min_length=1, max_length=120)
     count: int = Field(default=10, ge=1, le=20)
     types: list[Kind] = Field(min_length=1, max_length=18)
-    profile: Literal["custom", "general", "technical", "structure", "reasoning", "temporal", "conversation", "robustness"] = "custom"
-    weights: dict[Kind, int] = Field(default_factory=dict, max_length=15)
+    profile: Literal[
+        "custom", "general", "technical", "structure", "reasoning", "temporal", "conversation", "robustness"
+    ] = "custom"
+    weights: dict[Kind, int] = Field(default_factory=dict, max_length=18)
     document_ids: list[str] = Field(default_factory=list, max_length=200)
     snapshot_id: str | None = None
     mode: Literal["generate", "enrich"] = "generate"
@@ -223,7 +225,8 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
                 "답변 가능 문항은 원문에서 확인 가능한 정답만 사용한다. "
                 "unanswerable/false_premise/adversarial 유형은 answerable=false, 빈 정답·근거로 작성한다. "
                 "이 문항의 전체 자료 부재 여부는 검수자가 확인한다. "
-                "각 행은 question, reference_answer, type, evidence, answerable 및 선택 case_id, turn_group만 사용한다. "
+                "각 행은 question, reference_answer, type, evidence, answerable 및 선택 "
+                "case_id, turn_group만 사용한다. "
                 "evidence는 chunk_id와 원문 그대로의 quote 배열이다. "
                 "comparison/multi_hop/conflict/cross_document는 겹치지 않는 두 근거 이상을 사용한다. "
                 "cross_document는 다른 문서 두 개, condition/exception은 적용 조건, "

@@ -31,6 +31,7 @@ MAX_EXPANDED = 512 * 1024 * 1024
 EXCLUDED = {"usage_records", "budget_reservations", "exports"}
 SAFE_FILE = re.compile(
     r"^(?:project\.json|sources/[\w-]+/[\w-]+\.(?:pdf|docx|txt|md|csv|json)"
+    r"|assessment-originals/[0-9a-f]{64}"
     r"|parsed/[\w-]+/(?:text\.txt|blocks\.json)"
     r"|indexes/[\w-]+/(?:corpus\.json|[\w-]+\.(?:bm25\.json|sparse\.json|dense\.npz)))$"
 )
@@ -127,6 +128,11 @@ def capture(s: Session, store: FileStore, pid: str) -> bytes:
 
 
 def validate_contents(rows: dict[str, list[dict[str, Any]]], files: dict[str, bytes]) -> None:
+    for dataset in rows["datasets"]:
+        manifest = dataset.get("import_manifest") or {}
+        path = manifest.get("source_path")
+        if path is not None and (path not in files or sha(files[path]) != manifest.get("source_sha256")):
+            raise ValueError("assessment original hash")
     revisions = {r["id"]: r for r in rows["document_revisions"]}
     documents = {r["id"] for r in rows["documents"]}
     for rev in revisions.values():
