@@ -18,6 +18,7 @@ from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
 from rag_studio.application import query as qsvc
 from rag_studio.runtime import llm
+from rag_studio.runtime.execution_cache import ExecutionCache
 from rag_studio.settings import Settings
 
 
@@ -860,14 +861,15 @@ def test_execution_cache_opt_in_keeps_quality_and_separates_comparison(client: T
 
 
 def test_eval_case_cache_reuses_exact_operations(client: TestClient, app):
-    from rag_studio.runtime.execution_cache import ExecutionCache
-
     pid, _ = setup(client, app, split_cases=False)
     cache = ExecutionCache()
     with app.state.db.session() as s:
-        kwargs = {"mode": "answer", "kind": "eval_case", "execution_cache": cache}
-        first = qsvc.run_query(s, app.state.files, pid, "연차 휴가 기준은?", **kwargs)
-        second = qsvc.run_query(s, app.state.files, pid, "연차 휴가 기준은?", **kwargs)
+        first = qsvc.run_query(
+            s, app.state.files, pid, "연차 휴가 기준은?", mode="answer", kind="eval_case", execution_cache=cache
+        )
+        second = qsvc.run_query(
+            s, app.state.files, pid, "연차 휴가 기준은?", mode="answer", kind="eval_case", execution_cache=cache
+        )
     assert second["execution_cache"]["hits"] > 0
     assert second["execution_cache"]["misses"] == 0
     for key in ("answer", "answer_status", "citations"):
