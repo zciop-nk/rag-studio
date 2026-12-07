@@ -254,11 +254,7 @@ def parameter_variants(
     raw: dict[str, Any], node_id: str, parameter: str, *, allow_answer: bool = False
 ) -> list[dict[str, Any]]:
     target = next((n for n in raw["nodes"] if n["id"] == node_id), None)
-    if (
-        target is None
-        or (target["type"].startswith("answer.") and not allow_answer)
-        or target["type"] not in REGISTRY
-    ):
+    if target is None or (target["type"].startswith("answer.") and not allow_answer) or target["type"] not in REGISTRY:
         raise DomainError("PARAM_UNSUPPORTED", "검색·색인의 숫자 설정만 비교할 수 있어요", status_code=422)
     schema = REGISTRY[target["type"]].schema().get("properties", {}).get(parameter, {})
     if schema.get("type") not in ("integer", "number") or "minimum" not in schema or "maximum" not in schema:
@@ -394,7 +390,8 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
         "faithfulness_judge" in ev.metrics or any(n["type"] == "answer.llm" for n in v.spec["nodes"])
     ):
         raise DomainError(
-            "IMPROVEMENT_UNSUPPORTED", "LLM 생성·판정은 비용 확인이 필요한 동일 DEV 수동 재평가를 사용하세요",
+            "IMPROVEMENT_UNSUPPORTED",
+            "LLM 생성·판정은 비용 확인이 필요한 동일 DEV 수동 재평가를 사용하세요",
             status_code=422,
         )
     answer_problem = ev.mode == "answer" and (

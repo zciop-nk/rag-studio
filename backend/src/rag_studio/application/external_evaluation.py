@@ -309,9 +309,7 @@ def _record(
     )
 
 
-def _repeat_conditions(
-    s: Session, pid: str, ev: EvaluationRow, repeat_of: str | None, revision_label: str
-) -> None:
+def _repeat_conditions(s: Session, pid: str, ev: EvaluationRow, repeat_of: str | None, revision_label: str) -> None:
     if repeat_of:
         prior = evaluations.get_evaluation(s, pid, repeat_of)
         if (
