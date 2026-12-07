@@ -38,7 +38,7 @@ jobs:
         env:
           RS_SCOPE: ${{ inputs.scope || 'representative' }}
         run: |
-          uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real
+          uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real --cache "$RUNNER_TEMP/reteco-index" --workers 2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
