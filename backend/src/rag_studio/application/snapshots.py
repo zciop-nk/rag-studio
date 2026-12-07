@@ -161,11 +161,34 @@ def ensure_chunks(s: Session, files: FileStore, rev: DocumentRevision, cfg: Chun
     )
     blocks = read_blocks(files, rev.project_id, rev.id)
     text = read_text(files, rev.project_id, rev.id)
-    if any(text[b["locator"]["char_start"] : b["locator"]["char_end"]] != b["text"] for b in blocks):
-        raise DomainError("SOURCE_INTEGRITY", "파싱 원문과 블록 위치가 달라요. 새 리비전을 만드세요", status_code=409)
+    try:
+        if len(text) != rev.char_count or len(blocks) != rev.block_count:
+            raise ValueError("parsed artifact count")
+        for block in blocks:
+            loc = block["locator"]
+            start, end = loc["char_start"], loc["char_end"]
+            if (
+                loc["document_id"] != rev.document_id
+                or loc["revision_id"] != rev.id
+                or loc.get("page") != block.get("page")
+                or type(start) is not int
+                or type(end) is not int
+                or not 0 <= start <= end <= len(text)
+                or text[start:end] != block["text"]
+            ):
+                raise ValueError("block source span")
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise DomainError(
+            "SOURCE_INTEGRITY", "파싱 원문과 블록 위치가 달라요. 새 리비전을 만드세요", status_code=409
+        ) from exc
     if n:
         rows = s.scalars(select(Chunk).where(Chunk.revision_id == rev.id, Chunk.config_hash == h))
-        if any(text[c.char_start : c.char_end] != c.text for c in rows):
+        if any(
+            not 0 <= c.char_start <= c.char_end <= len(text)
+            or text[c.char_start : c.char_end] != c.text
+            or hashlib.sha256(c.text.encode()).hexdigest() != c.content_hash
+            for c in rows
+        ):
             raise DomainError("SOURCE_INTEGRITY", "청크의 원문 위치가 달라요. 새 리비전을 만드세요", status_code=409)
         return n
     spans = [BlockSpan(b["locator"]["char_start"], b["locator"]["char_end"], b.get("page")) for b in blocks]
