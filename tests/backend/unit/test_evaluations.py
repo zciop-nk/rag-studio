@@ -593,3 +593,51 @@ def test_internal_answer_text_metrics(client: TestClient, app):
     assert result["metrics"]["answer_exact_match"]["n"] == result["total"]
     assert result["metrics"]["answer_exact_match"]["eligible"] == 1
     assert result["metrics"]["answer_char_f1"]["eligible"] == 1
+
+
+def test_repeat_preserves_conditions_and_improvement_candidates(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        split="dev",
+        k=3,
+        metrics=["recall", "ndcg"],
+        limits={"timeout_s": 41, "max_cost": 0},
+    )
+    repeat = pf(client, pid, repeat_of=original["id"], version_id=original["conditions"]["target"], k=99)
+    assert not repeat["blockers"], repeat
+    for key in ("dataset_id", "split", "snapshot_id", "mode", "k", "metrics", "limits", "judge"):
+        assert repeat["conditions"][key] == original["conditions"][key]
+    again = run_eval(client, app, pid, repeat_of=original["id"], version_id=original["conditions"]["target"])
+    assert original["id"] in again["comparable_with"]
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert rows
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "rank_low", "note": "순위 저하 확인"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["k"] == 3 and plan["metrics"] == ["recall", "ndcg"]
+    baseline = plan["candidates"][0]["spec"]
+    for candidate in plan["candidates"][1:]:
+        changed = [
+            (a["id"], key)
+            for a, b in zip(baseline["nodes"], candidate["spec"]["nodes"], strict=True)
+            for key in set(a["params"]) | set(b["params"])
+            if a["params"].get(key) != b["params"].get(key)
+        ]
+        assert changed == [(plan["node"], plan["parameter"])]
+    assert client.post(path, json={"confirmed": True, "plan_hash": "stale"}).status_code == 409
+    result = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert result.status_code == 202, result.text
+    drain(app)
+    experiment = client.get(f"{base}/experiments/{result.json()['data']['experiment_id']}").json()["data"]
+    assert experiment

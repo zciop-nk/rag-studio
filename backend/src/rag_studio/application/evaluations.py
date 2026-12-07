@@ -90,7 +90,12 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     prior = None
     if body.get("repeat_of"):
         prior = get_evaluation(s, pid, str(body["repeat_of"]))
-        if prior.split != "dev" or prior.preflight.get("conditions", {}).get("external") or not prior.ended_at:
+        if (
+            prior.split != "dev"
+            or prior.preflight.get("conditions", {}).get("external")
+            or not prior.ended_at
+            or not datasets.get_dataset(s, pid, prior.dataset_id).frozen
+        ):
             raise DomainError("REPEAT_INVALID", "완료된 내부 DEV 평가만 반복할 수 있어요", status_code=422)
         body = {
             **body,

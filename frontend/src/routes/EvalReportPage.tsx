@@ -105,7 +105,7 @@ export function EvalReportPage() {
         </Card>
       )}
 
-      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove pid={pid} eid={eid} target={c.target} mode={c.mode} />}
+      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
@@ -361,7 +361,7 @@ function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:st
   const preview=useMutation({mutationFn:()=>api.get<{plan_hash:string;node:string;parameter:string;candidates:{label:string}[]}>(`/projects/${pid}/evaluations/${eid}/improvement`)});
   const compare=useMutation({mutationFn:()=>api.post<{experiment_id:string}>(`/projects/${pid}/evaluations/${eid}/improvement`,{confirmed:true,plan_hash:preview.data?.plan_hash}),onSuccess:r=>navigate(`/projects/${pid}/experiments/${r.experiment_id}`)});
   return <Card title="같은 DEV로 다시 평가 및 개선 실험">
-    <p className="field__hint">기존 문항·자료·K·지표·모드·제한·판정 조건을 유지하고 RAG 버전만 선택해요. 자료가 다르면 실행을 차단해요.</p>
+    <p className="field__hint">잠긴 DEV 평가셋의 문항·자료·K·지표·모드·제한·판정 조건을 유지하고 RAG 버전만 선택해요. 조건이 다르면 차단해요.</p>
     <SelectField id="repeat-version" label="비교할 RAG 버전" value={version} options={(versions.data??[]).map(v=>({value:v.id,label:`v${v.seq} ${v.note??""}`}))} onChange={e=>{setVersion(e.target.value);pf.reset();setConfirmed(false);}} />
     <label className="checkbox"><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);pf.reset();}}/>외부 전송과 비용이 필요한 경우 실행 전 확인</label>
     <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>

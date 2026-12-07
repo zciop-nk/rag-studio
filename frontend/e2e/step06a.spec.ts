@@ -148,3 +148,23 @@ test("STEP17: 공식 문항 파일 미리보기 및 AI 사전 확인", async ({ 
   await axeCritical(page, "STEP17 AI 승인");
   await page.keyboard.press("Escape");
 });
+
+
+test("STEP17: 자체 출제 프로필과 자동 배치 사전 확인", async ({ page }) => {
+  const base = `/api/v1/projects/${pid}`;
+  const ds = (await (await page.request.post(`${base}/datasets`, { data: { name: "자동 출제 조건 확인" } })).json()).data;
+  await page.goto(`/projects/${pid}/datasets?ds=${ds.id}`);
+  await page.getByRole("button", { name: "목적별 AI 질문 생성" }).click();
+  const ai = page.getByRole("dialog");
+  await ai.getByLabel("RAG 목적 및 평가 요구사항").fill("규정 및 보류 검증");
+  await ai.getByLabel("출제 프로필").selectOption("robustness");
+  await ai.getByRole("button", { name: "호출 조건 확인" }).click();
+  await expect(ai.getByText("자료 자동 배치 생성")).toBeVisible();
+  await expect(ai.getByRole("button", { name: "자동 배치 시작" })).toBeDisabled();
+  await ai.getByLabel("선택 자료 범위와 최대 배치·비용 한도 내 반복 호출을 확인했어요.").check();
+  await expect(ai.getByRole("button", { name: "자동 배치 시작" })).toBeEnabled();
+  await ai.getByLabel("최대 배치 수 (1~100)").fill("3");
+  await expect(ai.getByRole("button", { name: "자동 배치 시작" })).toBeDisabled();
+  await axeCritical(page, "STEP17 자동 배치 승인");
+  await page.keyboard.press("Escape");
+});
