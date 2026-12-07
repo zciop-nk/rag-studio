@@ -107,6 +107,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "k": prior.k,
             "limits": prior.limits,
             "judge": prior.preflight.get("conditions", {}).get("judge"),
+            "execution_cache": bool(prior.preflight.get("conditions", {}).get("execution_cache")),
         }
     d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
     split = body.get("split") or None
@@ -388,7 +389,7 @@ def run_case(
             kind="eval_case",
             deadline=deadline,
             history=ev.preflight.get("conversation", {}).get(case.id, {}).get("history", []),
-            execution_cache=execution_cache,
+            **({"execution_cache": execution_cache} if execution_cache is not None else {}),
         )
         if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
             sys_err = "TIMEOUT"
