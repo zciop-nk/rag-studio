@@ -146,7 +146,10 @@ test("P17: native 대회 지표 계산과 이력 재조회", async ({ page }) =>
   await page.getByLabel("도메인 1", { exact: true }).fill("fixture-a");
   await page.getByLabel("qrels 1 (qid 0 docid rel)").fill("q1 0 d1 1\nq2 0 d1 1");
   await page.getByLabel("TREC run 1 (qid Q0 docid rank score tag)").fill("q1 Q0 d1 1 2 fixture\nq1 Q0 d1 2 1 fixture\nq1 Q0 unknown 3 99 fixture");
-  await page.getByLabel("전체 corpus 문서 ID 1 (한 줄에 하나)").fill("d1");
+  await page.getByLabel("documents.jsonl 파일 1 (20MB 이하)").setInputFiles({
+    name: "documents.jsonl", mimeType: "application/jsonl", buffer: Buffer.from('{"id":"d1","text":"sample"}\n'),
+  });
+  await expect(page.getByLabel("전체 corpus 문서 ID 1 (한 줄에 하나)")).toHaveValue("d1");
   await page.getByRole("button", { name: "도메인 추가" }).click();
   await page.getByLabel("도메인 2", { exact: true }).fill("fixture-b");
   await page.getByLabel("qrels 2 (qid 0 docid rel)").fill("q3 0 d1 1");
