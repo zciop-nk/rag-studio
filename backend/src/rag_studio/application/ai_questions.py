@@ -832,7 +832,9 @@ def submit_batch(s: Session, pid: str, did: str, body: BatchInput) -> Job:
     if active_batch(s, pid, did) or any(h.get("status") == "running" for h in plan.dataset.generation_history):
         raise DomainError("AI_BUSY", "이미 실행 중인 문항 작업이 있어요", status_code=409)
     if req.target_ids or req.reuse_covered:
-        raise DomainError("AI_BATCH_MODE", "자동 배치는 직접 대상 선택 또는 자료 재사용과 함께 사용할 수 없어요", status_code=422)
+        raise DomainError(
+            "AI_BATCH_MODE", "자동 배치는 직접 대상 선택 또는 자료 재사용과 함께 사용할 수 없어요", status_code=422
+        )
     prompt = "\n".join(m["content"] for m in plan.messages)
     info = budget.gate(s, pid, plan.provider, req.model, prompt, MAX_TOKENS, req.confirm_cost)
     if plan.provider.paid and (body.max_cost <= 0 or info["estimate"] > body.max_cost):
