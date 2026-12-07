@@ -297,6 +297,13 @@ def _build(ctx: jobs.JobContext) -> None:
         spec = PipelineSpec.model_validate(row.offline_spec)
         snap = s.get(Snapshot, row.snapshot_id)
         assert snap is not None
+        try:
+            snapshots.verify_provenance(s, files, snap)
+        except DomainError:
+            # 세션이 rollback되지 않도록 오류 상태 기록은 아래 job 오류 처리와 분리한다.
+            row.status = "failed"
+            s.commit()
+            raise
         corpus = corpus_of(s, snap)
         # 기존 프로젝트의 최근 준비 완료 색인만 참조한다. 다른 프로젝트·실패 색인은 사용하지 않는다.
         prior = list(
