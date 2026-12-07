@@ -444,9 +444,7 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
         )
     if answer_problem:
         choices.extend(
-            (n, ("evidence_k", "max_tokens", "temperature"))
-            for n in v.spec["nodes"]
-            if n["type"] == "answer.llm"
+            (n, ("evidence_k", "max_tokens", "temperature")) for n in v.spec["nodes"] if n["type"] == "answer.llm"
         )
     if causes.intersection({"retrieval_miss", "rerank_drop", "rank_low"}):
         choices.extend(

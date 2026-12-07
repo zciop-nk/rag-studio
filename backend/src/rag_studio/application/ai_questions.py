@@ -890,8 +890,7 @@ def run_batch(ctx: jobs.JobContext) -> None:
                     ids = cohort[int(key)]
                     selected = [datasets.get_case(s, ctx.project_id, cid) for cid in ids]
                     if any(
-                        c.dataset_id != did
-                        or datasets.case_fingerprint(c) != ctx.params["fingerprints"][c.id]
+                        c.dataset_id != did or datasets.case_fingerprint(c) != ctx.params["fingerprints"][c.id]
                         for c in selected
                     ):
                         raise DomainError("AI_PLAN_CHANGED", "대상 문항이 변경됐어요", status_code=409)
