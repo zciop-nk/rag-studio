@@ -127,6 +127,12 @@ def test_resume_checkpoint_reuses_valid_and_repairs_corrupt_run(tmp_path: Path):
     assert resumed["per_domain"]["a"] == first["per_domain"]["a"]
     assert resumed["per_domain"]["b"]["run_sha256"] == first["per_domain"]["b"]["run_sha256"]
     assert resumed["macro_ndcg_cut_10"] == first["macro_ndcg_cut_10"]
+    checkpoint = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    checkpoint["per_domain"]["a"]["ndcg_cut_10"] = 0.25
+    (out / "report.json").write_text(json.dumps(checkpoint), encoding="utf-8")
+    repaired = run_release(data, out, "1a", "dev", resume=True)
+    assert repaired["resumed_domains"] == ["b"]
+    assert repaired["macro_ndcg_cut_10"] == first["macro_ndcg_cut_10"]
     with pytest.raises(ValueError, match="configuration or source"):
         run_release(data, out, "1a", "dev", top_k=20, resume=True)
     (data / "track1_tempo/a/qrels_dev.txt").write_text("q 0 d 2\n", encoding="utf-8")
