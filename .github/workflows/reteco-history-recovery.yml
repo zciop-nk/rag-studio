@@ -1,0 +1,144 @@
+name: RETECO history recovery (reuse 23 verified domains)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/reteco-history-recovery.yml'
+      - 'scripts/reteco_history_recovery.py'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: reteco-recovery-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  SOURCE_RUN: "47767914412"
+  SOURCE_HEAD: "3cd4831ef98ffd5835ec6a8dccbd8fd899325834"
+  HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  PYTHONUTF8: "1"
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.pin.outputs.revision }}
+      scorer: ${{ steps.pin.outputs.scorer }}
+    steps:
+      - name: Verify prior source run identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actual="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" --jq .head_sha)"
+          test "$actual" = "$SOURCE_HEAD"
+      - uses: actions/download-artifact@v4
+        with:
+          name: reteco-domain-plan
+          path: dist/plan
+          github-token: ${{ github.token }}
+          run-id: 47767914412
+      - name: Pin prior release and scorer
+        id: pin
+        run: |
+          revision="$(jq -er .revision dist/plan/reteco-plan.json)"
+          scorer="$(jq -er .official_commit dist/plan/reteco-plan.json)"
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$scorer" =~ ^[a-f0-9]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "scorer=$scorer" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Exact ranking parity on public IOTA dev
+        env:
+          RS_REVISION: ${{ steps.pin.outputs.revision }}
+        run: uv run --no-sync python scripts/reteco_history_recovery.py parity --data "$RUNNER_TEMP/reteco-parity" --revision "$RS_REVISION"
+  history-part:
+    needs: prepare
+    runs-on: ubuntu-latest
+    name: history / ${{ matrix.case }} / ${{ matrix.part }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        case: [1a, 1b]
+        part: [0, 1, 2, 3, 4, 5]
+    env:
+      RS_CASE: ${{ matrix.case }}
+      RS_PART: ${{ matrix.part }}
+      RS_REVISION: ${{ needs.prepare.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Evaluate disjoint questions on full history corpus
+        run: |
+          uv run --no-sync python scripts/reteco_history_recovery.py part --data "$RUNNER_TEMP/reteco-data" --out dist/history-part --case "$RS_CASE" --part "$RS_PART" --count 6 --revision "$RS_REVISION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: history-${{ matrix.case }}-${{ matrix.part }}
+          path: dist/history-part/
+          if-no-files-found: error
+          overwrite: true
+  combine:
+    needs: [prepare, history-part]
+    if: ${{ always() && needs.prepare.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RS_REVISION: ${{ needs.prepare.outputs.revision }}
+      RS_SCORER: ${{ needs.prepare.outputs.scorer }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: reteco-domain-plan
+          path: dist/plan
+          github-token: ${{ github.token }}
+          run-id: 47767914412
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reteco-domain-track*
+          path: dist/domains
+          github-token: ${{ github.token }}
+          run-id: 47767914412
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: history-*
+          path: dist/parts
+      - name: Fetch exact official scorer
+        run: |
+          git init "$RUNNER_TEMP/reteco-official"
+          git -C "$RUNNER_TEMP/reteco-official" fetch --depth 1 https://github.com/DataScienceUIBK/RETECO.git "$RS_SCORER"
+          git -C "$RUNNER_TEMP/reteco-official" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/reteco-official" rev-parse HEAD)" = "$RS_SCORER"
+      - name: Reassemble and score history
+        run: |
+          uv run --no-sync python scripts/reteco_history_recovery.py merge --data "$RUNNER_TEMP/reteco-data" --parts dist/parts --out dist/recovered-history --official "$RUNNER_TEMP/reteco-official" --count 6 --revision "$RS_REVISION"
+          rm -rf dist/domains/reteco-domain-track1_tempo-history
+          mv dist/recovered-history dist/domains/reteco-domain-track1_tempo-history
+      - name: Verify all 24 domain results
+        run: uv run --no-sync python scripts/reteco_sharded.py aggregate --plan dist/plan/reteco-plan.json --artifacts dist/domains --out dist/full-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-recovered-full-summary
+          path: |
+            dist/full-summary.json
+            dist/domains/reteco-domain-track1_tempo-history/
+          if-no-files-found: warn
+          overwrite: true

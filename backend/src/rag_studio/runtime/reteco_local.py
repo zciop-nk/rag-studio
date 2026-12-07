@@ -110,6 +110,28 @@ def search(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, f
     ]
 
 
+def search_rank(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, float]]:
+    """FTS5 rank top-k plus exact doc-id tie handling; avoid reading every matched document."""
+    words = list(dict.fromkeys(re.findall(r"[^\W_]+", question.casefold())))[:MAX_QUERY_TERMS]
+    if not words:
+        return []
+    match = " OR ".join(f'"{word}"' for word in words)
+    ranked = conn.execute(
+        "SELECT rowid, rank FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?", (match, k + 1)
+    ).fetchall()
+    if len(ranked) > k and ranked[k - 1][1] == ranked[k][1]:
+        return search(conn, question, k)
+    hits = []
+    for rowid, cost in ranked[:k]:
+        doc = conn.execute("SELECT doc_id FROM docs WHERE rowid = ?", (rowid,)).fetchone()
+        if doc is None:
+            raise ValueError("rank returned a missing row")
+        hits.append((str(doc[0]), -float(cost)))
+    hits.sort(key=lambda hit: hit[0], reverse=True)
+    hits.sort(key=lambda hit: hit[1], reverse=True)
+    return hits
+
+
 def _checkpoint_hash(row: dict[str, Any]) -> str:
     payload = {k: v for k, v in row.items() if k != "checkpoint_sha256"}
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -310,17 +332,35 @@ def _run_release(
         final_path = target / f"run_{subtrack}_{split}.trec"
         run_path = final_path.with_suffix(".tmp")
         seen: set[str] = set()
+        print(f"[{domain}] index preparation started", file=sys.stderr, flush=True)
         index_started = time.perf_counter()
         with open_index(corpus, id_key, hashes[corpus.name], cache, out) as (conn, ids, reused):
             index_seconds = time.perf_counter() - index_started
+            print(f"[{domain}] index ready; reused={reused}; documents={len(ids)}", file=sys.stderr, flush=True)
             search_started = time.perf_counter()
+            last_progress = search_started
+            active_qid = ""
+
+            def heartbeat() -> int:
+                nonlocal last_progress
+                now = time.perf_counter()
+                if now - last_progress >= 30:
+                    print(f"[{domain}] searching topic {active_qid}; started={len(seen)}", file=sys.stderr, flush=True)
+                    last_progress = now
+                return 0
+
+            conn.set_progress_handler(heartbeat, 10000)
             with run_path.open("w", encoding="utf-8", newline="\n") as stream:
                 for qid, question in topics(task_file, subtrack, history):
                     if qid in seen:
                         raise ValueError(f"duplicate topic: {qid}")
                     seen.add(qid)
+                    active_qid = qid
+                    if len(seen) == 1 or len(seen) % 10 == 0:
+                        print(f"[{domain}] starting topic {len(seen)}: {qid}", file=sys.stderr, flush=True)
                     for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
                         stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
+        print(f"[{domain}] search complete; topics={len(seen)}; scoring", file=sys.stderr, flush=True)
         search_seconds = time.perf_counter() - search_started
         if any(_file_hash(p) != hashes[p.name] for p in (corpus, task_file, qrels_file)):
             raise ValueError("input changed during evaluation")

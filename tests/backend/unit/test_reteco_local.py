@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from rag_studio.runtime.reteco_local import run_release, topics
+from rag_studio.runtime.reteco_local import build_fts, run_release, search, search_rank, topics
 
 
 def write_jsonl(path: Path, records: list[dict]) -> None:
@@ -149,3 +151,22 @@ def test_resume_refuses_concurrent_writer(tmp_path: Path):
     with pytest.raises(FileExistsError):
         run_release(tmp_path / "data", out, "1a", "dev", resume=True)
     assert (out / ".evaluation.lock").read_text(encoding="utf-8") == "active"
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 10, 100])
+@pytest.mark.parametrize("question", ["history", "history government", "unmatched", "", "history history"])
+def test_rank_shortlist_is_identical_to_canonical_search(tmp_path: Path, k: int, question: str):
+    source = tmp_path / "corpus.jsonl"
+    write_jsonl(
+        source,
+        [
+            {"id": "a", "content": "history government"},
+            {"id": "b", "content": "history government"},
+            {"id": "z", "content": "history government"},
+            {"id": "c", "content": "history history history war"},
+            {"id": "d", "content": "government republic"},
+        ],
+    )
+    with closing(sqlite3.connect(":memory:")) as conn:
+        build_fts(conn, source, "id")
+        assert search_rank(conn, question, k) == search(conn, question, k)

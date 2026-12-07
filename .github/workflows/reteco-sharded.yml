@@ -1,0 +1,107 @@
+name: RETECO sharded public dev evaluation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: reteco-sharded-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.inventory.outputs.matrix }}
+      revision: ${{ steps.inventory.outputs.revision }}
+      scorer_commit: ${{ steps.inventory.outputs.scorer_commit }}
+    env:
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Resolve release and 24-domain inventory
+        id: inventory
+        run: uv run --no-sync python scripts/reteco_sharded.py plan --out dist/reteco-plan.json --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reteco-domain-plan
+          path: dist/reteco-plan.json
+          if-no-files-found: error
+          overwrite: true
+  domain:
+    needs: plan
+    name: ${{ matrix.track }} / ${{ matrix.domain }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      RS_TRACK: ${{ matrix.track }}
+      RS_DOMAIN: ${{ matrix.domain }}
+      RS_REVISION: ${{ needs.plan.outputs.revision }}
+      RS_SCORER_COMMIT: ${{ needs.plan.outputs.scorer_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Fetch pinned official scorer
+        run: |
+          git init "$RUNNER_TEMP/reteco-official"
+          git -C "$RUNNER_TEMP/reteco-official" fetch --depth 1 https://github.com/DataScienceUIBK/RETECO.git "$RS_SCORER_COMMIT"
+          git -C "$RUNNER_TEMP/reteco-official" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/reteco-official" rev-parse HEAD)" = "$RS_SCORER_COMMIT"
+      - name: Evaluate two cases with shared domain index
+        run: |
+          uv run --no-sync python scripts/reteco_sharded.py domain --track "$RS_TRACK" --domain "$RS_DOMAIN" --revision "$RS_REVISION" --official "$RUNNER_TEMP/reteco-official" --data "$RUNNER_TEMP/reteco-data" --cache "$RUNNER_TEMP/reteco-index" --out dist/reteco-domain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-domain-${{ matrix.track }}-${{ matrix.domain }}
+          path: dist/reteco-domain/
+          if-no-files-found: warn
+          overwrite: true
+  aggregate:
+    needs: [plan, domain]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/download-artifact@v4
+        with:
+          name: reteco-domain-plan
+          path: dist/plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: reteco-domain-track*
+          path: dist/domains
+      - name: Require complete domain coverage
+        run: uv run --no-sync python scripts/reteco_sharded.py aggregate --plan dist/plan/reteco-plan.json --artifacts dist/domains --out dist/full-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-sharded-summary
+          path: dist/full-summary.json
+          if-no-files-found: warn
+          overwrite: true
