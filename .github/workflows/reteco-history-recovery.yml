@@ -45,6 +45,17 @@ jobs:
           [[ "$scorer" =~ ^[a-f0-9]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           echo "scorer=$scorer" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Exact ranking parity on public IOTA dev
+        env:
+          RS_REVISION: ${{ steps.pin.outputs.revision }}
+        run: uv run --no-sync python scripts/reteco_history_recovery.py parity --data "$RUNNER_TEMP/reteco-parity" --revision "$RS_REVISION"
   history-part:
     needs: prepare
     runs-on: ubuntu-latest
