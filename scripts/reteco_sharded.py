@@ -38,11 +38,7 @@ def plan(out: Path, github_output: Path | None = None) -> None:
     rows = []
     for track, count in TRACK_COUNTS.items():
         names = sorted(
-            {
-                path.split("/")[1]
-                for path in files
-                if re.fullmatch(rf"{track}/[a-zA-Z0-9_.-]+/documents\.jsonl", path)
-            }
+            {path.split("/")[1] for path in files if re.fullmatch(rf"{track}/[a-zA-Z0-9_.-]+/documents\.jsonl", path)}
         )
         if len(names) != count or any(d in (".", "..") for d in names):
             raise ValueError(f"unexpected domain inventory: {track} {names}")
@@ -57,9 +53,7 @@ def plan(out: Path, github_output: Path | None = None) -> None:
     print(json.dumps(payload), flush=True)
 
 
-def run_domain(
-    track: str, domain: str, revision: str, official: Path, data: Path, out: Path, cache: Path
-) -> None:
+def run_domain(track: str, domain: str, revision: str, official: Path, data: Path, out: Path, cache: Path) -> None:
     if track not in CASES or not re.fullmatch(r"[a-zA-Z0-9_.-]+", domain) or domain in (".", ".."):
         raise ValueError("invalid domain")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
