@@ -34,3 +34,25 @@ uv run --no-sync python -m rag_studio.runtime.reteco_local --data C:\dev\reteco_
 - 주최 측 starter_kit/score_runs.py의 --data/--runs/--subtrack/--split 인자로 결과를 독립 대조할 수 있다.
 - 원본 자료는 저장소에 커밋하지 않는다. 자료 라이선스 및 출처 준수.
 - SQLite FTS5가 지원되는 Python 빌드가 필요하다. 실제 전체 릴리스 실행과 32GB PC 성능 검증은 아직 미완료.
+
+## 반복 평가 가속 (STEP 26~27)
+
+```powershell
+uv run --no-sync python -m rag_studio.runtime.reteco_local --data C:\dev\reteco_data --out dist\reteco-fast-1a --subtrack 1a --split dev --cache C:\dev\reteco_index --workers 2
+uv run --no-sync python -m rag_studio.runtime.reteco_local --data C:\dev\reteco_data --out dist\reteco-fast-1b --subtrack 1b --split dev --cache C:\dev\reteco_index --workers 2
+```
+
+- cache 옵션은 신뢰하는 로컬 디렉터리만 사용. 원본 SHA-256, SQLite 버전,
+  ID 필드, 색인 스키마 버전으로 키를 구성하고 완성된 색인만 원자적으로 게시한다.
+  캐시 DB 해시와 문서 수가 불일치하면 실패한다. 손상된 키 디렉터리는
+  실행 종료 후 사용자가 삭제하고 새로 구축한다.
+- cache 미지정 시 기존 임시 색인 방식 유지. 디스크 여유 공간을 확인하고
+  전체 자료는 1~2 worker부터 시작. 최대 4, 기본 1로 제한한다.
+  캐시 자동 삭제·용량 제한은 아직 구현하지 않았다.
+- report에 색인 재사용 여부, 색인/검색 소요 시간을 분리 기록한다.
+  stderr로 완료 도메인 진행률을 출력하고 stdout 최종 JSON 형식을 유지한다.
+- 각 도메인은 독립 SQLite 연결, 공식 native scorer는 프로세스 내 직렬화.
+  동시 실행 간 입력 파일과 캐시 파일을 수정하지 않는다.
+- 대표 실제 데이터 CI에서 1a→1b 및 2a current→history 색인 재사용과
+  독립 공식 scorer 검증을 수행한다. 전체 규모 속도 향상은 별도 실측 필요.
+- 도메인 자동 재개, CI 장기 캐시, FAST/STANDARD/FULL 범용 평가 정책은 후속 작업.
