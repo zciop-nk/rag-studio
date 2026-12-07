@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy import func, select
@@ -60,8 +61,63 @@ def spec_changes(a: dict[str, Any], b: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def impact(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    left, right = pipelines.parse_spec(a), pipelines.parse_spec(b)
+    changes = spec_changes(a, b)
+    known = {n.id for n in (*left.nodes, *right.nodes)}
+    affected: set[str] = set()
+    for change in changes:
+        if change["kind"].startswith("edge_"):
+            affected.update(change["b"] or change["a"])
+        elif change["kind"] == "lane_changed":
+            affected.update(change["a"] + change["b"])
+        else:
+            affected.add(change["node"])
+    edges = [*left.edges, *right.edges]
+    while True:
+        expanded = affected | {y for x, y in edges if x in affected}
+        if expanded == affected:
+            break
+        affected = expanded
+    rebuild = left.config_hash("offline") != right.config_hash("offline")
+    nodes = {n.id: n.type for n in (*left.nodes, *right.nodes)}
+    if not changes:
+        scope, recommendation = "unchanged", "설정 동일 — 데이터·모델 변경 여부는 별도 확인하세요."
+    elif rebuild:
+        scope, recommendation = "index", "색인을 다시 확인하고 동일 DEV 전체 검색·답변 지표를 비교하세요."
+    elif affected and all(nodes.get(n, "").startswith("answer.") for n in affected):
+        scope, recommendation = "answer", "답변 변경 — 동일 DEV에서 답변·인용·보류 지표를 우선 검증하세요."
+    else:
+        scope, recommendation = "retrieval", "검색 변경 — 동일 DEV에서 검색 순위와 후속 답변을 다시 검증하세요."
+    return {
+        "scope": scope,
+        "affected_nodes": sorted(affected & known),
+        "requires_index": rebuild,
+        "recommendation": recommendation,
+    }
+
+
 def _cond(e: EvaluationRow) -> tuple[Any, ...]:
-    return (e.dataset_id, e.split, e.snapshot_id, e.k, e.metric_def_version, e.mode)
+    conditions = e.preflight.get("conditions") or {}
+    extra = {
+        "cases": sorted(e.case_ids),
+        "case_input_sha256": e.preflight.get("case_input_sha256"),
+        "dataset_version": conditions.get("dataset_version"),
+        "conversation": e.preflight.get("conversation", {}),
+        "metrics": sorted(e.metrics),
+        "limits": e.limits,
+        "judge": conditions.get("judge"),
+        "cache": bool(conditions.get("execution_cache")),
+    }
+    return (
+        e.dataset_id,
+        e.split,
+        e.snapshot_id,
+        e.k,
+        e.metric_def_version,
+        e.mode,
+        json.dumps(extra, sort_keys=True),
+    )
 
 
 def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
@@ -80,6 +136,8 @@ def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
     )
     latest: dict[tuple[Any, ...], dict[str, EvaluationRow]] = {}
     for e in evs:
+        if e.preflight.get("conditions", {}).get("external") or len(evaluations.results_of(s, e.id)) != len(e.case_ids):
+            continue
         latest.setdefault(_cond(e), {}).setdefault(e.target, e)  # 조건·버전별 최신 하나
     results = []
     for cond, by in latest.items():
@@ -117,6 +175,7 @@ def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
         "a": _out(a),
         "b": _out(b),
         "same_config": a.config_hash == b.config_hash,
+        "impact": impact(a.spec, b.spec),
         "changes": changes,
         "spec_a": a.spec,
         "spec_b": b.spec,
