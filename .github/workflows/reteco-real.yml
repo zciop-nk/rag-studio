@@ -52,6 +52,13 @@ jobs:
           RS_REVISION: ${{ steps.dataset.outputs.revision }}
         run: |
           uv run --no-sync python scripts/reteco_validate.py --scope "$RS_SCOPE" --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real --cache "$RUNNER_TEMP/reteco-index" --workers 2 --revision "$RS_REVISION"
+      - name: Verify public data checkpoint resume
+        if: inputs.scope != 'full'
+        env:
+          RS_REVISION: ${{ steps.dataset.outputs.revision }}
+        run: |
+          uv run --no-sync python scripts/reteco_validate.py --scope representative --data "$RUNNER_TEMP/reteco-data" --official "$RUNNER_TEMP/reteco-official" --out dist/reteco-real --cache "$RUNNER_TEMP/reteco-index" --workers 2 --revision "$RS_REVISION" --resume
+          uv run --no-sync python -c 'import json; from pathlib import Path; r=json.loads(Path("dist/reteco-real/summary.json").read_text()); assert r["status"] == "passed" and len(r["results"]) == 4 and all(x["resumed_domains"] == x["domains"] and x["scorer_parity"] for x in r["results"])'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
