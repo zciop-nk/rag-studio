@@ -110,6 +110,12 @@ def search(conn: sqlite3.Connection, question: str, k: int) -> list[tuple[str, f
     ]
 
 
+def _checkpoint_hash(row: dict[str, Any]) -> str:
+    payload = {k: v for k, v in row.items() if k != "checkpoint_sha256"}
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -237,7 +243,9 @@ def _run_release(
     scorer_lock = Lock()
     report: dict[str, Any] = {
         "status": "running",
-        "checkpoint_schema": 1,
+        "checkpoint_schema": 2,
+        "retrieval_code_sha256": _file_hash(Path(__file__)),
+        "scoring_code_sha256": _file_hash(Path(__file__).parent.parent / "application" / "official_scorer.py"),
         "index_schema": INDEX_SCHEMA,
         "scorer_version": importlib.metadata.version("pytrec-eval-terrier"),
         "scope": "local_release_files",
@@ -283,6 +291,7 @@ def _run_release(
             if (
                 path.is_file()
                 and _file_hash(path) == row.get("run_sha256")
+                and row.get("checkpoint_sha256") == _checkpoint_hash(row)
                 and isinstance(score, (int, float))
                 and math.isfinite(score)
                 and 0 <= score <= 1
@@ -329,7 +338,7 @@ def _run_release(
             evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
         score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
         run_path.replace(final_path)
-        return {
+        row: dict[str, Any] = {
             "documents": len(ids),
             "index_reused": reused,
             "index_seconds": round(index_seconds, 3),
@@ -342,6 +351,8 @@ def _run_release(
             "run_sha256": _file_hash(final_path),
             "seconds": round(time.perf_counter() - started, 3),
         }
+        row["checkpoint_sha256"] = _checkpoint_hash(row)
+        return row
 
     try:
         with ThreadPoolExecutor(max_workers=workers) as pool:
