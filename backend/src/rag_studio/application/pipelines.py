@@ -239,7 +239,7 @@ def corpus_of(s: Session, snap: Snapshot) -> list[engine.ChunkRecord]:
 
 
 def find_index(s: Session, pid: str, snapshot_id: str, offline_hash: str) -> IndexRow | None:
-    return s.scalars(
+    rows = s.scalars(
         select(IndexRow)
         .where(
             IndexRow.project_id == pid,
@@ -248,7 +248,12 @@ def find_index(s: Session, pid: str, snapshot_id: str, offline_hash: str) -> Ind
             IndexRow.status == "ready",
         )
         .order_by(IndexRow.created_at.desc())
-    ).first()
+    )
+    return next((r for r in rows if not legacy_e5(r)), None)
+
+
+def legacy_e5(row: IndexRow) -> bool:
+    return any(m.get("model_id") == model_library.LEGACY_MODEL_ID for m in row.models)
 
 
 def request_index(s: Session, pid: str, raw_spec: dict[str, Any], snapshot_id: str | None) -> dict[str, Any]:
@@ -337,7 +342,7 @@ def _build(ctx: jobs.JobContext) -> None:
                     continue
                 if wanted <= reuse.cached.keys():
                     break
-            engine.build_node(spec, nid, art, lambda _name: reuse)
+            engine.build_node(spec, nid, art, lambda _name, reuse=reuse: reuse)
             reuse_stats[nid] = reuse.stats()
             ctx.event("log", f"{nid}: 변경분 임베딩", reuse_stats[nid])
     except Exception:
@@ -400,7 +405,7 @@ def index_out(r: IndexRow) -> dict[str, Any]:
         "id": r.id,
         "snapshot_id": r.snapshot_id,
         "offline_hash": r.offline_hash,
-        "status": r.status,
+        "status": "model_missing" if r.status == "ready" and legacy_e5(r) else r.status,
         "models": r.models,
         "chunk_count": r.chunk_count,
         "job_id": r.job_id,

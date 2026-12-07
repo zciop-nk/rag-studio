@@ -20,7 +20,8 @@ from ..storage.db import Project
 from ..storage.models_data import IndexRow, Job, Pipeline, PipelineVersion
 
 MODEL = "onnx.e5_small_q8"
-MODEL_ID = "intfloat/multilingual-e5-small@onnx-q8"
+MODEL_ID = OnnxE5Embedder.MODEL_ID
+LEGACY_MODEL_ID = OnnxE5Embedder.LEGACY_MODEL_ID
 FILES = (OnnxE5Embedder.FILE, "tokenizer.json")
 MAX_BUNDLED_MODEL = 150 * 1024 * 1024
 
@@ -79,12 +80,12 @@ def uses(s: Session) -> list[dict[str, Any]]:
         if _contains(v.spec):
             by.setdefault(v.project_id, {"drafts": [], "versions": [], "indexes": []})["versions"].append(v.id)
     for idx in s.scalars(select(IndexRow)):
-        if _contains(idx.offline_spec) or any(m.get("model_id") == MODEL_ID for m in idx.models):
+        if _contains(idx.offline_spec) or any(m.get("model_id") in (MODEL_ID, LEGACY_MODEL_ID) for m in idx.models):
             by.setdefault(idx.project_id, {"drafts": [], "versions": [], "indexes": []})["indexes"].append(
                 {
                     "id": idx.id,
                     "status": idx.status,
-                    "revisions": [m.get("revision") for m in idx.models if m.get("model_id") == MODEL_ID],
+                    "revisions": [m.get("revision") for m in idx.models if m.get("model_id") in (MODEL_ID, LEGACY_MODEL_ID)],
                 }
             )
     return [{"project_id": pid, "name": names.get(pid, pid), **value} for pid, value in sorted(by.items())]
@@ -177,6 +178,7 @@ def remove(s: Session, root: Path) -> None:
 
 def mark_available(s: Session, revision: str) -> None:
     for idx in s.scalars(select(IndexRow).where(IndexRow.status.in_(("ready", "model_missing")))):
-        models = [m for m in idx.models if m.get("model_id") == MODEL_ID]
+        models = [m for m in idx.models if m.get("model_id") in (MODEL_ID, LEGACY_MODEL_ID)]
         if models:
-            idx.status = "ready" if all(m.get("revision") == revision for m in models) else "model_missing"
+            compatible = all(m.get("model_id") == MODEL_ID and m.get("revision") == revision for m in models)
+            idx.status = "ready" if compatible else "model_missing"

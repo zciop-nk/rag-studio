@@ -300,3 +300,24 @@ def test_incremental_model_identity_and_exact_text():
     other = PassageReuse(HashEmbedder(dim=64), {"동일 원문"})
     other.seed(old, {"old": "동일 원문"})
     assert not other.cached
+
+
+def test_legacy_batch_e5_cannot_be_reused(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    from rag_studio.runtime.dense import OnnxE5Embedder
+
+    pid = ready_project(client, app)
+
+    def legacy(name):
+        model = HashEmbedder()
+        model.model_id = OnnxE5Embedder.LEGACY_MODEL_ID
+        return model
+
+    monkeypatch.setattr(svc, "embedder_factory", legacy)
+    assert put(client, pid, hash_spec()).is_success
+    first = build(client, app, pid)
+    rows = client.get(f"/api/v1/projects/{pid}/indexes").json()["data"]
+    assert next(r for r in rows if r["id"] == first["index_id"])["status"] == "model_missing"
+    monkeypatch.setattr(svc, "embedder_factory", lambda name: HashEmbedder())
+    second = build(client, app, pid)
+    assert not second["reused"] and second["index_id"] != first["index_id"]
+    assert dry(client, pid)["status"] == "ok"

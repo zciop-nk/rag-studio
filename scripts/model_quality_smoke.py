@@ -85,7 +85,10 @@ def main() -> None:
             changed = VectorIndex.build(ids, updated, reuse)
             full = VectorIndex.build(ids, updated, model)
             assert reuse.reused == 5 and reuse.embedded == 1
+            report["incremental_max_abs_diff"] = float(np.max(np.abs(changed.matrix - full.matrix)))
             assert np.allclose(changed.matrix, full.matrix, atol=1e-4)
+            for question in QUESTIONS:
+                assert [d for d, _ in changed.search(question, model)] == [d for d, _ in full.search(question, model)]
             report.update(
                 status="passed",
                 per_question=scores,

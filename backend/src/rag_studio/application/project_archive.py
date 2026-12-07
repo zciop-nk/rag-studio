@@ -331,6 +331,10 @@ def import_project(db: Database, store: FileStore, raw: bytes, session: Session 
         local_model = model_library.installed(model_root, verify=True)
         for idx in rewritten["indexes"]:
             models = [x for x in idx["models"] if x.get("model_id") == model_library.MODEL_ID]
+            legacy = any(x.get("model_id") == model_library.LEGACY_MODEL_ID for x in idx["models"])
+            if legacy and idx["status"] in ("ready", "model_missing"):
+                idx["status"] = "model_missing"
+                continue
             if (
                 idx["status"] in ("ready", "model_missing")
                 and models
