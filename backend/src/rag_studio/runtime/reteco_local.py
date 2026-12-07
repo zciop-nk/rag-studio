@@ -163,16 +163,18 @@ def run_release(
             target.mkdir(parents=True)
             run_path = target / f"run_{subtrack}_{split}.trec"
             seen: set[str] = set()
-            with tempfile.TemporaryDirectory(prefix="rs-reteco-", dir=out) as tmp:
-                with closing(sqlite3.connect(Path(tmp) / "corpus.db")) as conn:
-                    ids = build_fts(conn, corpus, id_key)
-                    with run_path.open("w", encoding="utf-8", newline="\n") as stream:
-                        for qid, question in topics(task_file, subtrack, history):
-                            if qid in seen:
-                                raise ValueError(f"duplicate topic: {qid}")
-                            seen.add(qid)
-                            for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
-                                stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
+            with (
+                tempfile.TemporaryDirectory(prefix="rs-reteco-", dir=out) as tmp,
+                closing(sqlite3.connect(Path(tmp) / "corpus.db")) as conn,
+            ):
+                ids = build_fts(conn, corpus, id_key)
+                with run_path.open("w", encoding="utf-8", newline="\n") as stream:
+                    for qid, question in topics(task_file, subtrack, history):
+                        if qid in seen:
+                            raise ValueError(f"duplicate topic: {qid}")
+                        seen.add(qid)
+                        for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
+                            stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
             # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
             inp = ScorerDomain.model_construct(
                 name=domain,
