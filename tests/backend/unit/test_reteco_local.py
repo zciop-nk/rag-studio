@@ -38,6 +38,10 @@ def test_local_release_two_domains_includes_missing_topics(tmp_path: Path):
     assert (out / "track1_tempo/a/run_1a_dev.trec").read_text().startswith("q1 Q0 gold 1 ")
     assert json.loads((out / "report.json").read_text()) == result
     assert not list(out.glob("rs-reteco-*"))
+    parallel = run_release(data, tmp_path / "parallel", "1a", "dev", workers=2)
+    assert parallel["macro_ndcg_cut_10"] == result["macro_ndcg_cut_10"]
+    for domain in ("a", "b"):
+        assert parallel["per_domain"][domain]["run_sha256"] == result["per_domain"][domain]["run_sha256"]
     with pytest.raises(FileExistsError):
         run_release(data, out, "1a", "dev")
 
@@ -65,3 +69,42 @@ def test_local_release_rejects_missing_judged_topic(tmp_path: Path):
     with pytest.raises(ValueError, match="absent"):
         run_release(tmp_path / "data", out, "1a", "dev")
     assert json.loads((out / "report.json").read_text())["status"] == "failed"
+
+
+def test_cached_index_exact_run_and_invalidation(tmp_path: Path):
+    data = tmp_path / "data"
+    folder = data / "track1_tempo" / "a"
+    folder.mkdir(parents=True)
+    corpus = folder / "documents.jsonl"
+    write_jsonl(corpus, [{"id": "a", "content": "annual leave"}, {"id": "b", "content": "annual leave"}])
+    write_jsonl(folder / "examples_dev.jsonl", [{"id": "q", "query": "annual leave"}])
+    (folder / "qrels_dev.txt").write_text("q 0 b 1\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    cold = run_release(data, tmp_path / "cold", "1a", "dev")
+    first = run_release(data, tmp_path / "first", "1a", "dev", cache=cache)
+    warm = run_release(data, tmp_path / "warm", "1a", "dev", cache=cache)
+    rows = [r["per_domain"]["a"] for r in (cold, first, warm)]
+    assert len({row["run_sha256"] for row in rows}) == 1
+    assert len({row["ndcg_cut_10"] for row in rows}) == 1
+    assert [row["index_reused"] for row in rows] == [False, False, True]
+    write_jsonl(corpus, [{"id": "b", "content": "annual leave"}])
+    changed = run_release(data, tmp_path / "changed", "1a", "dev", cache=cache)
+    assert changed["per_domain"]["a"]["index_reused"] is False
+    assert changed["per_domain"]["a"]["documents"] == 1
+    assert len(list(cache.glob("*/manifest.json"))) == 2
+
+
+def test_cache_corruption_fails_closed(tmp_path: Path):
+    data = tmp_path / "data"
+    folder = data / "track1_tempo" / "a"
+    folder.mkdir(parents=True)
+    write_jsonl(folder / "documents.jsonl", [{"id": "d", "content": "text"}])
+    write_jsonl(folder / "examples_dev.jsonl", [{"id": "q", "query": "text"}])
+    (folder / "qrels_dev.txt").write_text("q 0 d 1\n", encoding="utf-8")
+    cache = tmp_path / "cache"
+    run_release(data, tmp_path / "first", "1a", "dev", cache=cache)
+    db = next(cache.glob("*/corpus.db"))
+    with db.open("ab") as stream:
+        stream.write(b"corrupt")
+    with pytest.raises(ValueError, match="invalid index cache"):
+        run_release(data, tmp_path / "corrupt", "1a", "dev", cache=cache)

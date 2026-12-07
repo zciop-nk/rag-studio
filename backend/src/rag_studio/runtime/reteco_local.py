@@ -12,12 +12,15 @@ import importlib
 import json
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing, contextmanager
 from pathlib import Path
 from statistics import mean
+from threading import Lock
 from typing import Any
 
 from ..application.official_scorer import parse_release
@@ -30,6 +33,7 @@ TRACKS = {
     "2c": ("track2_recor", "doc_id", "benchmark", "qrels"),
 }
 MAX_QUERY_TERMS = 256
+INDEX_SCHEMA = 1
 
 
 def _records(path: Path) -> Iterator[dict[str, Any]]:
@@ -110,6 +114,60 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
     temp.replace(path)
 
 
+@contextmanager
+def open_index(
+    corpus: Path, id_key: str, corpus_hash: str, cache: Path | None, scratch: Path
+) -> Iterator[tuple[sqlite3.Connection, set[str], bool]]:
+    """캐시는 신뢰하는 로컬 폴더에만 저장한다. 내용·SQLite 버전 변경 시 새 색인."""
+    if cache is None:
+        with (
+            tempfile.TemporaryDirectory(prefix="rs-reteco-", dir=scratch) as tmp,
+            closing(sqlite3.connect(Path(tmp) / "corpus.db")) as conn,
+        ):
+            ids = build_fts(conn, corpus, id_key)
+            if _file_hash(corpus) != corpus_hash:
+                raise ValueError("corpus changed during indexing")
+            yield conn, ids, False
+        return
+
+    cache.mkdir(parents=True, exist_ok=True)
+    identity = f"{INDEX_SCHEMA}:{sqlite3.sqlite_version}:{id_key}:{corpus_hash}"
+    key = hashlib.sha256(identity.encode()).hexdigest()
+    entry = cache / key
+    db = entry / "corpus.db"
+    manifest = entry / "manifest.json"
+    reused = entry.exists()
+    if not reused:
+        with tempfile.TemporaryDirectory(prefix=".build-", dir=cache) as tmp:
+            stage = Path(tmp) / "entry"
+            stage.mkdir()
+            staged_db = stage / "corpus.db"
+            with closing(sqlite3.connect(staged_db)) as conn:
+                ids = build_fts(conn, corpus, id_key)
+                if _file_hash(corpus) != corpus_hash:
+                    raise ValueError("corpus changed during indexing")
+            _write_json(
+                stage / "manifest.json",
+                {"identity": identity, "documents": len(ids), "database_sha256": _file_hash(staged_db)},
+            )
+            try:
+                stage.rename(entry)
+            except OSError:
+                # 다른 실행이 완성된 동일 키를 먼저 게시했으면 그 결과만 검증한다.
+                if not entry.is_dir():
+                    raise
+                reused = True
+
+    meta = json.loads(manifest.read_text(encoding="utf-8"))
+    if meta["identity"] != identity or meta["database_sha256"] != _file_hash(db):
+        raise ValueError(f"invalid index cache entry: {entry}; remove and rebuild")
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        ids = {str(row[0]) for row in conn.execute("SELECT doc_id FROM docs")}
+        if len(ids) != meta["documents"]:
+            raise ValueError("index cache document count mismatch")
+        yield conn, ids, reused
+
+
 def run_release(
     data: Path,
     out: Path,
@@ -119,9 +177,13 @@ def run_release(
     domains: list[str] | None = None,
     history: bool = False,
     top_k: int = 100,
+    cache: Path | None = None,
+    workers: int = 1,
 ) -> dict[str, Any]:
     if subtrack not in TRACKS or split not in ("train", "dev") or not 10 <= top_k <= 1000:
         raise ValueError("invalid subtrack, split or top_k")
+    if not 1 <= workers <= 4:
+        raise ValueError("workers must be between 1 and 4")
     if history and subtrack not in ("2a", "2c"):
         raise ValueError("history only applies to conversation retrieval")
     track, id_key, task, qrels_key = TRACKS[subtrack]
@@ -131,6 +193,7 @@ def run_release(
     if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(available):
         raise ValueError("domains must be unique and present in the release")
     scorer = importlib.import_module("pytrec_eval")
+    scorer_lock = Lock()
     out.mkdir(parents=True, exist_ok=False)
     report: dict[str, Any] = {
         "status": "running",
@@ -145,59 +208,77 @@ def run_release(
         "max_query_terms": MAX_QUERY_TERMS,
         "sqlite_version": sqlite3.sqlite_version,
         "partial_domains": domains is not None,
+        "domain_coverage_verified": False,
+        "index_cache_enabled": cache is not None,
+        "workers": workers,
         "selected_domains": selected,
         "available_domains": available,
         "per_domain": {},
     }
     report_path = out / "report.json"
     _write_json(report_path, report)
-    try:
-        for domain in selected:
-            started = time.perf_counter()
-            folder = root / domain
-            corpus = folder / "documents.jsonl"
-            task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
-            qrels_file = folder / f"{qrels_key}_{split}.txt"
-            hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
-            target = out / track / domain
-            target.mkdir(parents=True)
-            run_path = target / f"run_{subtrack}_{split}.trec"
-            seen: set[str] = set()
-            with (
-                tempfile.TemporaryDirectory(prefix="rs-reteco-", dir=out) as tmp,
-                closing(sqlite3.connect(Path(tmp) / "corpus.db")) as conn,
-            ):
-                ids = build_fts(conn, corpus, id_key)
-                with run_path.open("w", encoding="utf-8", newline="\n") as stream:
-                    for qid, question in topics(task_file, subtrack, history):
-                        if qid in seen:
-                            raise ValueError(f"duplicate topic: {qid}")
-                        seen.add(qid)
-                        for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
-                            stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
-            # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
-            inp = ScorerDomain.model_construct(
-                name=domain,
-                qrels=qrels_file.read_text(encoding="utf-8"),
-                run=run_path.read_text(encoding="utf-8"),
-                corpus_ids="\n".join(sorted(ids)),
-            )
-            qrels, run, warnings = parse_release(inp)
-            if not set(qrels) <= seen:
-                raise ValueError("qrels contains topics absent from the task file")
+
+    def evaluate_domain(domain: str) -> dict[str, Any]:
+        started = time.perf_counter()
+        folder = root / domain
+        corpus = folder / "documents.jsonl"
+        task_file = folder / f"{task}_{split}.{'json' if task == 'benchmark' else 'jsonl'}"
+        qrels_file = folder / f"{qrels_key}_{split}.txt"
+        hashes = {p.name: _file_hash(p) for p in (corpus, task_file, qrels_file)}
+        target = out / track / domain
+        target.mkdir(parents=True)
+        run_path = target / f"run_{subtrack}_{split}.trec"
+        seen: set[str] = set()
+        index_started = time.perf_counter()
+        with open_index(corpus, id_key, hashes[corpus.name], cache, out) as (conn, ids, reused):
+            index_seconds = time.perf_counter() - index_started
+            search_started = time.perf_counter()
+            with run_path.open("w", encoding="utf-8", newline="\n") as stream:
+                for qid, question in topics(task_file, subtrack, history):
+                    if qid in seen:
+                        raise ValueError(f"duplicate topic: {qid}")
+                    seen.add(qid)
+                    for rank, (doc, score) in enumerate(search(conn, question, top_k), 1):
+                        stream.write(f"{qid} Q0 {doc} {rank} {score:.17g} rs-fts5\n")
+        search_seconds = time.perf_counter() - search_started
+        if any(_file_hash(p) != hashes[p.name] for p in (corpus, task_file, qrels_file)):
+            raise ValueError("input changed during evaluation")
+        # 로컬 도메인별 평가이며 웹 입력 크기 제한을 우회하는 API가 아니다.
+        inp = ScorerDomain.model_construct(
+            name=domain,
+            qrels=qrels_file.read_text(encoding="utf-8"),
+            run=run_path.read_text(encoding="utf-8"),
+            corpus_ids="\n".join(sorted(ids)),
+        )
+        qrels, run, warnings = parse_release(inp)
+        if not set(qrels) <= seen:
+            raise ValueError("qrels contains topics absent from the task file")
+        with scorer_lock:
             evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
-            score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
-            report["per_domain"][domain] = {
-                "documents": len(ids),
-                "topics": len(qrels),
-                "topics_with_results": len(run),
-                "ndcg_cut_10": score_value,
-                "warnings": warnings,
-                "input_sha256": hashes,
-                "run_sha256": _file_hash(run_path),
-                "seconds": round(time.perf_counter() - started, 3),
-            }
-            _write_json(report_path, report)
+        score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
+        return {
+            "documents": len(ids),
+            "index_reused": reused,
+            "index_seconds": round(index_seconds, 3),
+            "search_seconds": round(search_seconds, 3),
+            "topics": len(qrels),
+            "topics_with_results": len(run),
+            "ndcg_cut_10": score_value,
+            "warnings": warnings,
+            "input_sha256": hashes,
+            "run_sha256": _file_hash(run_path),
+            "seconds": round(time.perf_counter() - started, 3),
+        }
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = {pool.submit(evaluate_domain, domain): domain for domain in selected}
+            for future in as_completed(pending):
+                domain = pending[future]
+                report["per_domain"][domain] = future.result()
+                _write_json(report_path, report)
+                print(f"completed {len(report['per_domain'])}/{len(selected)}: {domain}", file=sys.stderr, flush=True)
+        report["per_domain"] = {d: report["per_domain"][d] for d in selected}
         report["macro_ndcg_cut_10"] = mean(d["ndcg_cut_10"] for d in report["per_domain"].values())
         report["status"] = "completed"
     except Exception as exc:
@@ -218,9 +299,19 @@ def main() -> None:
     parser.add_argument("--domains", nargs="+")
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--top-k", type=int, default=100)
+    parser.add_argument("--cache", type=Path, help="trusted local persistent index directory")
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     args = parser.parse_args()
     report = run_release(
-        args.data, args.out, args.subtrack, args.split, domains=args.domains, history=args.history, top_k=args.top_k
+        args.data,
+        args.out,
+        args.subtrack,
+        args.split,
+        domains=args.domains,
+        history=args.history,
+        top_k=args.top_k,
+        cache=args.cache,
+        workers=args.workers,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
