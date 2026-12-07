@@ -44,9 +44,7 @@ def test_local_release_two_domains_includes_missing_topics(tmp_path: Path):
 
 def test_step_and_conversation_topic_id_and_history(tmp_path: Path):
     steps = tmp_path / "steps.jsonl"
-    write_jsonl(
-        steps, [{"query": "original", "steps": [{"step_id": "q_step_1", "step_instruction": "before 2020"}]}]
-    )
+    write_jsonl(steps, [{"query": "original", "steps": [{"step_id": "q_step_1", "step_instruction": "before 2020"}]}])
     assert list(topics(steps, "1b", False)) == [("q_step_1", "original\n\nStep: before 2020")]
     conv = tmp_path / "benchmark.json"
     conv.write_text(
