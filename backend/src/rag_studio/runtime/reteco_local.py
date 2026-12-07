@@ -12,6 +12,7 @@ import importlib
 import json
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
 from pathlib import Path
 from statistics import mean
+from threading import Lock
 from typing import Any
 
 from ..application.official_scorer import parse_release
@@ -191,6 +193,7 @@ def run_release(
     if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(available):
         raise ValueError("domains must be unique and present in the release")
     scorer = importlib.import_module("pytrec_eval")
+    scorer_lock = Lock()
     out.mkdir(parents=True, exist_ok=False)
     report: dict[str, Any] = {
         "status": "running",
@@ -239,7 +242,7 @@ def run_release(
         search_seconds = time.perf_counter() - search_started
         if any(_file_hash(p) != hashes[p.name] for p in (corpus, task_file, qrels_file)):
             raise ValueError("input changed during evaluation")
-        # CLI는 한 도메인씩 처리한다. 웹 입력 크기 제한을 우회하는 API가 아니다.
+        # 로컬 도메인별 평가이며 웹 입력 크기 제한을 우회하는 API가 아니다.
         inp = ScorerDomain.model_construct(
             name=domain,
             qrels=qrels_file.read_text(encoding="utf-8"),
@@ -249,7 +252,8 @@ def run_release(
         qrels, run, warnings = parse_release(inp)
         if not set(qrels) <= seen:
             raise ValueError("qrels contains topics absent from the task file")
-        evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
+        with scorer_lock:
+            evaluated = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10"}).evaluate(run) if run else {}
         score_value = mean(float(evaluated.get(qid, {}).get("ndcg_cut_10", 0.0)) for qid in qrels)
         return {
             "documents": len(ids),
@@ -272,7 +276,7 @@ def run_release(
                 domain = pending[future]
                 report["per_domain"][domain] = future.result()
                 _write_json(report_path, report)
-                print(f"completed {len(report['per_domain'])}/{len(selected)}: {domain}", flush=True)
+                print(f"completed {len(report['per_domain'])}/{len(selected)}: {domain}", file=sys.stderr, flush=True)
         report["per_domain"] = {d: report["per_domain"][d] for d in selected}
         report["macro_ndcg_cut_10"] = mean(d["ndcg_cut_10"] for d in report["per_domain"].values())
         report["status"] = "completed"
