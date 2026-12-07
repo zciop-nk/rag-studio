@@ -141,6 +141,7 @@ class Snapshot(Base):
     chunk_config: Mapped[dict[str, Any]] = mapped_column(JSON)
     chunk_config_hash: Mapped[str] = mapped_column(String(64))
     content_hash: Mapped[str] = mapped_column(String(64))
+    provenance_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer)
     excluded: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     job_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
