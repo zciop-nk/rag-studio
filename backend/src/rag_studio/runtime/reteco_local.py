@@ -323,9 +323,7 @@ def _run_release(
                 nonlocal last_progress
                 now = time.perf_counter()
                 if now - last_progress >= 30:
-                    print(
-                        f"[{domain}] searching topic {active_qid}; started={len(seen)}", file=sys.stderr, flush=True
-                    )
+                    print(f"[{domain}] searching topic {active_qid}; started={len(seen)}", file=sys.stderr, flush=True)
                     last_progress = now
                 return 0
 
