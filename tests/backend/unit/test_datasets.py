@@ -427,12 +427,11 @@ def test_ai_enrich_preserves_original_and_grounding(client: TestClient, app, mon
 
 
 def test_generation_sampling_rotates_and_spreads_documents():
-    from types import SimpleNamespace
-
     from rag_studio.application.ai_questions import _sample
+    from rag_studio.storage.models_data import Chunk
 
     rows = [
-        SimpleNamespace(id=f"{doc}-{i}", document_id=doc, text="프린터 매뉴얼", seq=i)
+        Chunk(id=f"{doc}-{i}", document_id=doc, text="프린터 매뉴얼", seq=i)
         for doc in ("A", "B", "C")
         for i in range(12)
     ]

@@ -288,6 +288,12 @@ def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
         raise _error("IMPORT_SIZE", "JSONL은 1MB까지 가져올 수 있어요")
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, "external:jsonl", body.mapping.model_dump(mode="json"))
     seen: set[str] = set()
+    aliases: dict[str, set[str]] = {}
+    for case in datasets.cases_of(s, body.dataset_id):
+        if case.id in ev.case_ids:
+            for key in (case.id, case.external_id):
+                if key:
+                    aliases.setdefault(key, set()).add(case.id)
     for line in body.text.splitlines():
         if not line.strip():
             continue
@@ -295,10 +301,16 @@ def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
             raw = json.loads(line)
         except ValueError as exc:
             raise _error("IMPORT_INVALID", "올바른 JSONL 행이 필요해요") from exc
-        if not isinstance(raw, dict) or not isinstance(raw.get("case_id"), str):
-            raise _error("IMPORT_INVALID", "각 행에 case_id와 response 또는 error가 필요해요")
-        cid = raw["case_id"]
-        if cid not in ev.case_ids or cid in seen:
+        if not isinstance(raw, dict):
+            raise _error("IMPORT_INVALID", "각 행에 문항 ID와 response 또는 error가 필요해요")
+        keys = [raw[k] for k in ("case_id", "external_id", "query_id", "id") if k in raw]
+        if not keys or any(not isinstance(key, (str, int)) or isinstance(key, bool) for key in keys):
+            raise _error("IMPORT_INVALID", "원본 ID 또는 내부 문항 ID를 확인하세요")
+        resolved = [aliases.get(str(key), set()) for key in keys]
+        if any(len(ids) != 1 for ids in resolved) or len(set.union(*resolved)) != 1:
+            raise _error("IMPORT_INVALID", "선택한 평가셋의 문항 ID가 없거나 서로 충돌해요")
+        cid = next(iter(resolved[0]))
+        if cid in seen:
             raise _error("IMPORT_INVALID", "선택한 split 문항 ID만 한 번씩 가져올 수 있어요")
         if len(line.encode()) > external.MAX_BYTES:
             raise _error("IMPORT_SIZE", "한 행이 64KB를 넘었어요")

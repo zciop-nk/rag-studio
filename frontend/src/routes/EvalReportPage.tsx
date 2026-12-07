@@ -62,7 +62,7 @@ export function EvalReportPage() {
   const answerReviewCases = (cases.data ?? []).filter(needsAnswerReview);
   const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : filter === "answer_review" ? needsAnswerReview(x) : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
   const firstFail = failedCases[0];
-  const tiles = (s.external ? ["answer_exact_match", "answer_char_f1", "recall", "abstention_accuracy"] : ["ndcg", "recall", "abstention_accuracy", "faithfulness_judge"]).filter((m) => s.metrics[m]);
+  const tiles = ["ndcg", "recall", "answer_exact_match", "answer_char_f1", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
   const base = `/projects/${pid}/evaluations/${eid}`;
 
   return (

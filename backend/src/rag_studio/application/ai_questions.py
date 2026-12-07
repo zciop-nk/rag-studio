@@ -40,6 +40,7 @@ class GenerateInput(BaseModel):
     reuse_covered: bool = False
     confirm_cost: bool = False
     plan_hash: str | None = None
+    target_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
 class Quote(BaseModel):
@@ -136,19 +137,31 @@ def prepare(s: Session, pid: str, did: str, req: GenerateInput) -> Plan:
     if not rows:
         raise DomainError("SNAPSHOT_EMPTY", "검색 자료 스냅샷이 비어 있어요", status_code=422)
     cases = datasets.cases_of(s, did)
-    targets = (
+    attempts = Counter(
+        cid
+        for record in d.generation_history
+        if record.get("mode") == "enrich"
+        for cid in record.get("target_ids", [])
+    )
+    eligible = (
         [
             c
             for c in cases
             if c.review_status == "draft"
             and c.answerable
-            and not c.gold_locators
+            and (not c.gold_locators or not (c.reference_answer or "").strip())
             and c.source_split != "test"
             and c.split != "test"
-        ][: min(req.count, 8)]
+        ]
         if req.mode == "enrich"
         else []
     )
+    if req.target_ids and (req.mode != "enrich" or not set(req.target_ids) <= {c.id for c in eligible}):
+        raise DomainError("AI_TARGET_INVALID", "보완할 수 있는 문항만 선택하세요", status_code=422)
+    targets = sorted(
+        (c for c in eligible if not req.target_ids or c.id in req.target_ids),
+        key=lambda c: (attempts[c.id], c.seq),
+    )[: min(req.count, 8)]
     if req.mode == "enrich" and not targets:
         raise DomainError("NO_TARGETS", "보완할 미검수 질문이 없어요", status_code=422)
     prior = {
@@ -241,6 +254,7 @@ def preflight(s: Session, pid: str, did: str, req: GenerateInput) -> dict[str, A
         "previously_sent": len(plan.prior),
         "input_characters": len(prompt),
         "targets": len(plan.targets),
+        "target_ids": [c.id for c in plan.targets],
         "quota": plan.quotas,
         "budget": info,
     }
@@ -277,10 +291,48 @@ def _locations(files: FileStore, pid: str, draft: Draft, allowed: dict[str, Chun
     return gold
 
 
+def _finish_failed(
+    s: Session, plan: Plan, reason: str, cost: float | None = None, info: dict[str, Any] | None = None
+) -> None:
+    s.rollback()
+    final_test.lock(s)
+    d = plan.dataset
+    s.refresh(d)
+    records = list(d.generation_history)
+    if records and records[-1].get("plan_hash") == plan.digest and records[-1].get("status") == "running":
+        records[-1] = {
+            **records[-1],
+            "status": "failed",
+            "error": reason,
+            "cost": cost,
+            "reservation_id": (info or {}).get("reservation_id"),
+        }
+        d.generation_history = records
+        s.commit()
+
+
 def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInput) -> dict[str, Any]:
+    final_test.lock(s)
     plan = prepare(s, pid, did, req)
+    if any(h.get("status") == "running" for h in plan.dataset.generation_history):
+        raise DomainError("AI_BUSY", "이미 실행 중이거나 중단된 호출이 있어요. 이력을 확인하세요", status_code=409)
     if req.plan_hash != plan.digest:
         raise DomainError("AI_PLAN_CHANGED", "호출 조건을 다시 확인하고 실행하세요", status_code=409)
+    reservation = {
+        "status": "running",
+        "mode": req.mode,
+        "plan_hash": plan.digest,
+        "snapshot_id": plan.snapshot.id,
+        "provider": plan.provider.id,
+        "model": req.model,
+        "target_ids": [c.id for c in plan.targets],
+        "sample_ids": [],
+        "by_type": {},
+        "cost": None,
+        "created_at": jobs.now().isoformat(),
+    }
+    plan.dataset.generation_history = [*plan.dataset.generation_history, reservation]
+    s.commit()  # 호출 전에 원자적으로 예약. 공통 비용 원장은 별도 트랜잭션.
     try:
         reply, cost, info = budget.call(
             s,
@@ -292,13 +344,20 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
             req.confirm_cost,
             deadline=monotonic() + 60,
         )
-    except llm.LLMError as exc:
+    except (llm.LLMError, DomainError) as exc:
+        _finish_failed(s, plan, exc.code)
+        if isinstance(exc, DomainError):
+            raise
         raise DomainError(exc.code, exc.message, status_code=422) from exc
+    except Exception:
+        _finish_failed(s, plan, "CALL_UNCERTAIN")
+        raise
     try:
         raw = json.loads(reply.text.strip())
         if not isinstance(raw, list) or len(raw) > (len(plan.targets) if plan.targets else req.count):
             raise ValueError("배열 또는 생성 개수 불일치")
     except ValueError as exc:
+        _finish_failed(s, plan, "AI_OUTPUT_INVALID", cost, info)
         raise DomainError(
             "AI_OUTPUT_INVALID", "AI 응답이 문항 JSON 규격과 달라 저장하지 않았어요", status_code=422
         ) from exc
@@ -307,7 +366,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
     d = plan.dataset
     s.refresh(d)
     datasets.editable(d)
-    if len(d.generation_history) != plan.history_length:
+    if len(d.generation_history) != plan.history_length + 1 or d.generation_history[-1].get("plan_hash") != plan.digest:
         raise DomainError("AI_PLAN_CHANGED", "생성 이력이 변경됐어요", status_code=409)
     allowed = {c.id: c for c in plan.sample}
     existing = {final_test.fingerprint(c.question) for c in datasets.cases_of(s, did)}
@@ -368,7 +427,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
                 case.dataset_id != did
                 or case.review_status != "draft"
                 or case.question != draft.question
-                or case.gold_locators
+                or (case.gold_locators and (case.reference_answer or "").strip())
                 or not case.answerable
                 or case.source_split == "test"
                 or case.split == "test"
@@ -392,11 +451,16 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
                 },
                 origin="generated",
             )
-        for loc in gold:
-            datasets.add_gold(s, pid, case.id, loc)
+        if not case.gold_locators:
+            for loc in gold:
+                datasets.add_gold(s, pid, case.id, loc)
         added.append(case.id)
         actual[draft.type] = actual.get(draft.type, 0) + 1
     record = {
+        "status": "succeeded",
+        "target_ids": [c.id for c in plan.targets],
+        "unresolved_ids": [c.id for c in plan.targets if c.id not in added],
+        "reservation_id": info.get("reservation_id"),
         "mode": req.mode,
         "reuse_covered": req.reuse_covered,
         "prompt_version": PROMPT_VERSION,
@@ -414,7 +478,7 @@ def generate(s: Session, files: FileStore, pid: str, did: str, req: GenerateInpu
         "rejected": rejected,
         "created_at": jobs.now().isoformat(),
     }
-    d.generation_history = [*d.generation_history, record]
+    d.generation_history = [*d.generation_history[:-1], record]
     return {
         "added": len(added),
         "case_ids": added,

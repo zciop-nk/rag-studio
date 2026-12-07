@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
 from ..errors import DomainError, NotFoundError
-from ..runtime import diagnose, judge, llm
+from ..runtime import answer_metrics, diagnose, judge, llm
 from ..runtime import metrics as M
 from ..runtime.nodes import params_of
 from ..storage.models_data import (
@@ -35,12 +35,13 @@ from ..storage.models_data import (
 from . import budget, datasets, final_test, jobs, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
-ANSWER_METRICS = ("abstention_accuracy", "citation_validity")
+ANSWER_METRICS = ("abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS)
 JUDGE_METRICS = ("faithfulness_judge",)
 METRIC_CATALOG: list[dict[str, Any]] = [
     *({"id": m, "family": "retrieval", "available": True} for m in M.RETRIEVAL_METRICS),
     {"id": "abstention_accuracy", "family": "answer", "available": True},
     {"id": "citation_validity", "family": "answer", "available": True},
+    *({"id": m, "family": "answer", "available": True} for m in answer_metrics.ANSWER_TEXT_METRICS),
     {"id": "faithfulness_judge", "family": "judge", "available": True, "is_estimate": True},
 ]
 DEFAULT_SECONDS_PER_CASE = 0.3
@@ -452,6 +453,15 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             if answer_status == "answered"
             else MetricValue(status=MetricStatus.EXCLUDED, reason="답 없음")
         )
+        if any(m in ev.metrics for m in answer_metrics.ANSWER_TEXT_METRICS):
+            text_metrics = answer_metrics.text_values(
+                (out or {}).get("run", {}).get("answer"),
+                case.reference_answer,
+                case.answerable,
+                answer_status,
+                sys_err or ((err_code or "GENERATION_ERROR") if answer_status == "error" else None),
+            )
+            values.update({m: v.model_dump(mode="json") for m, v in text_metrics.items()})
         values["abstention_accuracy"] = abst.model_dump(mode="json")
         values["citation_validity"] = cite.model_dump(mode="json")
     if jv is not None:
@@ -652,8 +662,10 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             and e.metric_def_version == ev.metric_def_version
             and set(e.case_ids) == set(ev.case_ids)
             and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
-            and bool(e.preflight.get("conditions", {}).get("external"))
-            == bool(ev.preflight.get("conditions", {}).get("external"))
+            and e.mode == ev.mode
+            and set(e.metrics) == set(ev.metrics)
+            and len(results_of(s, e.id)) == len(e.case_ids)
+            and len(rows) == len(ev.case_ids)
         ],
         "created_at": ev.created_at,
         "ended_at": ev.ended_at,
@@ -726,6 +738,10 @@ def interpret(
         if len(typed) > 1 and min(v for _, v in typed) < max(v for _, v in typed):  # 차이가 있을 때만
             worst = min(typed, key=lambda x: x[1])
             lines.append(f"가장 약한 질문 유형은 '{worst[0]}'(Recall {worst[1]:.2f})예요.")
+    em = metrics.get("answer_exact_match")
+    if em and em.get("value") is not None and em["value"] < 1:
+        lines.append("검수 정답과 문자열이 다른 답변이 있어요. 의미·사실 오류인지는 별도 확인이 필요해요.")
+        actions.append("불일치 문항에서 정답 근거 검색 여부와 실제 답변을 비교하고, 같은 dev 문항으로 재평가하세요")
     if causes:
         top, v = max(causes.items(), key=lambda kv: kv[1]["count"])
         lines.append(f"가장 많은 실패 원인은 '{diagnose.CAUSE_LABEL[top]}'({v['count']}건)예요.")
