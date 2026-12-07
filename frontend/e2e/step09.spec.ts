@@ -141,3 +141,39 @@ test("P17: native 대회 지표 계산과 이력 재조회", async ({ page }) =>
   expect(rows).toHaveLength(1);
   expect(rows[0].organizer_verified).toBe(false);
 });
+
+
+test("STEP17: 공식 문항 가져오기부터 외부 결과 채점 대조와 반복 평가까지", async ({ page }) => {
+  const base = `/api/v1/projects/${pid}`;
+  const api = page.request;
+  const ds = (await (await api.post(`${base}/datasets`, {data:{name:"STEP17 공식 채점"}})).json()).data;
+  const path = `${base}/datasets/${ds.id}`;
+  const original = [{id:"DEV01",question:"출장 시 필요한 증빙은?",answer:"출장비 영수증",key_facts:["출장비","영수증"]}];
+  const preview = await api.post(`${path}:import-questions`,{data:{format:"json",text:JSON.stringify(original),preview:true}});
+  expect(preview.ok()).toBe(true);
+  expect((await api.post(`${path}:commit-questions`,{data:{rows:(await preview.json()).data.rows,official_split:"dev"}})).ok()).toBe(true);
+  const c = (await (await api.get(`${path}/cases`)).json()).data[0];
+  expect((await api.patch(`${base}/cases/${c.id}`,{data:{answer_only:true,review_status:"reviewed"}})).ok()).toBe(true);
+  expect((await api.post(`${path}:freeze`)).ok()).toBe(true);
+  await page.goto(`/projects/${pid}/connections`);
+  await page.getByLabel("평가셋(잠긴 dev)").selectOption(ds.id);
+  await page.getByLabel("평가 K").fill("7");
+  await page.getByLabel("JSONL 결과").fill(JSON.stringify({id:"DEV01",response:{answer:"출장비"}}));
+  await page.getByRole("button",{name:"결과 가져오기·평가"}).click();
+  await expect(page.getByRole("heading",{name:"평가 결과"})).toBeVisible();
+  const panel = page.getByText("사용자 채점 기준 대조",{exact:true}).locator("..");
+  await panel.getByRole("button",{name:"열기"}).click();
+  await page.getByLabel("핵심 사실 비중 (%)").fill("100");
+  await page.getByLabel("검색 페이지 비중 (%)").fill("0");
+  await page.getByRole("button",{name:"대조 점수 계산"}).click();
+  await expect(page.getByText("자체 가중 점수: 50.00 / 100 · 공식 점수 미측정")).toBeVisible();
+  await page.getByRole("link",{name:"수정한 외부 RAG 동일 DEV 평가"}).click();
+  await expect(page.getByLabel("평가 K")).toHaveValue("7");
+  await expect(page.getByLabel("평가 K")).toBeDisabled();
+  await expect(page.getByLabel("평가셋(잠긴 dev)")).toHaveValue(ds.id);
+  await page.getByLabel("외부 RAG 버전 또는 변경 내역").fill("개선 v2");
+  await page.getByLabel("JSONL 결과").fill(JSON.stringify({id:"DEV01",response:{answer:"출장비 영수증"}}));
+  await page.getByRole("button",{name:"결과 가져오기·평가"}).click();
+  await expect(page.getByText(/개선 v2/)).toBeVisible();
+  await verifyScreen(page,"STEP17-repeat-rubric");
+});

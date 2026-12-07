@@ -17,7 +17,7 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import design_advisor
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion
-from . import datasets, evaluations, experiments, jobs, pipelines
+from . import budget, datasets, evaluations, experiments, jobs, pipelines
 from .projects import get_project
 
 RULE_VERSION = "1.0"
@@ -279,6 +279,28 @@ def parameter_variants(
     return out
 
 
+def _answer_providers(s: Session, pid: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """자동 비교는 네트워크 외부 전송이나 유료 호출을 승인하지 않는다."""
+    providers: dict[str, Any] = {}
+    for node in raw["nodes"]:
+        if node["type"] != "answer.llm":
+            continue
+        schema = REGISTRY[node["type"]].schema()["properties"]
+        params = node["params"]
+        provider_id = params.get("provider_id", schema["provider_id"]["default"])
+        model = params.get("model", schema["model"]["default"])
+        p = budget.provider(s, provider_id)
+        if p.paid:
+            raise DomainError(
+                "PAID_EXPERIMENT_UNSUPPORTED",
+                "유료 LLM은 비용 승인 후 동일 DEV 수동 재평가를 사용하세요",
+                status_code=422,
+            )
+        budget.gate(s, pid, p, model, "", 16, False)
+        providers[p.id] = p.model_dump(mode="json")
+    return providers
+
+
 def prepare_experiment(
     s: Session,
     pid: str,
@@ -320,14 +342,15 @@ def prepare_experiment(
     vids = []
     index_job_ids = []
     hashes = set()
+    approved_providers: dict[str, Any] = {}
     for i, candidate in enumerate(candidates, 1):
         raw = copy.deepcopy(candidate["spec"])
         for n in raw["nodes"]:
             if n["type"] == "source.snapshot":
                 n["params"]["snapshot_id"] = snapshot_id
         spec = pipelines.parse_spec(raw)
-        if mode == "answer" and any(n["type"] == "answer.llm" for n in raw["nodes"]):
-            raise DomainError("PAID_EXPERIMENT_UNSUPPORTED", "자동 답변 실험은 추출형 답변만 지원해요", status_code=422)
+        if mode == "answer":
+            approved_providers.update(_answer_providers(s, pid, raw))
         if not _local_only(raw) or validate_spec(spec):
             raise DomainError("SPEC_INVALID", "다운로드 없는 로컬 검색 구성만 비교할 수 있어요", status_code=422)
         v = PipelineVersion(
@@ -349,7 +372,15 @@ def prepare_experiment(
                 index_job_ids.append(requested["job_id"])
             hashes.add(v.offline_hash)
     job = jobs.submit(
-        s, pid, "learning.compare", {"experiment_id": e.id, "version_ids": vids, "index_job_ids": index_job_ids}
+        s,
+        pid,
+        "learning.compare",
+        {
+            "experiment_id": e.id,
+            "version_ids": vids,
+            "index_job_ids": index_job_ids,
+            "approved_providers": approved_providers,
+        },
     )
     return {"experiment_id": e.id, "job_id": job.id, "version_ids": vids}
 
@@ -366,6 +397,9 @@ def compare_job(ctx: jobs.JobContext) -> None:
     for vid in ctx.items(ctx.params["version_ids"]):
         with ctx.db.session() as s:
             experiments.get(s, ctx.project_id, eid)
+            for provider_id, approved in ctx.params.get("approved_providers", {}).items():
+                if budget.provider(s, provider_id).model_dump(mode="json") != approved:
+                    raise DomainError("PROVIDER_CHANGED", "비교 승인 이후 제공자 설정이 변경됐어요", status_code=409)
             if not any(c.version_id == vid for c in experiments.candidates_of(s, eid)):
                 experiments.add_candidate(s, ctx.project_id, eid, vid)
 
@@ -386,14 +420,13 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
     rows = evaluations.results_of(s, eid)
     causes = {r.confirmed_cause or r.cause for r in rows}
-    if ev.mode == "answer" and (
-        "faithfulness_judge" in ev.metrics or any(n["type"] == "answer.llm" for n in v.spec["nodes"])
-    ):
+    if ev.mode == "answer" and "faithfulness_judge" in ev.metrics:
         raise DomainError(
             "IMPROVEMENT_UNSUPPORTED",
-            "LLM 생성·판정은 비용 확인이 필요한 동일 DEV 수동 재평가를 사용하세요",
+            "LLM 판정 조건은 동일 DEV 수동 재평가를 사용하세요",
             status_code=422,
         )
+    approved_providers = _answer_providers(s, pid, v.spec) if ev.mode == "answer" else {}
     answer_problem = ev.mode == "answer" and (
         bool(causes.intersection({"abstain_wrong", "generation_error"}))
         or any(
@@ -408,6 +441,12 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
             (n, ("min_overlap", "evidence_k", "max_sentences"))
             for n in v.spec["nodes"]
             if n["type"] == "answer.extractive"
+        )
+    if answer_problem:
+        choices.extend(
+            (n, ("evidence_k", "max_tokens", "temperature"))
+            for n in v.spec["nodes"]
+            if n["type"] == "answer.llm"
         )
     if causes.intersection({"retrieval_miss", "rerank_drop", "rank_low"}):
         choices.extend(
@@ -440,6 +479,7 @@ def improvement_preview(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "node": node["id"],
                 "parameter": param,
                 "current": current,
+                "approved_providers": approved_providers,
                 "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
                 "candidates": candidates,
             }

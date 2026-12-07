@@ -675,3 +675,53 @@ def test_answer_improvement_preserves_answer_mode(client: TestClient, app):
     assert result["fixed"]["mode"] == "answer"
     assert result["fixed"]["metrics"] == ["recall", "abstention_accuracy"]
     assert len(result["candidates"]) == len(plan["candidates"])
+
+
+def test_local_llm_improvement_runs_without_paid_calls(client: TestClient, app, monkeypatch):
+    pid, did = setup(client, app, answer=False, activate=False)
+    base = f"/api/v1/projects/{pid}"
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ans", "type": "answer.llm", "params": {"provider_id": "ollama", "model": "fixture"}})
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    assert client.put(f"{base}/pipelines/default/draft", json=spec).is_success
+    vid = client.post(f"{base}/pipelines/default/versions", json={}).json()["data"]["id"]
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        return httpx.Response(
+            200,
+            json={"message": {"content": "근거에 따른 답변 [1]"}, "prompt_eval_count": 9, "eval_count": 3},
+        )
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(handler))
+    original = run_eval(
+        client,
+        app,
+        pid,
+        dataset_id=did,
+        version_id=vid,
+        split="dev",
+        mode="answer",
+        metrics=["recall", "abstention_accuracy"],
+        limits={"max_cost": 0},
+    )
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "generation_error"},
+    ).is_success
+    path = f"{base}/evaluations/{original['id']}/improvement"
+    r = client.get(path)
+    assert r.is_success, r.text
+    plan = r.json()["data"]
+    assert plan["parameter"] == "evidence_k" and plan["approved_providers"]["ollama"]["kind"] == "ollama"
+    before = len(calls)
+    r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
+    assert r.status_code == 202, r.text
+    drain(app)
+    result = client.get(f"{base}/experiments/{r.json()['data']['experiment_id']}").json()["data"]
+    assert len(result["candidates"]) == len(plan["candidates"])
+    assert len(calls) > before and set(calls) == {"127.0.0.1"}

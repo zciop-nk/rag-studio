@@ -321,3 +321,38 @@ def test_external_repeat_pins_dev_and_k(app):
     assert result["conditions"]["repeat_of"] == eid
     assert result["conditions"]["revision_label"] == "수정 v2"
     assert eid in result["comparable_with"]
+
+
+def test_rubric_original_import_and_external_result(app):
+    client = TestClient(app)
+    base, _, _ = setup(client, app)
+    did = client.post(f"{base}/datasets", json={"name": "채점 기준 검증"}).json()["data"]["id"]
+    path = f"{base}/datasets/{did}"
+    source = [
+        {
+            "id": "DEV01",
+            "question": "자료의 핵심 사실은?",
+            "answer": "출장비 영수증",
+            "key_facts": ["출장비", "영수증"],
+            "gold_pages": [{"doc": "manual.pdf", "page": 1}],
+        }
+    ]
+    pre = client.post(f"{path}:import-questions", json={"format": "json", "text": json.dumps(source), "preview": True})
+    assert pre.is_success, pre.text
+    assert client.post(
+        f"{path}:commit-questions", json={"rows": pre.json()["data"]["rows"], "official_split": "dev"}
+    ).is_success
+    case = client.get(f"{path}/cases").json()["data"][0]
+    assert client.patch(
+        f"{base}/cases/{case['id']}", json={"answer_only": True, "review_status": "reviewed"}
+    ).is_success
+    assert client.post(f"{path}:freeze").is_success
+    body = {"dataset_id": did, "k": 1, "text": json.dumps({"id": "DEV01", "response": {"answer": "출장비"}})}
+    result = client.post(f"{base}/imports", json=body)
+    assert result.status_code == 201, result.text
+    url = f"{base}/evaluations/{result.json()['data']['evaluation_id']}/rubric-score"
+    data = client.post(url, json={"answer_weight": 100, "evidence_weight": 0}).json()["data"]
+    assert data["weighted_proxy"] == 50 and data["official_score"] is None
+    assert data["answer"] == {"eligible": 1, "scored": 1, "value": 0.5}
+    assert data["evidence"]["value"] is None and not data["organizer_verified"]
+    assert client.post(url, json={"answer_weight": 70, "evidence_weight": 30}).json()["data"]["weighted_proxy"] is None
