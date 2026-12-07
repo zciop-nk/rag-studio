@@ -319,7 +319,11 @@ def _revision_fingerprint(s: Session, files: FileStore, rev: DocumentRevision, c
             raise ValueError("chunk source span")
     for block in blocks:
         loc = block["locator"]
-        if loc["document_id"] != rev.document_id or loc["revision_id"] != rev.id or loc.get("page") != block.get("page"):
+        if (
+            loc["document_id"] != rev.document_id
+            or loc["revision_id"] != rev.id
+            or loc.get("page") != block.get("page")
+        ):
             raise ValueError("block scope")
     return revision_provenance(
         rev.sha256,
