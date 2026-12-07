@@ -83,6 +83,7 @@ def test_project_archive_roundtrip_with_real_dense_and_bm25(client: TestClient, 
         a = s.scalars(select(Snapshot).where(Snapshot.project_id == pid)).one()
         b = s.scalars(select(Snapshot).where(Snapshot.project_id == new)).one()
         assert a.content_hash == b.content_hash and a.id != b.id
+        assert a.provenance_hash and a.provenance_hash == b.provenance_hash
         original_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == pid)))
         restored_seq = sorted(s.scalars(select(JobCheckpointRow.seq).where(JobCheckpointRow.project_id == new)))
         assert original_seq and original_seq == restored_seq
