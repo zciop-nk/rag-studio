@@ -1,0 +1,47 @@
+name: Studio independent public dataset generalization
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-generalization.yml'
+      - 'scripts/studio_generalization.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-generalization-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  benchmark:
+    name: BEIR / ${{ matrix.dataset }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [nfcorpus, scifact]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DATASET: ${{ matrix.dataset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/beir
+          key: beir-original-release-v1-${{ matrix.dataset }}
+      - name: Actual Studio graph comparison with real E5
+        run: uv run --no-sync python scripts/studio_generalization.py --dataset "$DATASET" --archive "$RUNNER_TEMP/beir/$DATASET.zip" --models "$RUNNER_TEMP/studio-models" --out "dist/beir/$DATASET" --dense
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-beir-${{ matrix.dataset }}
+          path: dist/beir/${{ matrix.dataset }}/
+          if-no-files-found: warn
