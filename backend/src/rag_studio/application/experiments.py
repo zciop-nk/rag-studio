@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import string
 from typing import Any
 
@@ -55,6 +56,58 @@ def _complete(s: Session, ev: EvaluationRow, job: Job | None) -> bool:
     return actual == set(ev.case_ids)
 
 
+def acceptance_config(raw: Any) -> dict[str, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) != {"min_quality", "max_regression_ratio", "max_p95_ms"}:
+        raise DomainError("ACCEPTANCE_INVALID", "품질·회귀 비율·p95 지연 기준을 모두 설정하세요", status_code=422)
+    values = {}
+    for key, high in (("min_quality", 1), ("max_regression_ratio", 1), ("max_p95_ms", 600000)):
+        val = raw[key]
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or not 0 <= val <= high:
+            raise DomainError("ACCEPTANCE_INVALID", "목표 수치의 범위를 확인하세요", status_code=422)
+        values[key] = float(val)
+    if values["max_p95_ms"] == 0:
+        raise DomainError("ACCEPTANCE_INVALID", "p95 지연 한도는 0보다 커야 해요", status_code=422)
+    return values
+
+
+def paired_acceptance(
+    policy: dict[str, float],
+    baseline: dict[str, float],
+    candidate: dict[str, float],
+    p95: float | None,
+    failed: int,
+) -> dict[str, Any]:
+    reasons = []
+    paired = bool(baseline) and baseline.keys() == candidate.keys()
+    n = len(baseline) if paired else 0
+    worse = sum(candidate[q] < baseline[q] - 1e-12 for q in baseline) if paired else 0
+    improved = sum(candidate[q] > baseline[q] + 1e-12 for q in baseline) if paired else 0
+    quality = sum(candidate.values()) / len(candidate) if candidate else None
+    ratio = worse / n if n else None
+    if not paired:
+        reasons.append("동일한 채점 가능 문항이 아니에요")
+    if quality is None or quality < policy["min_quality"]:
+        reasons.append("목표 품질 미달")
+    if ratio is None or ratio > policy["max_regression_ratio"]:
+        reasons.append("허용 회귀 비율 초과 또는 비교 불가")
+    if p95 is None or not math.isfinite(p95) or p95 > policy["max_p95_ms"]:
+        reasons.append("p95 지연 한도 초과 또는 측정 없음")
+    if failed:
+        reasons.append("실행 실패 문항 있음")
+    return {
+        "passed": not reasons,
+        "reasons": reasons,
+        "paired": n,
+        "worsened": worse,
+        "improved": improved,
+        "regression_ratio": ratio,
+        "quality": quality,
+        "p95_ms": p95,
+    }
+
+
 def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
     get_project(s, pid)
     name = str(body.get("name", "")).strip()
@@ -81,6 +134,7 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
     primary = str(body.get("primary_metric") or ("ndcg" if "ndcg" in metrics else metrics[0]))
     if primary not in metrics:
         raise DomainError("VALIDATION_ERROR", "주 지표는 평가 항목 중 하나여야 해요", status_code=422)
+    acceptance = acceptance_config(body.get("acceptance"))
     e = ExperimentRow(
         id=jobs.new_id("exp"),
         project_id=pid,
@@ -95,6 +149,7 @@ def create(s: Session, pid: str, body: dict[str, Any]) -> ExperimentRow:
         limits={
             "timeout_s": float((body.get("limits") or {}).get("timeout_s", 30)),
             "max_cost": (body.get("limits") or {}).get("max_cost"),
+            **({"acceptance": acceptance} if acceptance is not None else {}),
         },
         seed=int(body.get("seed", 42)),
         primary_metric=primary,
@@ -250,6 +305,13 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
                 "runs": sum(1 for x in candidates_of(s, eid) if x.label == c.label),
             }
         )
+    policy = e.limits.get("acceptance")
+    if policy is not None:
+        for row in rows:
+            gate = acceptance_result(s, e, row["evaluation_id"])
+            row["acceptance"] = gate
+            if not gate["passed"]:
+                points.pop(row["label"], None)
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
     act = pipelines.get_pipeline(s, pid).active_version_id
     approval = e.limits.get("auto_approval")
@@ -272,6 +334,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
             "seed": e.seed,
         },
         "primary_metric": e.primary_metric,
+        "acceptance": policy,
         "candidates": rows,
         "pareto": pareto,
         "active_version_id": act,
@@ -287,6 +350,48 @@ def _scores(s: Session, ev_id: str, metric: str) -> dict[str, float]:
         if v and v.get("status") in ("scored", "failed"):
             out[r.case_id] = float(v.get("value") or 0.0)
     return out
+
+
+def acceptance_result(s: Session, e: ExperimentRow, evaluation_id: str) -> dict[str, Any]:
+    policy = e.limits["acceptance"]
+    # Pin the first A evaluation, not a later rerun. A changed baseline needs a new experiment.
+    baseline = next((c for c in candidates_of(s, e.id) if c.label == "A" and c.rerun_of is None), None)
+    left = s.get(EvaluationRow, baseline.evaluation_id) if baseline else None
+    right = s.get(EvaluationRow, evaluation_id)
+    left_job = s.get(Job, left.job_id) if left and left.job_id else None
+    right_job = s.get(Job, right.job_id) if right and right.job_id else None
+    if (
+        left is None
+        or right is None
+        or left_job is None
+        or right_job is None
+        or left_job.status != "succeeded"
+        or right_job.status != "succeeded"
+        or not _complete(s, left, left_job)
+        or not _complete(s, right, right_job)
+    ):
+        return {
+            "passed": False,
+            "reasons": ["기준 A와 후보의 전체 성공 평가가 필요해요"],
+            "baseline_id": left.id if left else None,
+        }
+    if (
+        set(left.case_ids) != set(right.case_ids)
+        or left.preflight.get("case_input_sha256") != right.preflight.get("case_input_sha256")
+        or left.preflight.get("conversation", {}) != right.preflight.get("conversation", {})
+    ):
+        return {"passed": False, "reasons": ["기준 평가와 질문·근거·맥락이 달라요"], "baseline_id": left.id}
+    sm = evaluations.summary(s, right)
+    metric = sm["metrics"].get(e.primary_metric) or {}
+    base_metric = evaluations.summary(s, left)["metrics"].get(e.primary_metric) or {}
+    result = paired_acceptance(
+        policy,
+        _scores(s, left.id, e.primary_metric),
+        _scores(s, right.id, e.primary_metric),
+        sm["latency_ms"]["p95"],
+        int(metric.get("failed", 0)) + int(base_metric.get("failed", 0)),
+    )
+    return {**result, "baseline_id": left.id}
 
 
 def compare(s: Session, pid: str, eid: str, a_id: str, b_id: str, metric: str | None = None) -> dict[str, Any]:
@@ -364,6 +469,10 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
     job = s.get(Job, ev.job_id) if ev and ev.job_id else None
     if ev is None or not _complete(s, ev, job):
         raise DomainError("CANDIDATE_INCOMPLETE", "전체 문항 평가를 끝낸 후보만 적용할 수 있어요", status_code=409)
+    if e.limits.get("acceptance") is not None:
+        gate = acceptance_result(s, e, ev.id)
+        if not gate["passed"]:
+            raise DomainError("ACCEPTANCE_BLOCKED", "설정한 개선 기준을 통과하지 못했어요", status_code=409, details=gate)
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
     pipelines.activate(s, pid, "default", c.version_id)

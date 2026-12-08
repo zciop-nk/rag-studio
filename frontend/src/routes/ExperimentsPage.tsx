@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, errorMessage, type DatasetInfo, type ExperimentListItem, type ExperimentSummary } from "../api/client";
 import { Modal } from "../components/Modal";
-import { Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
+import { Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 
 export function ExperimentsPage() {
   const { pid = "" } = useParams();
@@ -23,6 +23,11 @@ export function ExperimentsPage() {
   const [split, setSplit] = useState("dev");
   const [mode, setMode] = useState<"retrieve" | "answer">("retrieve");
   const [k, setK] = useState("5");
+  const [gate, setGate] = useState(false);
+  const [primary, setPrimary] = useState("ndcg");
+  const [quality, setQuality] = useState("0.5");
+  const [regression, setRegression] = useState("0");
+  const [latency, setLatency] = useState("30000");
   const datasetId = did ?? frozen[0]?.id ?? "";
   const chosen = frozen.find((d) => d.id === datasetId);
   const splitOptions = [
@@ -41,6 +46,8 @@ export function ExperimentsPage() {
         split: selectedSplit === "__all__" ? null : selectedSplit,
         mode,
         k: Number(k) || 5,
+        primary_metric: primary,
+        ...(gate ? { acceptance: { min_quality: Number(quality), max_regression_ratio: Number(regression) / 100, max_p95_ms: Number(latency) } } : {}),
       }),
     onSuccess: (e) => nav(`/projects/${pid}/experiments/${e.id}`),
   });
@@ -142,6 +149,9 @@ export function ExperimentsPage() {
               </div>
               <TextField id="exp-k" label="k" inputMode="numeric" value={k} onChange={(e) => setK(e.target.value)} />
             </div>
+            <SelectField id="exp-primary" label="주 평가 지표" value={primary} onChange={(e) => setPrimary(e.target.value)} options={[{value:"ndcg",label:"nDCG"},{value:"recall",label:"Recall"},{value:"mrr",label:"MRR"},{value:"hit",label:"Hit"},{value:"precision",label:"Precision"},{value:"map",label:"MAP"}]} />
+            <Checkbox id="exp-gate" label="후보 적용에 목표 성능·회귀 기준 적용" checked={gate} onChange={(e) => setGate(e.target.checked)} />
+            {gate && <><p className="field__hint">첫 번째 후보 A의 최초 평가를 기준으로 고정해요. 기준을 통과한 후보만 실험 화면에서 적용할 수 있어요.</p><div className="grid-cols-2"><TextField id="exp-goal" label="최소 주 지표 (0~1)" type="number" min={0} max={1} step={0.01} value={quality} onChange={(e)=>setQuality(e.target.value)} /><TextField id="exp-regression" label="허용 하락 문항 비율 (%)" type="number" min={0} max={100} value={regression} onChange={(e)=>setRegression(e.target.value)} /><TextField id="exp-p95" label="최대 p95 지연 (ms)" type="number" min={1} max={600000} value={latency} onChange={(e)=>setLatency(e.target.value)} /></div></>}
             {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
           </>
         )}

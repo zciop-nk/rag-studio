@@ -125,6 +125,7 @@ export function ExperimentPage() {
         </div>
       </header>
 
+      {e.acceptance && <Notice tone="neutral">적용 기준: {METRIC_LABEL[e.primary_metric] ?? e.primary_metric} ≥ {e.acceptance.min_quality} · 하락 문항 ≤ {e.acceptance.max_regression_ratio * 100}% · p95 ≤ {e.acceptance.max_p95_ms}ms. 최초 후보 A 평가를 기준으로 고정했어요.</Notice>}
       {e.approval && <Notice tone={e.approval.settled_est + e.approval.reserved_est >= e.approval.max_total ? "err" : "progress"}>실험 승인 한도 {e.approval.max_total.toLocaleString()}원 · 정산 추정 {e.approval.settled_est.toFixed(2)}원 · 예약 추정 {e.approval.reserved_est.toFixed(2)}원. 실제 제공자 청구액과 다를 수 있어요.</Notice>}
       {e.approval_locked && <p className="muted">승인된 자동 실험 후보만 실행합니다. 후보를 변경하거나 다시 실행하려면 새 개선 계획을 승인하세요.</p>}
       {restore && (
@@ -199,6 +200,7 @@ export function ExperimentPage() {
                           <Badge tone={st.tone}>{st.label}</Badge>
                           {!complete && <span className="muted"> {c.executed}/{c.total}</span>}
                           {c.error && <div className="muted">{c.error.message}</div>}
+                          {c.acceptance && <><div><Badge tone={c.acceptance.passed?"ok":"warn"}>{c.acceptance.passed?"목표 충족":"적용 보류"}</Badge></div>{!c.acceptance.passed && <div className="muted">{c.acceptance.reasons.join(" · ")}</div>}{c.acceptance.paired !== undefined && <div className="muted">하락 {c.acceptance.worsened}/{c.acceptance.paired}문항</div>}</>}
                         </td>
                         <td>
                           {ready ? metricValue(prim) : "—"}
@@ -212,7 +214,7 @@ export function ExperimentPage() {
                           <Button size="sm" variant="ghost" disabled={e.approval_locked || !ready || rerun.isPending} onClick={() => rerun.mutate(c.id)}>
                             다시 실행
                           </Button>
-                          <Button size="sm" disabled={!complete || c.version_id === e.active_version_id} onClick={() => setApplyTarget(c)}>
+                          <Button size="sm" disabled={!complete || c.version_id === e.active_version_id || c.acceptance?.passed === false} onClick={() => setApplyTarget(c)}>
                             적용…
                           </Button>
                         </td>
