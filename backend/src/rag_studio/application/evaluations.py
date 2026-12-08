@@ -71,6 +71,16 @@ def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
     ]
 
 
+def case_input_snapshot(case: EvalCaseRow) -> dict[str, Any]:
+    return {
+        "question": case.question,
+        "answerable": case.answerable,
+        "gold_locators": case.gold_locators,
+        "reference_answer": case.reference_answer,
+        "qtype": case.qtype,
+    }
+
+
 def case_input_hash(case: EvalCaseRow) -> str:
     payload = [case.id, datasets.case_fingerprint(case), case.split, case.review_status]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
@@ -590,6 +600,7 @@ def run_case(
             "verdicts": dg["verdicts"],
             "hypotheses": dg["hypotheses"],
             "execution_cache": (out or {}).get("execution_cache"),
+            "evaluated_input": case_input_snapshot(case),
         },
         latency_ms=round(latency, 3),
     )
@@ -876,7 +887,8 @@ def breakdown(s: Session, ev: EvaluationRow, rows: list[CaseResultRow] | None = 
     qtype = {c.id: (c.qtype or "미지정") for c in s.scalars(select(EvalCaseRow).where(EvalCaseRow.id.in_(ev.case_ids)))}
     groups: dict[str, list[CaseResultRow]] = {}
     for r in rows:
-        groups.setdefault(qtype.get(r.case_id, "미지정"), []).append(r)
+        evaluated = r.diagnosis.get("evaluated_input") or {}
+        groups.setdefault(evaluated.get("qtype", qtype.get(r.case_id)) or "미지정", []).append(r)
     return [
         {
             "type": t,
@@ -950,14 +962,15 @@ def case_detail(s: Session, pid: str, eid: str, crid: str) -> dict[str, Any]:
         raise NotFoundError("문항 결과")
     case = s.get(EvalCaseRow, r.case_id)
     run = query.get_run(s, pid, r.run_id) if r.run_id else None
+    evaluated = r.diagnosis.get("evaluated_input") or (case_input_snapshot(case) if case else {})
     fails = [x.id for x in results_of(s, ev.id) if _cause(x)]
     i = fails.index(r.id) if r.id in fails else -1
     return {
         **case_result_out(r),
-        "question": case.question if case else None,
-        "answerable": case.answerable if case else None,
-        "gold_locators": case.gold_locators if case else [],
-        "reference_answer": case.reference_answer if case else None,
+        "question": evaluated.get("question"),
+        "answerable": evaluated.get("answerable"),
+        "gold_locators": evaluated.get("gold_locators", []),
+        "reference_answer": evaluated.get("reference_answer"),
         "answer": (run or {}).get("run", {}).get("answer"),
         "trace": (run or {}).get("run", {}).get("stages", []),
         "prev_failure": fails[i - 1] if i > 0 else None,
@@ -1047,6 +1060,7 @@ def cases_csv(s: Session, ev: EvaluationRow) -> str:
     w.writerow(["seq", "question", "type", "status", "cause", "confirmed_cause", "latency_ms", *cols])
     for r in results_of(s, ev.id):
         c = q.get(r.case_id)
+        evaluated = r.diagnosis.get("evaluated_input") or (case_input_snapshot(c) if c else {})
         vals = []
         for m in cols:
             v = r.values.get(m) or {}
@@ -1057,8 +1071,8 @@ def cases_csv(s: Session, ev: EvaluationRow) -> str:
         w.writerow(
             [
                 r.seq,
-                c.question if c else "",
-                (c.qtype if c else None) or "",
+                evaluated.get("question", ""),
+                evaluated.get("qtype") or "",
                 "failed" if r.failed else "ok",
                 r.cause or "",
                 r.confirmed_cause or "",

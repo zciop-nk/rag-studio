@@ -874,6 +874,30 @@ def test_eval_case_cache_reuses_exact_operations(client: TestClient, app):
     assert second["execution_cache"]["misses"] == 0
     for key in ("answer", "answer_status", "citations"):
         assert second["run"][key] == first["run"][key]
-    assert [st["candidates"] for st in second["run"]["stages"]] == [
-        st["candidates"] for st in first["run"]["stages"]
-    ]
+    assert [st["candidates"] for st in second["run"]["stages"]] == [st["candidates"] for st in first["run"]["stages"]]
+
+
+def test_evaluation_input_changes_are_blocked_and_history_preserved(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    base = f"/api/v1/projects/{pid}"
+    original = run_eval(client, app, pid, dataset_id=did)
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    case = cases[0]
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    old = next(row for row in rows if row["case_id"] == case["id"])
+    pending = client.post(f"{base}/evaluations", json={"dataset_id": did}).json()["data"]
+    changed_question = case["question"] + " 변경된 질문"
+    assert client.patch(f"{base}/cases/{case['id']}", json={"question": changed_question}).is_success
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{pending['job_id']}").json()["data"]
+    assert job["status"] in ("partial", "failed")
+    assert job["error"]["code"] == "EVAL_CASE_CHANGED"
+    assert job["error"]["retryable"] is False
+    detail = client.get(f"{base}/evaluations/{original['id']}/cases/{old['id']}").json()["data"]
+    assert detail["question"] == case["question"]
+    latest = run_eval(client, app, pid, dataset_id=did)
+    assert original["id"] not in latest["comparable_with"]
+    regression = client.post(
+        f"{base}/regression", json={"baseline_id": original["id"], "candidate_id": latest["id"]}
+    )
+    assert regression.status_code == 409

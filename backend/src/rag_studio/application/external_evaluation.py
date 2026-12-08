@@ -309,6 +309,7 @@ def _record(
             diagnosis={
                 "verdicts": [],
                 "hypotheses": hypotheses,
+                "evaluated_input": evaluations.case_input_snapshot(case),
             },
             latency_ms=latency,
         )
