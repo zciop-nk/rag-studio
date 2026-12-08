@@ -146,9 +146,7 @@ def composite_metrics(summary: dict[str, Any], weights: dict[str, float]) -> dic
     ):
         raise DomainError("COMPOSITE_WEIGHTS", "등록된 지표의 양수 가중치 합계가 100이어야 해요", status_code=422)
     complete = (
-        bool(summary.get("ended_at"))
-        and not summary.get("partial")
-        and summary["executed"] == summary["total"] > 0
+        bool(summary.get("ended_at")) and not summary.get("partial") and summary["executed"] == summary["total"] > 0
     )
     value = 0.0
     components = []
