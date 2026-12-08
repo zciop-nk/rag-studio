@@ -172,8 +172,7 @@ def main() -> None:
     base = specs["bm25"]
     pooled = engine.build_offline(base, corpus, pipelines.embedder_factory)
     local = {
-        qid: engine.build_offline(base, [by_id[cid] for cid in case["context_ids"]])
-        for qid, case in cases.items()
+        qid: engine.build_offline(base, [by_id[cid] for cid in case["context_ids"]]) for qid, case in cases.items()
     }
     previous: dict[str, list[dict]] = {}
     for scope in ("local", "pooled"):
@@ -185,8 +184,7 @@ def main() -> None:
                 engine.build_offline(spec, corpus, pipelines.embedder_factory) if kind == "dense_hybrid" else pooled
             )
             details = [
-                evaluate_one(spec, local[qid] if scope == "local" else shared, case, qid)
-                for qid, case in cases.items()
+                evaluate_one(spec, local[qid] if scope == "local" else shared, case, qid) for qid, case in cases.items()
             ]
             if kind == "bm25":
                 previous[scope] = details
