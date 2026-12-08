@@ -112,8 +112,7 @@ def main() -> None:
         write(output, report)
     metrics = ("exact", "token_f1", "citation_doc_precision", "citation_doc_recall", "all_support_cited")
     report["aggregates"] = {
-        profile: {key: mean(row[key] for row in results) for key in metrics}
-        for profile, results in rows.items()
+        profile: {key: mean(row[key] for row in results) for key in metrics} for profile, results in rows.items()
     }
     report["regressions"] = {
         key: [a["id"] for a, b in zip(rows["legacy"], rows["grounded"], strict=True) if b[key] < a[key] - 1e-12]
