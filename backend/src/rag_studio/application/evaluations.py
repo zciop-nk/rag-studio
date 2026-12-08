@@ -693,25 +693,24 @@ def _run(ctx: jobs.JobContext) -> None:
         )
     disk = None
     revision = ""
-    if cache is not None and persistent:
-        if isinstance(ctx.files, LocalFileStore):
-            disk = ctx.files
-            try:
-                runtime = Path(__file__).resolve().parents[1] / "runtime"
-                digest = hashlib.sha256(sys.version.encode())
-                for package in ("numpy", "onnxruntime", "tokenizers", "kiwipiepy", "kiwipiepy_model"):
-                    try:
-                        digest.update(f"{package}:{version(package)}".encode())
-                    except PackageNotFoundError:
-                        digest.update(f"{package}:missing".encode())
-                for path in sorted(runtime.glob("*.py")):
-                    digest.update(path.name.encode())
-                    digest.update(hashlib.sha256(path.read_bytes()).digest())
-                revision = digest.hexdigest()
-                count = cache.restore_search(disk.get(ctx.project_id, "cache/search-v1.json"), revision)
-                ctx.event("log", f"이전 작업 검색 캐시 {count}개 복원")
-            except (OSError, ValueError, StorageError):
-                pass
+    if cache is not None and persistent and isinstance(ctx.files, LocalFileStore):
+        disk = ctx.files
+        try:
+            runtime = Path(__file__).resolve().parents[1] / "runtime"
+            digest = hashlib.sha256(sys.version.encode())
+            for package in ("numpy", "onnxruntime", "tokenizers", "kiwipiepy", "kiwipiepy_model"):
+                try:
+                    digest.update(f"{package}:{version(package)}".encode())
+                except PackageNotFoundError:
+                    digest.update(f"{package}:missing".encode())
+            for path in sorted(runtime.glob("*.py")):
+                digest.update(path.name.encode())
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+            revision = digest.hexdigest()
+            count = cache.restore_search(disk.get(ctx.project_id, "cache/search-v1.json"), revision)
+            ctx.event("log", f"이전 작업 검색 캐시 {count}개 복원")
+        except (OSError, ValueError, StorageError):
+            pass
     if done:
         ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
     try:
