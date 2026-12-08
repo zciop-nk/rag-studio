@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import math
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -16,10 +17,14 @@ from statistics import mean
 from typing import Any
 
 import httpx
+from fastapi.testclient import TestClient
 
-from rag_studio.application import model_library, pipelines
+from rag_studio.app import create_app
+from rag_studio.application import jobs, model_library, pipelines
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
+from rag_studio.settings import Settings
+from rag_studio.storage.migrate import upgrade
 
 # Published BEIR archive checksums; MD5 is a release identity check, not a security signature.
 RELEASES = {
@@ -199,6 +204,104 @@ def write(path: Path, payload: dict) -> None:
     tmp.replace(path)
 
 
+def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, split: str) -> dict:
+    """Exercise user-facing APIs on a fixed document subset, not an official score."""
+    docs = sorted(corpus, key=lambda row: row.id)[:32]
+    selected = {doc.id for doc in docs}
+    eligible = [
+        qid for qid in sorted(queries) if any(cid in selected and grade > 0 for cid, grade in qrels[qid].items())
+    ][:8]
+    if not eligible:
+        raise ValueError("fixed API smoke subset has no judged queries")
+    with tempfile.TemporaryDirectory(prefix="rs-real-input-") as temp:
+        root = Path(temp)
+        url = f"sqlite:///{(root / 'app.db').as_posix()}"
+        upgrade(url)
+        app = create_app(Settings(data_dir=root / "data", database_url=url, static_dir=root, run_worker=False))
+        with TestClient(app) as client:
+            def data(method: str, path: str, **kwargs: Any) -> Any:
+                response = client.request(method, "/api/v1" + path, **kwargs)
+                if not response.is_success:
+                    raise ValueError(f"API smoke failed {method} {path}: {response.text[:1000]}")
+                return response.json()["data"]
+
+            def drain() -> None:
+                jobs.run_pending(app.state.db, app.state.files)
+
+            pid = data("POST", "/projects", json={"name": "Independent public documents"})["id"]
+            base = f"/projects/{pid}"
+            filenames = {doc.id: f"source-{i}.txt" for i, doc in enumerate(docs)}
+            data("POST", base + "/sources", files=[("files", (filenames[d.id], d.text.encode())) for d in docs])
+            drain()
+            sources = data("GET", base + "/sources")
+            if len(sources) != len(docs) or any(d["status"] != "parsed" for d in sources):
+                raise ValueError("public document upload/parse incomplete")
+            by_name = {doc["name"]: doc for doc in sources}
+            locators = {}
+            for cid, filename in filenames.items():
+                source = by_name[filename]
+                rid = source["current_revision"]["id"]
+                text = data("GET", f"{base}/sources/{source['id']}/revisions/{rid}/text")["text"]
+                locators[cid] = {
+                    "document_id": source["id"],
+                    "revision_id": rid,
+                    "page": None,
+                    "char_start": 0,
+                    "char_end": len(text),
+                }
+            data("POST", base + "/snapshots", json={})
+            drain()
+            did = data("POST", base + "/datasets", json={"name": "Public question import"})["id"]
+            # Use the original split; never claim that a filtered smoke subset is official full evaluation.
+            rows = [{"external_id": qid, "question": queries[qid], "source_split": split} for qid in eligible]
+            original = "\n".join(json.dumps(row, ensure_ascii=False) for row in rows)
+            data(
+                "POST",
+                f"{base}/datasets/{did}:import-questions",
+                json={"format": "jsonl", "text": original, "official_split": split},
+            )
+            for case in data("GET", f"{base}/datasets/{did}/cases"):
+                for cid, grade in qrels[case["external_id"]].items():
+                    if cid in selected and grade > 0:
+                        data("POST", f"{base}/cases/{case['id']}/gold-locators", json=locators[cid])
+                data("PATCH", f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
+            data("POST", f"{base}/datasets/{did}:freeze")
+            versions = []
+            for candidate in ("bm25", "rank_blend"):
+                data("PUT", base + "/pipelines/default/draft", json=spec_for(candidate).model_dump(mode="json"))
+                if not versions:
+                    data("POST", base + "/indexes", json={})
+                    drain()
+                versions.append(data("POST", base + "/pipelines/default/versions", json={})["id"])
+            evals = []
+            for version in versions:
+                config = {"dataset_id": did, "split": split, "version_id": version, "k": 5, "metrics": ["recall", "ndcg"]}
+                pending = data("POST", base + "/evaluations", json=config)
+                drain()
+                result = data("GET", f"{base}/evaluations/{pending['evaluation_id']}")
+                if result["executed"] != len(eligible) or result["partial"]:
+                    raise ValueError("API smoke evaluation incomplete")
+                if data("GET", f"/jobs/{result['job_id']}")["status"] != "succeeded":
+                    raise ValueError("API smoke evaluation job failed")
+                evals.append(result)
+            if evals[0]["id"] not in evals[1]["comparable_with"]:
+                raise ValueError("API smoke lost comparable conditions")
+            regression = data(
+                "POST",
+                base + "/regression",
+                json={"baseline_id": evals[0]["id"], "candidate_id": evals[1]["id"]},
+            )
+            return {
+                "status": "passed",
+                "scope": "fixed 32-document upload smoke; filtered judged queries; not comparable to full corpus",
+                "documents": len(docs),
+                "queries": len(eligible),
+                "source_split": split,
+                "metrics": [row["metrics"] for row in evals],
+                "regression": regression,
+            }
+
+
 def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: bool) -> None:
     split, _ = RELEASES[name]
     out.mkdir(parents=True, exist_ok=False)
@@ -220,6 +323,9 @@ def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: 
     baseline = {}
     art = None
     try:
+        report["api_smoke"] = api_smoke(corpus, queries, qrels, split)
+        write(out / "summary.json", report)
+        print(json.dumps({"api_smoke": report["api_smoke"]["status"]}), flush=True)
         if include_dense:
             manifest = model_library.download(models)
             if model_library.installed(models, verify=True) != manifest:
