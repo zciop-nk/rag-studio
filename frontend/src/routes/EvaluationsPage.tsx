@@ -1,6 +1,5 @@
 // 평가 목록 + P12 평가 실행 설정(드로어): 대상·평가셋/split·평가 항목·한도 → 실행 전 점검(분모·색인·시간·비용·차단 사유) → 실행
 import * as Dialog from "@radix-ui/react-dialog";
-import { closeSelectBeforeDialog } from "../components/selectEscape";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -163,7 +162,7 @@ function EvalDrawer({ open, onClose, pid, datasets, initialDs, initialSplit }: {
     <Dialog.Root open={open} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal__overlay" />
-        <Dialog.Content className="drawer eval-drawer" onEscapeKeyDown={closeSelectBeforeDialog} aria-describedby={undefined}>
+        <Dialog.Content className="drawer eval-drawer" aria-describedby={undefined}>
           <header className="row eval-drawer__head">
             <Dialog.Title className="modal__title">새 평가</Dialog.Title>
             <span className="muted">실행 전에 조건을 고정해요</span>
