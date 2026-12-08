@@ -14,8 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
-from ..runtime import metrics as M
 from ..runtime import improvement_guard, stats
+from ..runtime import metrics as M
 from ..storage.models_data import (
     CaseResultRow,
     EvalCaseRow,
@@ -487,7 +487,9 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
     if e.limits.get("strict_improvement") and previous != e.limits.get("source_version_id"):
-        raise DomainError("CONDITION_MISMATCH", "활성 기준 버전이 달라졌어요 — 개선 실험을 다시 시작하세요", status_code=409)
+        raise DomainError(
+            "CONDITION_MISMATCH", "활성 기준 버전이 달라졌어요 — 개선 실험을 다시 시작하세요", status_code=409
+        )
     pipelines.activate(s, pid, "default", c.version_id)
     return {"active_version_id": c.version_id, "previous_version_id": previous}
 

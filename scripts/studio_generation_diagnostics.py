@@ -58,18 +58,22 @@ def run_model(cfg, question, evidence, profile):
         ' If insufficient, return {"status":"abstained","answer":"","citations":[]}.'
         " Cite only supporting document numbers that exist."
     )
-    response = httpx.post(
-        BASE + "/api/chat",
-        json={
-            "model": cfg.model,
-            "messages": messages,
-            "stream": False,
-            "format": structured_answer.schema(len(evidence)),
-            "options": {"temperature": 0, "num_predict": 192},
-        },
-        timeout=cfg.timeout,
-        follow_redirects=False,
-    ).raise_for_status().json()
+    response = (
+        httpx.post(
+            BASE + "/api/chat",
+            json={
+                "model": cfg.model,
+                "messages": messages,
+                "stream": False,
+                "format": structured_answer.schema(len(evidence)),
+                "options": {"temperature": 0, "num_predict": 192},
+            },
+            timeout=cfg.timeout,
+            follow_redirects=False,
+        )
+        .raise_for_status()
+        .json()
+    )
     raw = response["message"]["content"]
     result = structured_answer.parse(raw, evidence)
     return result, raw, response.get("prompt_eval_count"), response.get("eval_count")
@@ -135,22 +139,32 @@ def main():
                     assert not result.answer and not result.citations
                 em, f1 = score(result.answer or "", case["answer"])
                 citations = set(result.citations)
-                results[profile].append({
-                    "id": qid, "cohort": cohort, "ranked": ranked, "evidence": used,
-                    "all_retrieved": gold <= set(used), "status": result.status,
-                    "error": (result.error or {}).get("code"), "em": em, "f1": f1,
-                    "citation_precision": len(citations & gold) / len(citations) if citations else 0.0,
-                    "citation_recall": len(citations & gold) / len(gold),
-                    "all_cited": float(gold <= citations), "answer": result.answer,
-                    "raw": raw_reply[:2000], "gold": case["answer"],
-                    "tokens": [tokens_in, tokens_out], "ms": (time.perf_counter() - start) * 1000,
-                })
+                results[profile].append(
+                    {
+                        "id": qid,
+                        "cohort": cohort,
+                        "ranked": ranked,
+                        "evidence": used,
+                        "all_retrieved": gold <= set(used),
+                        "status": result.status,
+                        "error": (result.error or {}).get("code"),
+                        "em": em,
+                        "f1": f1,
+                        "citation_precision": len(citations & gold) / len(citations) if citations else 0.0,
+                        "citation_recall": len(citations & gold) / len(gold),
+                        "all_cited": float(gold <= citations),
+                        "answer": result.answer,
+                        "raw": raw_reply[:2000],
+                        "gold": case["answer"],
+                        "tokens": [tokens_in, tokens_out],
+                        "ms": (time.perf_counter() - start) * 1000,
+                    }
+                )
             assert all(results[p][-1]["evidence"] == ranked for p in PROFILES[:-1])
             write(args.out / "details.json", results)
             print(f"{cohort} {len(results['grounded'])}/24", flush=True)
     report["summary"] = {
-        cohort: {profile: summarize(rows, cohort) for profile, rows in results.items()}
-        for cohort in cohorts
+        cohort: {profile: summarize(rows, cohort) for profile, rows in results.items()} for cohort in cohorts
     }
     report["paired"] = {}
     for profile in ("concise", "structured"):
@@ -169,14 +183,17 @@ def main():
     for profile in ("concise", "structured"):
         report["product_guard"][profile] = {}
         for cohort, ids in cohorts.items():
-            def values(rows):
+
+            def values(rows, group=cohort):
                 return {
                     row["id"]: {
                         m: {"status": "failed" if row["status"] == "error" else "scored", "value": row[m]}
                         for m in METRICS
                     }
-                    for row in rows if row["cohort"] == cohort
+                    for row in rows
+                    if row["cohort"] == group
                 }
+
             report["product_guard"][profile][cohort] = improvement_guard.compare(
                 values(results["grounded"]), values(results[profile]), ids, list(METRICS)
             )

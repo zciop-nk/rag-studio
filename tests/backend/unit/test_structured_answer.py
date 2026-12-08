@@ -16,7 +16,7 @@ EVIDENCE = [EvidenceItem("a", "Paris is in France."), EvidenceItem("b", "Lyon is
         ('{"status":"abstained","answer":"Paris","citations":[]}', "INVALID_SCHEMA"),
         ('{"status":"answered","answer":"Paris","citations":[1],"extra":true}', "INVALID_SCHEMA"),
         ('{"status":"answered","answer":"A","answer":"B","citations":[1]}', "INVALID_JSON"),
-        ('not JSON', "INVALID_JSON"),
+        ("not JSON", "INVALID_JSON"),
     ],
 )
 def test_structured_rejects_invalid(raw, code):
