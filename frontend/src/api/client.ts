@@ -616,6 +616,12 @@ export interface ExperimentListItem {
   candidates: number;
 }
 
+export interface ExperimentAcceptance {
+  min_quality: number;
+  max_regression_ratio: number;
+  max_p95_ms: number;
+}
+
 export interface ExperimentCandidate {
   snapshot_id?: string;
   id: string;
@@ -632,9 +638,11 @@ export interface ExperimentCandidate {
   latency_ms: { p50: number | null; p95: number | null };
   failures: number;
   runs: number;
+  acceptance?: { passed: boolean; reasons: string[]; baseline_id: string | null; paired?: number; worsened?: number; improved?: number; regression_ratio?: number | null; quality?: number | null; p95_ms?: number | null };
 }
 
 export interface ExperimentSummary {
+  acceptance?: ExperimentAcceptance | null;
   approval_locked?: boolean;
   approval?: { max_total: number; settled_est: number; reserved_est: number } | null;
   id: string;

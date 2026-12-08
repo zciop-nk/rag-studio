@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from rag_studio.app import create_app
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
+from rag_studio.application.experiments import paired_acceptance
 from rag_studio.settings import Settings
 
 
@@ -184,3 +185,43 @@ def test_final_split_is_reserved_for_evaluation(client: TestClient, app):
         r = client.post(url, json=body | extra)
         assert r.status_code == 409 and r.json()["error"]["code"] == "TEST_SPLIT_RESERVED"
     assert client.post(url, json=body | {"split": "dev"}).is_success
+
+
+def test_acceptance_rejects_mean_gain_with_regression():
+    policy = {"min_quality": 0.5, "max_regression_ratio": 0.0, "max_p95_ms": 50.0}
+    baseline = {"q1": 0.8, "q2": 0.0}
+    candidate = {"q1": 0.6, "q2": 1.0}
+    result = paired_acceptance(policy, baseline, candidate, 10.0, 0)
+    assert result["quality"] == 0.8 and result["worsened"] == 1
+    assert result["passed"] is False
+    assert paired_acceptance(policy | {"max_regression_ratio": 0.5}, baseline, candidate, 10.0, 0)["passed"]
+    assert not paired_acceptance(policy, baseline, {"q2": 1.0}, 10.0, 0)["passed"]
+    assert not paired_acceptance(policy, baseline, {"q1": 1.0, "q2": 1.0}, 51.0, 0)["passed"]
+    assert not paired_acceptance(policy, baseline, {"q1": 1.0, "q2": 1.0}, 10.0, 1)["passed"]
+
+
+def test_acceptance_blocks_candidate_activation(client: TestClient, app):
+    x = setup(client, app)
+    pid, did = x["pid"], x["did"]
+    base = f"/api/v1/projects/{pid}"
+    frozen = client.post(f"{base}/datasets/{did}:freeze").json()["data"]["frozen"]["id"]
+    body = {
+        "name": "strict gate",
+        "dataset_id": frozen,
+        "split": "dev",
+        "acceptance": {"min_quality": 1.0, "max_regression_ratio": 0.0, "max_p95_ms": 0.000001},
+    }
+    url = base + "/experiments"
+    assert client.post(url, json=body | {"acceptance": {"min_quality": 1.1}}).status_code == 422
+    experiment = client.post(url, json=body).json()["data"]
+    url += f"/{experiment['id']}"
+    a = client.post(f"{url}/candidates", json={"version_id": x["v1"]}).json()["data"]
+    b = client.post(f"{url}/candidates", json={"version_id": x["v2"]}).json()["data"]
+    drain(app)
+    summary = client.get(url).json()["data"]
+    assert summary["pareto"] == []
+    assert all(not c["acceptance"]["passed"] for c in summary["candidates"])
+    assert all(c["acceptance"]["baseline_id"] == a["evaluation_id"] for c in summary["candidates"])
+    blocked = client.post(f"{url}/candidates/{b['candidate_id']}:activate", json={"confirm": True})
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "ACCEPTANCE_BLOCKED"
+    assert client.get(url).json()["data"]["active_version_id"] == x["v1"]
