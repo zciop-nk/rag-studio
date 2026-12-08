@@ -33,7 +33,9 @@ class CrossEncoder:
         self.session = ort.InferenceSession(str(model), sess_options=options, providers=["CPUExecutionProvider"])
         self.inputs = {item.name for item in self.session.get_inputs()}
         if not {"input_ids", "attention_mask"} <= self.inputs or self.inputs - {
-            "input_ids", "attention_mask", "token_type_ids"
+            "input_ids",
+            "attention_mask",
+            "token_type_ids",
         }:
             raise ValueError("unexpected cross-encoder inputs")
 
