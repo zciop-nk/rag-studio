@@ -133,7 +133,9 @@ def compare(old: dict, new: dict) -> dict[str, Any]:
         if len(left["rows"]) != count or len(right["rows"]) != count:
             raise ValueError(f"protected query coverage differs: {name}")
         scores = {key: paired(left["rows"], right["rows"], key) for key in keys}
-        passed = all(not row["worse_ids"] and not row["improved_ids"] and not row["changed_ranking_ids"] for row in scores.values())
+        passed = all(
+            not (row["worse_ids"] or row["improved_ids"] or row["changed_ranking_ids"]) for row in scores.values()
+        )
         report["protected"][name] = {"passed": passed, "scores": scores}
         report["passed"] &= passed
     return report
