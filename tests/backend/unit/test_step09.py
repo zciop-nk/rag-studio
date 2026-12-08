@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -387,8 +388,24 @@ def test_cross_optimization_uses_installed_model_and_blocks_missing(app, monkeyp
             calls.append((question, len(passages)))
             return [float(i) for i in range(len(passages))]
 
-    monkeypatch.setattr(plsvc, "cross_available", lambda: True)
-    monkeypatch.setattr(plsvc, "cross_factory", lambda: FakeCross())
+    real_root = os.environ.get("RAG_STUDIO_TEST_CROSS_ROOT")
+    if real_root:
+        plsvc.configure_models(Path(real_root))
+        monkeypatch.undo()
+        assert plsvc.cross_available(), "pinned local model not installed or invalid"
+        model = plsvc.cross_factory()
+
+        class RealCross:
+            REVISION = model.REVISION
+
+            def scores(self, question, passages):
+                calls.append((question, len(passages)))
+                return model.scores(question, passages)
+
+        monkeypatch.setattr(plsvc, "cross_factory", lambda: RealCross())
+    else:
+        monkeypatch.setattr(plsvc, "cross_available", lambda: True)
+        monkeypatch.setattr(plsvc, "cross_factory", lambda: FakeCross())
     response = client.post(f"{base}/optimizations", json=body)
     assert response.status_code == 202, response.text
     oid = response.json()["data"]["id"]
