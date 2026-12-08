@@ -50,6 +50,8 @@ export function DatasetsPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [importOpen, setImportOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkConfirmed, setBulkConfirmed] = useState(false);
   const [newName, setNewName] = useState("기준 평가셋");
 
   const datasets = useQuery({ queryKey: ["datasets", pid], queryFn: () => api.get<DatasetInfo[]>(`/projects/${pid}/datasets`), refetchInterval: q => q.state.data?.some(d=>d.active_ai_jobs?.length) ? 1500 : false });
@@ -75,6 +77,16 @@ export function DatasetsPage() {
   const [recoverConfirm, setRecoverConfirm] = useState(false);
   const recover = useMutation({mutationFn:()=>api.post(`/projects/${pid}/datasets/${did}:recover-ai`,{confirmed:recoverConfirm}),onSuccess:()=>{setRecoverConfirm(false);refresh();},onError:onErr});
 
+  const bulkPreview = useMutation({
+    mutationFn: () => api.post<{ token: string; eligible: { id: string; question: string; answer: string }[]; skipped: { id: string; reason: string }[] }>(`/projects/${pid}/datasets/${did}:bulk-review-preview`, {}),
+    onSuccess: () => { setBulkConfirmed(false); setBulkOpen(true); },
+    onError: onErr,
+  });
+  const bulkApply = useMutation({
+    mutationFn: () => api.post<{ approved: number }>(`/projects/${pid}/datasets/${did}:bulk-review`, { token: bulkPreview.data?.token, confirmed: bulkConfirmed }),
+    onSuccess: (r) => { setBulkOpen(false); setBulkConfirmed(false); bulkPreview.reset(); refresh(); toast({tone:"ok", message:`가져온 문항 ${r.approved}개를 일괄 검수 승인했어요. split을 확인하세요.`}); },
+    onError: onErr,
+  });
   const create = useMutation({
     mutationFn: () => api.post<DatasetInfo>(`/projects/${pid}/datasets`, { name: newName }),
     onSuccess: (d) => {
@@ -156,6 +168,14 @@ export function DatasetsPage() {
           </div>
         )}
       </header>
+      <Modal open={bulkOpen} onOpenChange={(v) => { if (!bulkApply.isPending) { setBulkOpen(v); setBulkConfirmed(false); } }} title="가져온 문항 일괄 검수" description="원문 위치와 현재 스냅샷 연결을 점검한 후보입니다. 의미적 정답 검증은 아닙니다." footer={<Button variant="primary" disabled={!bulkConfirmed || bulkApply.isPending || !bulkPreview.data?.eligible.length} onClick={() => bulkApply.mutate()}>확인한 문항 일괄 승인</Button>}>
+        <p>승인 후보 {bulkPreview.data?.eligible.length ?? 0}개 · 보류 {bulkPreview.data?.skipped.length ?? 0}개</p>
+        <div className="review-preview"><table className="table"><thead><tr><th>질문</th><th>제공된 정답</th></tr></thead><tbody>{bulkPreview.data?.eligible.map(x => <tr key={x.id}><td>{x.question}</td><td>{x.answer}</td></tr>)}</tbody></table>
+          {bulkPreview.data?.skipped.map(x => <p key={x.id}>{all.find(q=>q.id===x.id)?.question ?? x.id} · {x.reason}</p>)}
+        </div>
+        <label className="checkbox"><input type="checkbox" checked={bulkConfirmed} onChange={e=>setBulkConfirmed(e.target.checked)} />제공된 질문·정답·근거를 신뢰하며 의미 검수 책임을 확인합니다.</label>
+        {bulkApply.error && <Notice tone="err">{errorMessage(bulkApply.error)}</Notice>}
+      </Modal>
 
       {list.length === 0 ? (
         <Card>
@@ -193,6 +213,7 @@ export function DatasetsPage() {
             )}
           </div>
 
+          {ds && ds.review.reviewed > 0 && !ds.frozen && !ds.splits.dev && <Notice tone="warn">검수 완료 문항을 split 나누기로 배정하세요. DEV에 조건·예외·복합 유형을 충분히 확보하고 test는 최종 검증용으로 남기세요.</Notice>}
           {ds && <SemanticScanPanel key={did} pid={pid} did={did} cases={cases.data ?? []}/>}
           {!!ds?.generation_totals && Object.keys(ds.generation_totals.requested).length>0 && <Card title="누적 AI 출제 목표 및 결과"><p className="muted">실제 저장 이력 기준이며, 검수 완료 문항 수와 다릅니다.</p><table className="table"><thead><tr><th>유형</th><th>요청</th><th>생성</th><th>부족</th></tr></thead><tbody>{Object.entries(ds.generation_totals.requested).map(([t,n])=><tr key={t}><td>{QTYPE_LABEL[t]??t}</td><td>{n}</td><td>{ds.generation_totals?.generated[t]??0}</td><td>{ds.generation_totals?.missing[t]??0}</td></tr>)}</tbody></table></Card>}
           {!!ds?.active_ai_jobs?.length && <Notice tone="neutral">자동 문항 작업 진행 중 · <Link to={`/projects/${pid}/jobs`}>실행 이력에서 진행률·취소 확인</Link></Notice>}
@@ -221,6 +242,7 @@ export function DatasetsPage() {
                     { value: "excluded", label: `제외 ${counts.excluded}` },
                   ]}
                 />
+                <Button size="sm" onClick={() => bulkPreview.mutate()} disabled={!ds || ds.frozen || bulkPreview.isPending || bulkApply.isPending || !counts.draft}>가져온 문항 일괄 검수</Button>
                 <Button size="sm" onClick={() => generate.mutate()} disabled={!ds || ds.frozen || ds.split_policy === "official" || generate.isPending}>
                   빈칸형 자동 생성
                 </Button>

@@ -409,6 +409,49 @@ def gold_mapping(s: Session, pid: str, cid: str, snapshot_id: str) -> list[dict[
     return out
 
 
+def bulk_review_preview(s: Session, pid: str, did: str) -> dict[str, Any]:
+    """가져온 문항의 구조만 검증한다. 의미/정답 정확성은 사용자 승인 책임이다."""
+    d = get_dataset(s, pid, did)
+    editable(d)
+    snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
+    eligible: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    fingerprints = []
+    for c in cases_of(s, did):
+        if c.review_status != "draft":
+            continue
+        reason = ""
+        if c.origin != "imported":
+            reason = "가져온 문항만 대상"
+        elif not c.answerable or c.answer_only:
+            reason = "답변 불가 또는 정답만 검수는 개별 확인"
+        elif not c.reference_answer or not c.reference_answer.strip():
+            reason = "기준 정답 없음"
+        elif not c.gold_locators or snap is None:
+            reason = "근거 또는 스냅샷 없음"
+        elif any(m["status"] != "ok" or not m["chunks"] for m in gold_mapping(s, pid, c.id, snap.id)):
+            reason = "근거 재매핑 필요"
+        if reason:
+            skipped.append({"id": c.id, "reason": reason})
+        else:
+            eligible.append({"id": c.id, "question": c.question, "answer": c.reference_answer or ""})
+            fingerprints.append([c.id, case_fingerprint(c)])
+    token = hashlib.sha256(
+        json.dumps([did, snap.id if snap else None, fingerprints], ensure_ascii=False).encode()
+    ).hexdigest()
+    return {"token": token, "eligible": eligible, "skipped": skipped}
+
+
+def bulk_review(s: Session, pid: str, did: str, token: str, confirmed: bool) -> dict[str, int]:
+    final_test.lock(s)
+    preview = bulk_review_preview(s, pid, did)
+    if not confirmed or not token or token != preview["token"]:
+        raise DomainError("REVIEW_STALE", "후보를 다시 확인하고 일괄 승인을 선택하세요", status_code=409)
+    for row in preview["eligible"]:
+        update_case(s, pid, row["id"], {"review_status": "reviewed"})
+    return {"approved": len(preview["eligible"])}
+
+
 # ---------------------------------------------------------------- split (누수 방지)
 
 

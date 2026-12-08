@@ -183,7 +183,7 @@ export function SourcesPage() {
         </Card>
       )}
 
-      <div className="grid-2">
+      <div className="grid-2 source-workspace">
         <Card
           title="파일"
           actions={
@@ -289,14 +289,14 @@ export function SourcesPage() {
         </Card>
       </div>
 
-      <div className="action-bar">
+      <div className="action-bar" aria-label="자료 스냅샷 설정">
         <span className="muted">
           {snapshots.data?.[0]
             ? `최근 스냅샷 ${snapshots.data[0].seq} · 청크 ${snapshots.data[0].chunk_count}개 · 제외 ${snapshots.data[0].excluded.length}개 · 콘텐츠 ${snapshots.data[0].content_hash.slice(0, 8)} · ${snapshots.data[0].provenance_hash ? `근거 지문 ${snapshots.data[0].provenance_hash.slice(0, 8)}` : "근거 지문 미기록"}`
             : "스냅샷이 아직 없어요 — 구성과 평가는 스냅샷 기준으로 실행해요."}
         </span>
         <span className="row">
-          <TextField id="max-chars" label="청크 최대 글자" value={maxChars} onChange={(e) => setMaxChars(e.target.value)} error={maxErr} inputMode="numeric" />
+          <TextField id="max-chars" label="청크 최대 글자" hint="검색 단위의 최대 길이. 크기를 바꾸면 새 스냅샷·색인이 필요해요." value={maxChars} onChange={(e) => setMaxChars(e.target.value)} error={maxErr} inputMode="numeric" />
           <Button variant="primary" disabled={all.length === 0 || pending > 0 || !!maxErr || snapshot.isPending} onClick={() => snapshot.mutate()} title={pending > 0 ? "처리 중인 자료가 끝나면 만들 수 있어요" : undefined}>
             스냅샷 {nextSeq} 만들기
           </Button>
