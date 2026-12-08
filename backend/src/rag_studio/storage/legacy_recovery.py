@@ -22,9 +22,10 @@ def recover_0011_copy(source: Path) -> Path:
     if not source.is_file():
         raise ValueError("기존 app.db 파일이 없어요")
     dest = source.with_name(f"{source.stem}.recovered-{uuid4().hex[:12]}.db")
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original, closing(
-        sqlite3.connect(dest)
-    ) as copy:
+    with (
+        closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original,
+        closing(sqlite3.connect(dest)) as copy,
+    ):
         original.backup(copy)
     url = f"sqlite:///{dest.as_posix()}"
     engine = make_engine(url)
