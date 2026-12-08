@@ -199,8 +199,7 @@ def main():
             )
     report["eligible"] = {
         profile: all(
-            scores[profile]["f1"] > scores["grounded"]["f1"]
-            and report["product_guard"][profile][cohort]["passed"]
+            scores[profile]["f1"] > scores["grounded"]["f1"] and report["product_guard"][profile][cohort]["passed"]
             for cohort, scores in report["summary"].items()
         )
         for profile in ("concise", "structured")
