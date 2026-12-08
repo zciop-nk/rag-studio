@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from html import escape
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -59,6 +60,8 @@ def extractive(
     max_sentences: int = 3,
     min_overlap: float = 0.34,
     tokenizer: str = "kiwi",
+    *,
+    deduplicate: bool = False,
 ) -> GenResult:
     """질문 핵심어와 가장 많이 겹치는 근거 문장을 고른다. 기준을 넘는 문장이 없으면 보류.
     지시문으로 감지된 문장은 답에 넣지 않는다(데이터로만 취급)."""
@@ -75,7 +78,17 @@ def extractive(
             ov = len(q & set(tok(sent))) / len(q)
             scored.append((ov, ei, si, sent, e.chunk_id))
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))
-    chosen = [x for x in scored if x[0] >= min_overlap][:max_sentences]
+    eligible = [x for x in scored if x[0] >= min_overlap]
+    if deduplicate:
+        unique = []
+        seen: set[str] = set()
+        for item in eligible:
+            key = " ".join(item[3].casefold().split())
+            if key not in seen:
+                unique.append(item)
+                seen.add(key)
+        eligible = unique
+    chosen = eligible[:max_sentences]
     notes = {"injection_suspected": sorted(flagged)} if flagged else {}
     if not chosen:
         return GenResult(None, [], "abstained", notes={**notes, "reason": "질문과 충분히 겹치는 근거 문장이 없어요"})
@@ -97,10 +110,29 @@ SYSTEM = (
 )
 
 
-def build_messages(question: str, evidence: Sequence[EvidenceItem]) -> list[dict[str, str]]:
-    docs = "\n".join(f'<document id="{i}">\n{e.text}\n</document>' for i, e in enumerate(evidence, start=1))
+GROUNDED_SYSTEM = (
+    SYSTEM
+    + "\n- 질문의 조건, 수치, 단위와 적용 시점을 먼저 확인한다."
+    "\n- 여러 조건이면 각각의 근거를 확인하며, 근거가 없거나 상충하면 추측하지 않는다."
+    "\n- 각 줄에 한 가지 주장과 그 주장을 뒷받침하는 번호만 쓴다. 서론과 제목은 생략한다."
+    "\n- 질문 언어로 답하되 보류 문구는 지정된 한국어 문구를 그대로 사용한다."
+)
+
+
+def build_messages(
+    question: str, evidence: Sequence[EvidenceItem], profile: str = "legacy"
+) -> list[dict[str, str]]:
+    if profile not in ("legacy", "grounded"):
+        raise ValueError("unknown prompt profile")
+    docs = "\n".join(
+        f'<document id="{i}">\n{escape(e.text, quote=False)}\n</document>'
+        for i, e in enumerate(evidence, start=1)
+    )
     user = f"문서:\n{docs}\n\n질문: {question}"
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+    return [
+        {"role": "system", "content": GROUNDED_SYSTEM if profile == "grounded" else SYSTEM},
+        {"role": "user", "content": user},
+    ]
 
 
 def parse_llm_answer(text: str, evidence: Sequence[EvidenceItem]) -> GenResult:
