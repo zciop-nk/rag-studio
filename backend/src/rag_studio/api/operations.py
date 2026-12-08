@@ -66,7 +66,9 @@ def cross_status(s: DB, request: Request) -> dict[str, Any]:
 
 
 @router.post("/models/{mid}:download")
-def download(mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], body: Confirm, s: DB, request: Request) -> dict[str, Any]:
+def download(
+    mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], body: Confirm, s: DB, request: Request
+) -> dict[str, Any]:
     with model_lock:
         models.ensure_idle(s)
         if mid == CrossEncoder.MODEL:
@@ -89,7 +91,9 @@ def verify(mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], s: DB, requ
 
 
 @router.delete("/models/{mid}")
-def delete(mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], confirm: bool, s: DB, request: Request) -> dict[str, Any]:
+def delete(
+    mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], confirm: bool, s: DB, request: Request
+) -> dict[str, Any]:
     if not confirm:
         raise DomainError("CONFIRM_REQUIRED", "영향받는 프로젝트를 확인해 주세요", status_code=422)
     with model_lock:
