@@ -176,7 +176,7 @@ def cancel(s: Session, pid: str, root_id: str) -> dict[str, Any]:
         j = s.get(Job, jid)
         if j is not None and j.project_id == pid and j.status in ("queued", "running"):
             jobs.cancel(s, j.id)
-    state.update(status="cancelled", reason="사용자 중단 — 진행 중 항목은 종료 경계까지 남을 수 있어요", pending_step=None)
+    state.update(status="cancelled", reason="사용자 중단 — 진행 중 항목은 경계까지 실행돼요", pending_step=None)
     _save(root, state)
     return status(s, pid, root_id)
 
