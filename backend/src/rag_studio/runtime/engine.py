@@ -261,7 +261,11 @@ def run_online(
             stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
         elif node.type == "fuse.rrf":
             ins = _producer(spec, nid, "candidates")
-            results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k)[: p.top]
+            weights = None
+            if p.dense_weight != 0.5:
+                types = {n.id: n.type for n in spec.nodes}
+                weights = [2 * (p.dense_weight if types[i] == "retrieve.dense" else 1 - p.dense_weight) for i in ins]
+            results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k, weights=weights)[: p.top]
             stype[nid] = ScoreType.RRF
         elif node.type == "rerank.lexical":
             src = _producer(spec, nid, "candidates")[0]
