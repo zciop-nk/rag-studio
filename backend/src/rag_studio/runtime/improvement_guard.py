@@ -33,7 +33,13 @@ def compare(
                 invalid.append(cid)
                 continue
             av, bv = a.get("value"), b.get("value")
-            if not all(type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1 for v in (av, bv)):
+            if not isinstance(av, (int, float)) or not isinstance(bv, (int, float)):
+                invalid.append(cid)
+                continue
+            if isinstance(av, bool) or isinstance(bv, bool):
+                invalid.append(cid)
+                continue
+            if not (math.isfinite(av) and math.isfinite(bv) and 0 <= av <= 1 and 0 <= bv <= 1):
                 invalid.append(cid)
                 continue
             if x == "failed" and av != 0:
