@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -123,8 +124,7 @@ def score_run(
             "latency_ms": trace["latency_ms"],
             "gold_ranks": {
                 doc: {
-                    stage: (ranked.index(doc) + 1 if doc in ranked else None)
-                    for stage, ranked in stages.items()
+                    stage: (ranked.index(doc) + 1 if doc in ranked else None) for stage, ranked in stages.items()
                 }
                 for doc in gold
             },
@@ -148,10 +148,7 @@ def score_run(
 def paired(baseline: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
     if not baseline or baseline.keys() != candidate.keys():
         raise ValueError("paired comparison requires identical judged queries")
-    delta = {
-        q: candidate[q]["ndcg_at_10"] - baseline[q]["ndcg_at_10"]
-        for q in sorted(baseline)
-    }
+    delta = {q: candidate[q]["ndcg_at_10"] - baseline[q]["ndcg_at_10"] for q in sorted(baseline)}
     return {
         "topics": len(delta),
         "delta_ndcg_at_10": mean(delta.values()),
@@ -181,6 +178,8 @@ def benchmark(data: Path, official: Path, out: Path) -> None:
         "official_commit": commit,
         "official_scorer_sha256": _file_hash(official / "starter_kit/score_runs.py"),
         "graph_engine_sha256": _file_hash(Path(engine.__file__)),
+        "python_version": sys.version,
+        "python_hash_seed": os.environ.get("PYTHONHASHSEED"),
         "candidate_specs": {name: graph(name).model_dump(mode="json") for name in CANDIDATES},
         "scope": "representative_public_dev_not_full_or_test",
         "cases": [],
@@ -188,69 +187,82 @@ def benchmark(data: Path, official: Path, out: Path) -> None:
     summary = out / "summary.json"
     save(summary, report)
     try:
-        for subtrack, history, domain in CASES:
-            track, id_key, task, qrels_key = TRACKS[subtrack]
+        for domain in dict.fromkeys(domain for _, _, domain in CASES):
+            domain_cases = [(subtrack, history) for subtrack, history, d in CASES if d == domain]
+            track, id_key, _, _ = TRACKS[domain_cases[0][0]]
             folder = data / track / domain
             corpus_path = folder / "documents.jsonl"
-            ext = "json" if task == "benchmark" else "jsonl"
-            task_path, qrels_path = folder / f"{task}_dev.{ext}", folder / f"{qrels_key}_dev.txt"
-            hashes = {p.name: _file_hash(p) for p in (corpus_path, task_path, qrels_path)}
+            corpus_hash = _file_hash(corpus_path)
             corpus = read_corpus(corpus_path, id_key)
-            queries = list(topics(task_path, subtrack, history))
-            if not queries:
-                raise ValueError("empty task")
-            ids = [c.id for c in corpus]
-            case = f"{subtrack}-{'history' if history else 'current'}"
-            baseline: dict[str, Any] = {}
+            ids = [record.id for record in corpus]
+            baseline: dict[str, dict[str, Any]] = {}
+            art: engine.Artifacts | None = None
             for name in CANDIDATES:
                 spec = graph(name)
-                root = out / case / name
-                dest = root / track / domain
-                dest.mkdir(parents=True)
-                run_path = dest / f"run_{subtrack}_dev.trec"
-                print(f"{case} {name}: {len(ids)} documents, {len(queries)} queries", flush=True)
+                reused = art is not None and art.offline_hash == spec.config_hash("offline")
                 started = time.perf_counter()
-                art = engine.build_offline(spec, corpus)
+                if not reused:
+                    art = None
+                    art = engine.build_offline(spec, corpus)
                 build_seconds = time.perf_counter() - started
-                traces = search_all(spec, art, queries, run_path)
-                del art
-                local, details = score_run(qrels_path, run_path, domain, ids, traces)
-                cmd = [
-                    sys.executable,
-                    str(official / "starter_kit/score_runs.py"),
-                    "--data",
-                    str(data),
-                    "--runs",
-                    str(root),
-                    "--subtrack",
-                    subtrack,
-                    "--split",
-                    "dev",
-                    "--domains",
-                    domain,
-                ]
-                ref = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
-                compare(local, ref)
-                if any(_file_hash(p) != hashes[p.name] for p in (corpus_path, task_path, qrels_path)):
-                    raise ValueError("evaluation input changed")
-                save(root / "official.json", ref)
-                save(root / "query_diagnosis.json", details)
-                if name == "bm25":
-                    baseline = details
-                item = {
-                    "case": case,
-                    "candidate": name,
-                    "domain": domain,
-                    "config_hash": spec.config_hash(),
-                    "input_sha256": hashes,
-                    "build_seconds": build_seconds,
-                    **local["per_domain"][domain],
-                    "scorer_parity": True,
-                    "paired_vs_bm25": paired(baseline, details),
-                }
-                report["cases"].append(item)
-                save(summary, report)
-                print(json.dumps({k: v for k, v in item.items() if k != "paired_vs_bm25"}), flush=True)
+                assert art is not None
+                for subtrack, history in domain_cases:
+                    case_track, _, task, qrels_key = TRACKS[subtrack]
+                    if case_track != track:
+                        raise ValueError("domain track mismatch")
+                    ext = "json" if task == "benchmark" else "jsonl"
+                    task_path, qrels_path = folder / f"{task}_dev.{ext}", folder / f"{qrels_key}_dev.txt"
+                    hashes = {p.name: _file_hash(p) for p in (task_path, qrels_path)}
+                    hashes[corpus_path.name] = corpus_hash
+                    queries = list(topics(task_path, subtrack, history))
+                    if not queries:
+                        raise ValueError("empty task")
+                    case = f"{subtrack}-{'history' if history else 'current'}"
+                    root = out / case / name
+                    dest = root / track / domain
+                    dest.mkdir(parents=True)
+                    run_path = dest / f"run_{subtrack}_dev.trec"
+                    print(f"{case} {name}: {len(ids)} documents, {len(queries)} queries", flush=True)
+                    traces = search_all(spec, art, queries, run_path)
+                    local, details = score_run(qrels_path, run_path, domain, ids, traces)
+                    cmd = [
+                        sys.executable,
+                        str(official / "starter_kit/score_runs.py"),
+                        "--data",
+                        str(data),
+                        "--runs",
+                        str(root),
+                        "--subtrack",
+                        subtrack,
+                        "--split",
+                        "dev",
+                        "--domains",
+                        domain,
+                    ]
+                    ref = json.loads(subprocess.check_output(cmd, text=True, encoding="utf-8"))
+                    compare(local, ref)
+                    if any(_file_hash(p) != hashes[p.name] for p in (corpus_path, task_path, qrels_path)):
+                        raise ValueError("evaluation input changed")
+                    save(root / "official.json", ref)
+                    save(root / "query_diagnosis.json", details)
+                    if name == "bm25":
+                        baseline[case] = details
+                    item = {
+                        "case": case,
+                        "candidate": name,
+                        "domain": domain,
+                        "config_hash": spec.config_hash(),
+                        "input_sha256": hashes,
+                        "shared_index_build_seconds": build_seconds,
+                        "index_reused_from_prior_candidate": reused,
+                        **local["per_domain"][domain],
+                        "scorer_parity": True,
+                        "paired_vs_bm25": paired(baseline[case], details),
+                    }
+                    report["cases"].append(item)
+                    save(summary, report)
+                    print(json.dumps({k: v for k, v in item.items() if k != "paired_vs_bm25"}), flush=True)
+            del art
         if len(report["cases"]) != len(CASES) * len(CANDIDATES):
             raise ValueError("incomplete candidate coverage")
         report["status"] = "passed"
