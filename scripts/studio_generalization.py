@@ -1,0 +1,281 @@
+"""Independent BEIR document/TSV ingestion and actual Studio graph evaluation."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import importlib
+import io
+import json
+import math
+import time
+import zipfile
+from pathlib import Path
+from statistics import mean
+from typing import Any
+
+import httpx
+
+from rag_studio.application import model_library, pipelines
+from rag_studio.domain.schemas import PipelineSpec
+from rag_studio.runtime import engine
+
+# Published BEIR archive checksums; MD5 is a release identity check, not a security signature.
+RELEASES = {
+    "nfcorpus": ("dev", "a89dba18a62ef92f7d323ec890a0d38d"),
+    "scifact": ("train", "5f7d1de60b170fc8027bb7898e2efca1"),
+}
+CANDIDATES = ("bm25", "coverage", "rank_blend", "sparse_hybrid", "dense", "dense_hybrid")
+MAX_BYTES = 40 * 1024 * 1024
+TOP_K = 100
+
+
+def download(name: str, dest: Path) -> str:
+    _, checksum = RELEASES[name]
+    url = f"https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists():
+        partial = dest.with_suffix(".part")
+        with httpx.stream("GET", url, follow_redirects=True, timeout=90.0) as response, partial.open("wb") as stream:
+            response.raise_for_status()
+            total = 0
+            for block in response.iter_bytes():
+                total += len(block)
+                if total > MAX_BYTES:
+                    raise ValueError("archive exceeds size limit")
+                stream.write(block)
+        partial.replace(dest)
+    if dest.stat().st_size > MAX_BYTES:
+        raise ValueError("archive exceeds size limit")
+    raw = dest.read_bytes()
+    if hashlib.md5(raw, usedforsecurity=False).hexdigest() != checksum:
+        raise ValueError("published BEIR archive checksum mismatch")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def load_archive(path: Path, name: str, split: str) -> tuple[list[engine.ChunkRecord], dict, dict]:
+    with zipfile.ZipFile(path) as archive:
+        def member(filename: str) -> str:
+            info = archive.getinfo(f"{name}/{filename}")
+            if info.file_size > 128 * 1024 * 1024:
+                raise ValueError("archive member exceeds size limit")
+            return archive.read(info).decode("utf-8")
+
+        corpus = []
+        ids = set()
+        for line in member("corpus.jsonl").splitlines():
+            row = json.loads(line)
+            cid = str(row["_id"])
+            if cid in ids or not cid or any(ch.isspace() for ch in cid):
+                raise ValueError("invalid or duplicate corpus ID")
+            ids.add(cid)
+            corpus.append(engine.ChunkRecord(cid, f"{row.get('title') or ''}\n{row['text']}".strip()))
+        queries = {}
+        for line in member("queries.jsonl").splitlines():
+            row = json.loads(line)
+            qid = str(row["_id"])
+            if qid in queries:
+                raise ValueError("duplicate query")
+            queries[qid] = str(row["text"])
+        qrels: dict[str, dict[str, int]] = {}
+        for row in csv.DictReader(io.StringIO(member(f"qrels/{split}.tsv")), delimiter="\t"):
+            qid, cid, score = row["query-id"], row["corpus-id"], int(row["score"])
+            if qid not in queries or cid not in ids or score < 0 or cid in qrels.get(qid, {}):
+                raise ValueError("invalid relevance judgment")
+            qrels.setdefault(qid, {})[cid] = score
+    if not corpus or not qrels:
+        raise ValueError("empty benchmark")
+    return corpus, {qid: queries[qid] for qid in sorted(qrels)}, qrels
+
+
+def spec_for(candidate: str) -> PipelineSpec:
+    nodes: list[dict[str, Any]] = [
+        {"id": "src", "type": "source.snapshot"},
+        {"id": "bi", "type": "index.bm25", "params": {"tokenizer": "char_bigram"}},
+        {"id": "q", "type": "query.input"},
+    ]
+    offline, online = ["src", "bi"], ["q"]
+    edges = [["src", "bi"]]
+    if candidate != "dense":
+        nodes.append({"id": "bm", "type": "retrieve.bm25", "params": {"k": TOP_K}})
+        online.append("bm")
+        edges.extend([["bi", "bm"], ["q", "bm"]])
+    if candidate in ("coverage", "rank_blend"):
+        nodes.append(
+            {
+                "id": "rr",
+                "type": "rerank.lexical",
+                "params": {"top": TOP_K, "tokenizer": "char_bigram", "strategy": candidate, "lexical_weight": 0.25},
+            }
+        )
+        online.append("rr")
+        edges.extend([["bm", "rr"], ["q", "rr"]])
+    if candidate == "sparse_hybrid":
+        nodes.extend(
+            [
+                {"id": "si", "type": "index.sparse", "params": {"tokenizer": "char_bigram"}},
+                {"id": "sp", "type": "retrieve.sparse", "params": {"k": TOP_K}},
+            ]
+        )
+        offline.append("si")
+        online.append("sp")
+        edges.extend([["src", "si"], ["si", "sp"], ["q", "sp"]])
+    if candidate in ("dense", "dense_hybrid"):
+        nodes.extend(
+            [
+                {"id": "di", "type": "index.dense", "params": {"embedder": model_library.MODEL}},
+                {"id": "de", "type": "retrieve.dense", "params": {"k": TOP_K}},
+            ]
+        )
+        offline.append("di")
+        online.append("de")
+        edges.extend([["src", "di"], ["di", "de"], ["q", "de"]])
+    if candidate in ("sparse_hybrid", "dense_hybrid"):
+        nodes.append({"id": "fuse", "type": "fuse.rrf", "params": {"top": TOP_K}})
+        online.append("fuse")
+        edges.extend([["bm", "fuse"], ["sp" if candidate == "sparse_hybrid" else "de", "fuse"]])
+    if candidate not in CANDIDATES:
+        raise ValueError("unknown candidate")
+    return PipelineSpec.model_validate(
+        {"nodes": nodes, "edges": edges, "lanes": {"offline": offline, "online": online}}
+    )
+
+
+def evaluate(
+    spec: PipelineSpec, art: engine.Artifacts, queries: dict, qrels: dict
+) -> tuple[dict, dict]:
+    run: dict[str, dict[str, float]] = {}
+    traces = {}
+    times = []
+    for qid, question in queries.items():
+        started = time.perf_counter()
+        candidates, stages, _ = engine.run_online(spec, art, question, pipelines.embedder_factory)
+        times.append((time.perf_counter() - started) * 1000)
+        ids = [c.chunk_id for c in candidates]
+        if len(ids) != len(set(ids)) or any(cid not in art.corpus for cid in ids):
+            raise ValueError("invalid candidate ID")
+        run[qid] = {cid: 1 / rank for rank, cid in enumerate(ids, 1)}
+        traces[qid] = {
+            "final_top10": ids[:10],
+            "stages": {stage.name: [c.chunk_id for c in stage.candidates] for stage in stages},
+        }
+    # All retrieval is finished before relevance is used.
+    scorer = importlib.import_module("pytrec_eval")
+    scored = scorer.RelevanceEvaluator(qrels, {"ndcg_cut.10", "recall.10", "map_cut.10"}).evaluate(run)
+    results = {}
+    for qid, judgments in qrels.items():
+        values = scored.get(qid, {})
+        ranked = traces[qid]["final_top10"]
+        ideal = sorted(judgments.values(), reverse=True)[:10]
+        dcg = sum(judgments.get(cid, 0) / math.log2(i + 2) for i, cid in enumerate(ranked))
+        idcg = sum(rel / math.log2(i + 2) for i, rel in enumerate(ideal))
+        ndcg = dcg / idcg if idcg else 0.0
+        if not math.isclose(ndcg, values.get("ndcg_cut_10", 0.0), abs_tol=1e-12):
+            raise ValueError("independent nDCG check failed")
+        gold = [cid for cid, rel in judgments.items() if rel > 0]
+        results[qid] = {
+            "ndcg_at_10": ndcg,
+            "recall_at_10": float(values.get("recall_10", 0.0)),
+            "map_at_10": float(values.get("map_cut_10", 0.0)),
+            "gold_missing": [cid for cid in gold if cid not in ranked],
+            "gold_ranks_by_stage": {
+                stage: {cid: ranked.index(cid) + 1 if cid in ranked else None for cid in gold}
+                for stage, ranked in traces[qid]["stages"].items()
+            },
+        }
+    times.sort()
+    metrics = {
+        key: mean(row[key] for row in results.values())
+        for key in ("ndcg_at_10", "recall_at_10", "map_at_10")
+    }
+    metrics["p95_search_ms"] = times[max(0, math.ceil(len(times) * 0.95) - 1)]
+    return metrics, results
+
+
+def write(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: bool) -> None:
+    split, _ = RELEASES[name]
+    out.mkdir(parents=True, exist_ok=False)
+    archive_hash = download(name, archive)
+    corpus, queries, qrels = load_archive(archive, name, split)
+    report: dict[str, Any] = {
+        "status": "running",
+        "dataset": name,
+        "split": split,
+        "scope": "public development only; not blind test or leaderboard",
+        "source": f"https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip",
+        "archive_sha256": archive_hash,
+        "documents": len(corpus),
+        "queries": len(queries),
+        "model": None,
+        "results": [],
+    }
+    write(out / "summary.json", report)
+    baseline = {}
+    art = None
+    try:
+        if include_dense:
+            manifest = model_library.download(models)
+            if model_library.installed(models, verify=True) != manifest:
+                raise ValueError("model manifest mismatch")
+            pipelines.configure_models(models)
+            model = pipelines.embedder_factory(model_library.MODEL)
+            report["model"] = {"id": model.model_id, "revision": model.revision, "dim": model.dim}
+        for candidate in CANDIDATES if include_dense else CANDIDATES[:4]:
+            spec = spec_for(candidate)
+            reuse = art is not None and art.offline_hash == spec.config_hash("offline")
+            started = time.perf_counter()
+            if not reuse:
+                art = None
+                art = engine.build_offline(spec, corpus, pipelines.embedder_factory)
+            build_s = time.perf_counter() - started
+            assert art is not None
+            print(f"{name}/{split}: {candidate}; {len(corpus)} docs, {len(queries)} queries", flush=True)
+            metrics, details = evaluate(spec, art, queries, qrels)
+            if not baseline:
+                baseline = details
+            deltas = [details[q]["ndcg_at_10"] - baseline[q]["ndcg_at_10"] for q in sorted(baseline)]
+            row = {
+                "candidate": candidate,
+                "spec": spec.model_dump(mode="json"),
+                "config_hash": spec.config_hash(),
+                "index_reused": reuse,
+                "index_seconds": build_s,
+                **metrics,
+                "improved": sum(d > 1e-12 for d in deltas),
+                "worsened": sum(d < -1e-12 for d in deltas),
+                "unchanged": sum(abs(d) <= 1e-12 for d in deltas),
+                "independent_ndcg_parity": True,
+            }
+            write(out / f"{candidate}-diagnosis.json", details)
+            report["results"].append(row)
+            write(out / "summary.json", report)
+            print(json.dumps({k: v for k, v in row.items() if k != "spec"}), flush=True)
+        report["status"] = "passed"
+    except Exception as exc:
+        report["status"] = "failed"
+        report["error"] = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        write(out / "summary.json", report)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", choices=sorted(RELEASES), required=True)
+    parser.add_argument("--archive", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--models", type=Path, required=True)
+    parser.add_argument("--dense", action="store_true")
+    args = parser.parse_args()
+    benchmark(args.dataset, args.archive, args.out, args.models, args.dense)
+
+
+if __name__ == "__main__":
+    main()
