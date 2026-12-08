@@ -562,9 +562,7 @@ def _dockerfile(cross: bool = False) -> str:
         "WORKDIR /app\n"
         "COPY requirements.txt .\n"
         "RUN pip install --no-cache-dir -r requirements.txt\n"
-        "COPY . .\n"
-        + ("RUN python prepare_models.py\n" if cross else "")
-        + "EXPOSE 8000\n"
+        "COPY . .\n" + ("RUN python prepare_models.py\n" if cross else "") + "EXPOSE 8000\n"
         'CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]\n'
     )
 

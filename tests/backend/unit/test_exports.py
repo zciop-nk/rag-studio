@@ -258,7 +258,9 @@ def test_export_excludes_holdout_and_normalized_copies(client: TestClient, app):
         rows[2].source_split = "test"
         s.flush()
         fixtures = xsvc._fixture_questions(s, pid)
-        assert rows[0].question not in fixtures and rows[1].question not in fixtures and rows[2].question not in fixtures
+        assert (
+            rows[0].question not in fixtures and rows[1].question not in fixtures and rows[2].question not in fixtures
+        )
         assert fixtures
 
 
