@@ -3,7 +3,7 @@ import pytest
 from rag_studio.runtime.generation_recovery import replay
 
 
-def row(status="answered", error=None, answer="Paris"):
+def row(status: str = "answered", error: str | None = None, answer: str | None = "Paris"):
     return {
         "id": "q",
         "cohort": "dev",
