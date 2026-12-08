@@ -1,0 +1,48 @@
+name: Studio weighted retrieval quality
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-fusion-quality.yml'
+      - 'scripts/studio_fusion_quality.py'
+      - 'backend/src/rag_studio/runtime/fusion.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-fusion-quality-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quality:
+    name: Weighted RRF / ${{ matrix.dataset }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [nfcorpus, scifact]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DATASET: ${{ matrix.dataset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/beir
+          key: beir-pinned-hf-v2-${{ matrix.dataset }}
+      - name: Measure fixed fusion candidates with actual E5
+        run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_fusion_quality.py --dataset "$DATASET" --cache "$RUNNER_TEMP/beir/hf" --models "$RUNNER_TEMP/studio-models" --out "dist/fusion/$DATASET"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-fusion-${{ matrix.dataset }}
+          path: dist/fusion/${{ matrix.dataset }}/
+          if-no-files-found: warn
