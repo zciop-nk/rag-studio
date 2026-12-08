@@ -10,6 +10,7 @@ import math
 import time
 from pathlib import Path
 from statistics import mean
+from typing import Any
 
 from huggingface_hub import hf_hub_download
 from studio_generalization import RELEASES, load_hf, spec_for, write
@@ -26,7 +27,7 @@ def benchmark(dataset: str, cache: Path, models: Path, out: Path) -> None:
     out.mkdir(parents=True, exist_ok=False)
     split = RELEASES[dataset][0]
     corpus, queries, qrels, provenance = load_hf(dataset, split, cache)
-    report = {
+    report: dict[str, Any] = {
         "status": "running",
         "dataset": dataset,
         "split": split,
@@ -118,7 +119,7 @@ def benchmark(dataset: str, cache: Path, models: Path, out: Path) -> None:
             if w == 0:
                 baseline = details
 
-            def paired(ids):
+            def paired(ids, details=details, baseline=baseline):
                 deltas = [details[q]["ndcg"] - baseline[q]["ndcg"] for q in ids]
                 return {
                     "delta": mean(deltas),
