@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from typing import Annotated, Any
 
@@ -11,14 +12,14 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..adapters.parsers import MAX_BYTES
+from ..adapters.parsers import MAX_BYTES, ParseError
 from ..application import jobs as job_svc
 from ..application import sources as svc
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import structured_csv
 from ..storage.files import FileStore
-from ..storage.models_data import Job, JobEvent
+from ..storage.models_data import DocumentRevision, Job, JobEvent
 from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["sources", "jobs"])
@@ -101,9 +102,9 @@ def get_text(
     }
 
 
-def _table(pid: str, doc_id: str, rev_id: str, s: Session, fs: FileStore | None):
-    import hashlib
-
+def _table(
+    pid: str, doc_id: str, rev_id: str, s: Session, fs: FileStore | None
+) -> tuple[DocumentRevision, list[str], list[tuple[int, list[str]]]]:
     get_project(s, pid)
     rev = svc.get_revision(s, pid, doc_id, rev_id)
     if rev.kind != "csv" or rev.parse_status != "parsed" or rev.size > structured_csv.MAX_BYTES:
@@ -114,7 +115,7 @@ def _table(pid: str, doc_id: str, rev_id: str, s: Session, fs: FileStore | None)
         raise DomainError("SOURCE_CHANGED", "원본 파일 해시가 달라요", status_code=409)
     try:
         columns, rows = structured_csv.read(raw, bool(rev.parse_options.get("csv_header", True)))
-    except ValueError as exc:
+    except (ValueError, ParseError) as exc:
         raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
     return rev, columns, rows
 

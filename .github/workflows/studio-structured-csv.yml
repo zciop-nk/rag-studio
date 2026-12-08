@@ -1,0 +1,30 @@
+name: Studio public structured CSV audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/runtime/structured_csv.py'
+      - 'backend/src/rag_studio/api/sources.py'
+      - 'tests/backend/unit/test_structured_csv.py'
+      - '.github/workflows/studio-structured-csv.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: UCI Wine Quality original public file (CC BY 4.0)
+        run: |
+          curl --fail --location --retry 3 --max-time 90 https://archive.ics.uci.edu/ml/machine-learning-databases/wine-quality/winequality-red.csv -o "$RUNNER_TEMP/winequality-red.csv"
+          sha256sum "$RUNNER_TEMP/winequality-red.csv"
+          RS_PUBLIC_CSV="$RUNNER_TEMP/winequality-red.csv" uv run --no-sync pytest tests/backend/unit/test_structured_csv.py -k test_public_csv_api -v -s
