@@ -941,3 +941,24 @@ def test_persistent_search_cache_across_jobs_preserves_scores(client: TestClient
     assert weighted.is_success
     expected = second["metrics"]["ndcg"]["value"] * 70 + second["metrics"]["recall"]["value"] * 30
     assert weighted.json()["data"]["weighted_proxy"] == pytest.approx(expected)
+
+
+def test_cycle_requires_full_locked_dev_and_never_activates(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(client, app, pid, dataset_id=did, split="dev", k=3)
+    path = f"{base}/evaluations/{original['id']}/improvement-cycle"
+    assert client.post(path, json={}).status_code == 422
+    assert client.post(path, json={"confirmed": True, "max_rounds": 4}).status_code == 422
+    response = client.post(path, json={"confirmed": True, "max_rounds": 1, "max_evaluations": 4})
+    assert response.status_code == 202, response.text
+    first = response.json()["data"]
+    assert client.post(path, json={"confirmed": True}).json()["data"]["id"] == first["id"]
+    drain(app)
+    result = client.get(path).json()["data"]
+    assert result["status"] == "completed", result
+    assert result["used_evaluations"] <= 4 and len(result["rounds"]) <= 1
+    assert result["source_version"] == original["conditions"]["target"]
+    with app.state.db.session() as s:
+        assert plsvc.get_pipeline(s, pid).active_version_id == original["conditions"]["target"]

@@ -204,6 +204,8 @@ def add_candidate(
     e = get(s, pid, eid)
     _guard_split(s, e.dataset_id, e.split)
     approval = e.limits.get("auto_approval")
+    if e.limits.get("cycle_root_id") and not automatic:
+        raise DomainError("CYCLE_REVIEW_REQUIRED", "반복 실행의 후보 목록은 고정돼요", status_code=409)
     if approval and (not automatic or version_id not in approval["version_ids"] or rerun_of):
         raise DomainError("EXPERIMENT_APPROVAL_REQUIRED", "새 승인 실험에서 실행하세요", status_code=409)
     v = s.get(PipelineVersion, version_id)
@@ -472,6 +474,8 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
     c = s.get(ExperimentCandidateRow, cand_id)
     if c is None or c.experiment_id != eid:
         raise NotFoundError("후보")
+    if e.limits.get("cycle_root_id"):
+        raise DomainError("CYCLE_REVIEW_REQUIRED", "반복 개선 후보는 독립 검증 후 별도로 적용하세요", status_code=409)
     if not confirm:
         raise DomainError("CONFIRM_REQUIRED", "활성 버전을 바꾸려면 확인이 필요해요", status_code=409)
     ev = s.get(EvaluationRow, c.evaluation_id)
