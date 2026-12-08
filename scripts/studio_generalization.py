@@ -148,9 +148,7 @@ def spec_for(candidate: str) -> PipelineSpec:
     )
 
 
-def evaluate(
-    spec: PipelineSpec, art: engine.Artifacts, queries: dict, qrels: dict
-) -> tuple[dict, dict]:
+def evaluate(spec: PipelineSpec, art: engine.Artifacts, queries: dict, qrels: dict) -> tuple[dict, dict]:
     run: dict[str, dict[str, float]] = {}
     traces = {}
     times = []
@@ -191,10 +189,7 @@ def evaluate(
             },
         }
     times.sort()
-    metrics = {
-        key: mean(row[key] for row in results.values())
-        for key in ("ndcg_at_10", "recall_at_10", "map_at_10")
-    }
+    metrics = {key: mean(row[key] for row in results.values()) for key in ("ndcg_at_10", "recall_at_10", "map_at_10")}
     metrics["p95_search_ms"] = times[max(0, math.ceil(len(times) * 0.95) - 1)]
     return metrics, results
 
@@ -207,13 +202,34 @@ def write(path: Path, payload: dict) -> None:
 
 def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, split: str) -> dict:
     """Exercise user-facing APIs on a fixed document subset, not an official score."""
-    docs = sorted(corpus, key=lambda row: row.id)[:32]
+    # For plumbing verification only, deliberately include a known judged document per query.
+    # This subset is NOT used to calculate full-corpus benchmark scores.
+    by_id = {doc.id: doc for doc in corpus}
+    docs: list[engine.ChunkRecord] = []
+    texts: set[str] = set()
+    eligible = []
+    for qid in sorted(queries):
+        positives = sorted(cid for cid, grade in qrels[qid].items() if grade > 0 and by_id[cid].text.strip())
+        if not positives:
+            continue
+        if not any(doc.id in positives for doc in docs):
+            available = [by_id[cid] for cid in positives if by_id[cid].text not in texts]
+            if not available:
+                continue
+            docs.append(available[0])
+            texts.add(available[0].text)
+        eligible.append(qid)
+        if len(eligible) == 8:
+            break
+    for doc in sorted(corpus, key=lambda row: row.id):
+        if len(docs) == 32:
+            break
+        if doc.text.strip() and doc.text not in texts:
+            docs.append(doc)
+            texts.add(doc.text)
     selected = {doc.id for doc in docs}
-    eligible = [
-        qid for qid in sorted(queries) if any(cid in selected and grade > 0 for cid, grade in qrels[qid].items())
-    ][:8]
     if not eligible:
-        raise ValueError("fixed API smoke subset has no judged queries")
+        raise ValueError("API smoke subset has no judged queries")
     with tempfile.TemporaryDirectory(prefix="rs-real-input-") as temp:
         root = Path(temp)
         url = f"sqlite:///{(root / 'app.db').as_posix()}"
@@ -301,7 +317,7 @@ def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, spli
             )
             return {
                 "status": "passed",
-                "scope": "fixed 32-document upload smoke; filtered judged queries; not comparable to full corpus",
+                "scope": "judgment-seeded upload smoke up to 32 docs; not comparable to full corpus",
                 "documents": len(docs),
                 "queries": len(eligible),
                 "source_split": split,
@@ -331,9 +347,12 @@ def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: 
     baseline = {}
     art = None
     try:
-        report["api_smoke"] = api_smoke(corpus, queries, qrels, split)
+        try:
+            report["api_smoke"] = api_smoke(corpus, queries, qrels, split)
+        except Exception as exc:
+            report["api_smoke"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
         write(out / "summary.json", report)
-        print(json.dumps({"api_smoke": report["api_smoke"]["status"]}), flush=True)
+        print(json.dumps({"api_smoke": report["api_smoke"]}), flush=True)
         if include_dense:
             manifest = model_library.download(models)
             if model_library.installed(models, verify=True) != manifest:
@@ -371,6 +390,8 @@ def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: 
             report["results"].append(row)
             write(out / "summary.json", report)
             print(json.dumps({k: v for k, v in row.items() if k != "spec"}), flush=True)
+        if report["api_smoke"]["status"] != "passed":
+            raise ValueError("user-facing API smoke failed; full corpus results are retained")
         report["status"] = "passed"
     except Exception as exc:
         report["status"] = "failed"
