@@ -783,5 +783,31 @@
     "aliases": [
       "metric.answer_char_f1"
     ]
+  },
+  "rerank_strategy": {
+    "term": "재순위 방식",
+    "short": "기존 핵심어 포함률 또는 원래 검색 순위와 포함률 순위를 결합하는 방식이에요.",
+    "analogy": "원래 심사 순위를 유지하면서 추가 기준을 반영하기",
+    "when_to_change": "동일 DEV의 재순위 전후 nDCG와 하락 문항을 확인할 때",
+    "related": [
+      "ndcg",
+      "rrf"
+    ],
+    "aliases": [
+      "param.rerank.lexical.strategy"
+    ]
+  },
+  "lexical_weight": {
+    "term": "재순위 핵심어 비중",
+    "short": "rank_blend에서 핵심어 포함률 순위에 부여하는 가중치예요. 0이면 기존 순위 유지, 1이면 포함률 순위만 반영해요.",
+    "analogy": "원래 순위와 추가 평가표의 비중 정하기",
+    "when_to_change": "재순위 후보에서 정답 순위가 하락할 때",
+    "related": [
+      "rerank_strategy",
+      "ndcg"
+    ],
+    "aliases": [
+      "param.rerank.lexical.lexical_weight"
+    ]
   }
 }

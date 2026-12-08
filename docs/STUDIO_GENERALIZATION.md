@@ -24,3 +24,22 @@ API smoke 실패 시에도 전체 검색 실측 결과를 보존하고 최종 ga
 공식 ZIP 배포 서버 연결 실패에 대비해 기본 CI 입력은 BEIR의 Hugging Face 고정 리비전 Parquet/TSV로 변경한다.
 원본 ZIP 모드도 유지하며, 두 입력 경로가 바이트 동일하다고 주장하지 않는다. 실제 입력 해시와 리비전을 보고한다.
 PyArrow는 CI 벤치마크 전용 고정 추가 의존성으로 core 프로젝트 의존성은 변경하지 않는다.
+
+## 실제 개발 검증 결과 (2026-12-08)
+
+run 47960573115, commit 18930cc: NFCorpus DEV 324, SciFact TRAIN 809 문항,
+각 6개 후보 독립 nDCG 일치. 두 자료 각각 실제 32문서/8문항 업로드·평가·회귀 API 성공.
+
+| 후보 | NFCorpus nDCG@10 | SciFact nDCG@10 |
+|---|---:|---:|
+| BM25 | .268063 | .668619 |
+| Coverage | .247208 | .570796 |
+| Rank blend | .260497 | .638464 |
+| Sparse hybrid | .268130 | .667122 |
+| E5 dense | .299127 | .675754 |
+| E5 hybrid | .309050 | .704331 |
+
+E5 hybrid가 두 데이터에서 평균은 가장 높지만 각각 61/78문항의 nDCG 하락이 남는다.
+P95 검색은 BM25 3.14/6.99ms 대비 E5 hybrid 33.65/35.87ms (해당 CI 환경).
+Rank blend는 coverage보다 좋지만 BM25보다 낮으므로 자동 적용하지 않는다.
+이 결과는 학습/개발 공개 split이며 blind test나 범용 성능 보증이 아니다.
