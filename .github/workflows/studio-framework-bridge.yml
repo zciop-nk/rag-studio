@@ -1,0 +1,46 @@
+name: Studio optional framework bridge
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/adapters/langchain_bridge.py'
+      - 'scripts/studio_framework_bridge_audit.py'
+      - '.github/workflows/studio-framework-bridge.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: chain-graph
+            dependencies: '--with langchain-core==1.9.2 --with langgraph==1.2.25'
+          - mode: ragas
+            dependencies: '--with ragas==0.4.4 --with rapidfuzz==3.14.3'
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      RAGAS_DO_NOT_TRACK: "true"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      LANGCHAIN_TRACING: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Actual optional framework execution (public data only)
+        run: uv run --locked --with pyarrow==19.0.1 ${{ matrix.dependencies }} python scripts/studio_framework_bridge_audit.py --mode ${{ matrix.mode }} --cache "$RUNNER_TEMP/hf" --out "dist/frameworks/${{ matrix.mode }}.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: framework-${{ matrix.mode }}
+          path: dist/frameworks/

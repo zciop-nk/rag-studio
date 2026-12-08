@@ -427,6 +427,39 @@ function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:st
     <Button disabled={pf.isPending||run.isPending} onClick={()=>pf.mutate()}>동일 조건 확인</Button>
     {pf.data&&<><p>예상 비용 {pf.data.est_cost??"미측정"}원 · {pf.data.eligible_counts.total}문항</p>{pf.data.blockers.map(b=><Notice key={b.code} tone="warn">{b.message}</Notice>)}<Button disabled={!!pf.data.blockers.length||run.isPending} onClick={()=>run.mutate()}>재평가 실행</Button></>}
     {(mode==="retrieve"||mode==="answer")&&<><SelectField id="improvement-strategy" label="비교 전략" value={strategy} options={[{value:"auto",label:"원인에 맞는 개선 자동 추천"},{value:"parameter",label:"실패 기반 숫자 설정"},{value:"architecture",label:"검색 구조 변경"},{value:"embedding",label:"설치된 임베딩 비교"},{value:"chunking",label:"동일 원문 청킹 크기 비교"},...(mode==="answer"?[{value:"prompt",label:"검색 고정 프롬프트 비교"}]:[])]} onChange={e=>{setStrategy(e.target.value);preview.reset();setConfirmPaid(false);}}/><p className="field__hint">같은 원문·DEV·K를 유지하고 선택한 지표의 문항별 하락이 있으면 적용을 차단해요. 청킹 실험은 별도 실험용 스냅샷을 만들고 기본 자료를 유지해요. 임베딩은 설치된 E5와 테스트용 hash에 한정해요.</p>{mode==="answer"&&<TextField id="improve-max-cost" label="유료 비교 전체 예상 비용 한도 (원)" type="number" min={0} value={maxCost} onChange={e=>{setMaxCost(Number(e.target.value));preview.reset();setConfirmPaid(false);}}/>}<Button disabled={preview.isPending||compare.isPending||!Number.isFinite(maxCost)||maxCost<0} onClick={()=>{setConfirmPaid(false);preview.mutate();}}>실패 기반 개선 후보 생성</Button>{preview.data&&<>{preview.data.diagnostic_advice&&<Notice>{preview.data.diagnostic_advice.reason} · 관련 문항 {Object.values(preview.data.diagnostic_advice.evidence).flat().filter((id,i,a)=>a.indexOf(id)===i).length}개</Notice>}<p>{preview.data.node}.{preview.data.parameter} 비교</p>{preview.data.candidates.map(c=><p key={c.label}>{c.label}</p>)}{preview.data.approval.paid&&<><p>총 예상 {preview.data.approval.total_estimate}원 · 승인 상한 {preview.data.approval.max_total}원 · 후보별 {preview.data.approval.per_candidate?.toFixed(2)}원. 실제 청구액은 추정과 다를 수 있어요.</p><p>전송 대상: {Object.values(preview.data.approval.providers).map(p=>p.base_url).join(", ")}</p><label className="checkbox"><input type="checkbox" checked={confirmPaid} onChange={e=>setConfirmPaid(e.target.checked)}/>문항·검색 근거의 외부 전송과 전체 예상 비용을 승인해요.</label></>}<Button disabled={compare.isPending||(preview.data.approval.paid&&!confirmPaid)} onClick={()=>compare.mutate()}>같은 DEV 비교 실험 시작</Button></>}</>}
+    {mode==="retrieve"&&<CyclePanel pid={pid} eid={eid}/>}
     {[pf.error,run.error,preview.error,compare.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
+  </Card>;
+}
+
+type CycleInfo = {id:string;status:string;reason?:string;phase:string;used_evaluations:number;max_evaluations:number;max_rounds:number;current:string;recommended_version_id:string|null;rounds:{experiment_id:string;strategy:string}[]};
+
+function CyclePanel({pid,eid}:{pid:string;eid:string}) {
+  const path=`/projects/${pid}/evaluations/${eid}/improvement-cycle`;
+  const [rounds,setRounds]=useState(2);
+  const [limit,setLimit]=useState(12);
+  const [p95,setP95]=useState(1000);
+  const [confirmed,setConfirmed]=useState(false);
+  const state=useQuery({queryKey:["improvement-cycle",pid,eid],queryFn:()=>api.get<CycleInfo|null>(path),refetchInterval:q=>q.state.data?.status==="running"?1000:false});
+  const start=useMutation({mutationFn:()=>api.post<CycleInfo>(path,{confirmed,max_rounds:rounds,max_evaluations:limit,max_p95_ms:p95}),onSuccess:()=>{setConfirmed(false);void state.refetch();}});
+  const control=useMutation({mutationFn:({id,action}:{id:string;action:string})=>api.post<CycleInfo>(`/projects/${pid}/improvement-cycles/${id}:${action}`,{}),onSuccess:()=>{void state.refetch();}});
+  const current=state.data;
+  const busy=current?.status==="running";
+  return <Card title="제한 반복 개선 (로컬 검색 실험)">
+    <p className="field__hint">전체 검색 지표와 잠긴 DEV가 필요해요. 원래 구성과 이전 라운드를 모두 보호하고, test는 사용하지 않으며 자동 활성화하지 않아요.</p>
+    <div className="grid-3">
+      <TextField id="cycle-rounds" label="최대 라운드 (1~3)" type="number" min={1} max={3} value={rounds} disabled={busy} onChange={e=>{setRounds(Number(e.target.value));setConfirmed(false);}}/>
+      <TextField id="cycle-limit" label="총 후보 평가 횟수 (2~24)" type="number" min={2} max={24} value={limit} disabled={busy} onChange={e=>{setLimit(Number(e.target.value));setConfirmed(false);}}/>
+      <TextField id="cycle-p95" label="후보 p95 지연 상한(ms)" type="number" min={1} value={p95} disabled={busy} onChange={e=>{setP95(Number(e.target.value));setConfirmed(false);}}/>
+    </div>
+    <label className="checkbox"><input type="checkbox" disabled={busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>로컬 반복 연산과 제한 조건을 승인해요.</label>
+    <Button disabled={busy||start.isPending||!confirmed||!Number.isInteger(rounds)||rounds<1||rounds>3||!Number.isInteger(limit)||limit<2||limit>24||!Number.isFinite(p95)||p95<=0} onClick={()=>start.mutate()}>반복 개선 시작</Button>
+    {current&&<div className="stack"><p>상태: {current.status} · 라운드 {current.rounds.length}/{current.max_rounds} · 접수 평가 {current.used_evaluations}/{current.max_evaluations}</p>{current.reason&&<Notice>{current.reason}</Notice>}
+      {current.rounds.map((r,i)=><Link key={r.experiment_id} to={`/projects/${pid}/experiments/${r.experiment_id}`}>라운드 {i+1} · {r.strategy} 비교 결과</Link>)}
+      {current.recommended_version_id&&<Link to={`/projects/${pid}/evaluations/${current.current}`}>추천 후보 평가 확인 (독립 검증 필요)</Link>}
+      {(busy||current.status==="blocked"||current.status==="interrupted")&&<Button disabled={control.isPending} onClick={()=>control.mutate({id:current.id,action:"cancel"})}>반복 중단</Button>}
+      {current.status==="interrupted"&&<Button disabled={control.isPending} onClick={()=>control.mutate({id:current.id,action:"resume"})}>중단된 제어 단계 재개</Button>}
+    </div>}
+    {[state.error,start.error,control.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
   </Card>;
 }
