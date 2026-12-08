@@ -22,7 +22,7 @@ EVIDENCE = [EvidenceItem("a", "Paris is in France."), EvidenceItem("b", "Lyon is
 def test_structured_rejects_invalid(raw, code):
     r = parse(raw, EVIDENCE)
     assert r.status == "error" and r.answer is None and not r.citations
-    assert r.error["code"] == code
+    assert r.error is not None and r.error["code"] == code
 
 
 def test_structured_valid_answer_and_abstain():
