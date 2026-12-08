@@ -9,7 +9,7 @@ type Preview = { strategy: "grid" | "bayesian"; comparison_case_cap: number; tri
 type Candidate = { build_ms?: number | null; index_id?: string | null; id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
 type Result = { comparison_key: string | null; conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
 type Version = PipelineVersionInfo & { spec: { nodes: { id: string; type: string; params: Record<string, unknown> }[] } };
-const allowed: Record<string, string[]> = { "index.bm25": ["k1", "b"], "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
+const allowed: Record<string, string[]> = { "index.bm25": ["k1", "b"], "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top", "dense_weight"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
 
 export function OptimizationPage() {
   const { pid = "" } = useParams();
@@ -39,7 +39,7 @@ export function OptimizationPage() {
     const [node_id, parameter] = v.field.split(":");
     return { node_id, parameter, values: v.values.split(",").map((x) => Number(x.trim())) };
   });
-  const valid = !!dataset && !!version && effective.every((v) => !!v.field && v.values.split(",").every((x) => x.trim() !== "")) && new Set(effective.map((v) => v.field)).size === effective.length && space.every((v) => v.values.length <= 8 && new Set(v.values).size === v.values.length && v.values.every((x) => Number.isFinite(x) && x >= 0 && (v.parameter === "k1" || v.parameter === "b" || Number.isInteger(x)))) && Number.isInteger(Number(maxRuns)) && Number(maxRuns) > 0 && Number(maxRuns) <= 10000 && Number(seconds) > 0 && Number(seconds) <= 600 && quality.trim() !== "" && Number(quality) >= 0 && Number(quality) <= 1 && Number(latency) > 0 && Number(latency) <= 600000;
+  const valid = !!dataset && !!version && effective.every((v) => !!v.field && v.values.split(",").every((x) => x.trim() !== "")) && new Set(effective.map((v) => v.field)).size === effective.length && space.every((v) => v.values.length <= 8 && new Set(v.values).size === v.values.length && v.values.every((x) => Number.isFinite(x) && x >= 0 && (v.parameter === "k1" || v.parameter === "b" || (v.parameter === "dense_weight" && x <= 1) || (v.parameter !== "dense_weight" && Number.isInteger(x))))) && Number.isInteger(Number(maxRuns)) && Number(maxRuns) > 0 && Number(maxRuns) <= 10000 && Number(seconds) > 0 && Number(seconds) <= 600 && quality.trim() !== "" && Number(quality) >= 0 && Number(quality) <= 1 && Number(latency) > 0 && Number(latency) <= 600000;
   const body = { dataset_id: dataset, version_id: version, strategy, space, max_case_runs: Number(maxRuns), max_seconds: Number(seconds), min_quality: Number(quality), max_p95_ms: Number(latency), max_cost: 0 };
   const key = JSON.stringify(body);
   const preview = useMutation({ mutationFn: () => api.post<Preview>(`${base}/optimizations:preview`, body) });
@@ -70,7 +70,7 @@ export function OptimizationPage() {
         <h3 className="section-title">탐색 공간</h3>
         {effective.map((v, i) => (
           <div key={v.id} className="grid-cols-2">
-            <SelectField id={`opt-param-${v.id}`} label={`탐색 파라미터 ${i + 1}`} value={v.field} onChange={(e) => setVariables((old) => old.map((x) => x.id === v.id ? { ...x, field: e.target.value } : x))} options={[{ value: "", label: "선택하세요" }, ...fields.filter((x) => x.value === v.field || !effective.some((other) => other.id !== v.id && other.field === x.value))]} />
+            <SelectField id={`opt-param-${v.id}`} label={`탐색 파라미터 ${i + 1}`} value={v.field} onChange={(e) => setVariables((old) => old.map((x) => x.id === v.id ? { ...x, field: e.target.value, values: e.target.value.endsWith(":dense_weight") ? "0.25,0.5,0.75" : x.values } : x))} options={[{ value: "", label: "선택하세요" }, ...fields.filter((x) => x.value === v.field || !effective.some((other) => other.id !== v.id && other.field === x.value))]} />
             <TextField id={`opt-values-${v.id}`} label={`탐색 값 ${i + 1} (쉼표 구분)`} value={v.values} onChange={(e) => setVariables((old) => old.map((x) => x.id === v.id ? { ...x, values: e.target.value } : x))} />
             {i > 0 && <Button size="sm" onClick={() => setVariables((old) => old.filter((x) => x.id !== v.id))}>파라미터 {i + 1} 제거</Button>}
           </div>
