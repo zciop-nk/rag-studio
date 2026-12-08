@@ -94,7 +94,7 @@ def cross_factory() -> CrossEncoder:
         if _model_root is None:
             raise ValueError("no local model directory")
         return _cross_encoder(_model_root)
-    except (ValueError, OSError, RuntimeError) as exc:
+    except Exception as exc:  # noqa: BLE001 — 모델 로딩 실패는 사용자에게 명시
         raise DomainError(
             "CROSS_ENCODER_UNAVAILABLE",
             "모델 라이브러리에서 영어 Cross-Encoder를 설치·검증하세요",

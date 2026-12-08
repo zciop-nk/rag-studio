@@ -69,7 +69,8 @@
   "rerank": {
     "related": [],
     "aliases": [
-      "node.rerank.lexical"
+      "node.rerank.lexical",
+      "node.rerank.cross"
     ],
     "term": "재순위 (Rerank)",
     "short": "검색 후보를 다시 비교해 순서를 조정해요. 현재 기본 재순위는 핵심어 겹침 방식이에요.",
@@ -821,6 +822,31 @@
     ],
     "aliases": [
       "param.fuse.rrf.dense_weight"
+    ]
+  },
+  "cross_prefix": {
+    "term": "신경망 평가 후보 수",
+    "short": "상위 후보 중 모델로 점수를 매길 개수. 나머지 순서는 유지해요.",
+    "analogy": "최종 면접 대상 수",
+    "when_to_change": "실제 검색 품질과 지연을 비교할 때",
+    "related": [
+      "rerank"
+    ],
+    "aliases": [
+      "param.rerank.cross.prefix"
+    ]
+  },
+  "cross_weight": {
+    "term": "신경망 순위 비중",
+    "short": "기존 순위와 모델 순위 결합 비중",
+    "analogy": "두 평가표의 비중",
+    "when_to_change": "동일 DEV의 평균 및 하락 문항 확인 후",
+    "related": [
+      "rerank",
+      "rrf"
+    ],
+    "aliases": [
+      "param.rerank.cross.weight"
     ]
   }
 }
