@@ -18,6 +18,7 @@ from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
+from huggingface_hub import hf_hub_download
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs, model_library, pipelines
@@ -30,6 +31,10 @@ from rag_studio.storage.migrate import upgrade
 RELEASES = {
     "nfcorpus": ("dev", "a89dba18a62ef92f7d323ec890a0d38d"),
     "scifact": ("train", "5f7d1de60b170fc8027bb7898e2efca1"),
+}
+HF_REVISIONS = {
+    "nfcorpus": ("b5026a0e96e8a7ac4f95f482a596389289d46269", "a451b3b26d3ae1358f259c1a3a4dd61fcea35a65"),
+    "scifact": ("b3b5335604bf5ee3c4447671af975ea25143d4f5", "2938d17dc3b09882fdb8c12bbbe2e2dc0e75a029"),
 }
 CANDIDATES = ("bm25", "coverage", "rank_blend", "sparse_hybrid", "dense", "dense_hybrid")
 MAX_BYTES = 40 * 1024 * 1024
@@ -68,31 +73,74 @@ def load_archive(path: Path, name: str, split: str) -> tuple[list[engine.ChunkRe
                 raise ValueError("archive member exceeds size limit")
             return archive.read(info).decode("utf-8")
 
-        corpus = []
-        ids = set()
-        for line in member("corpus.jsonl").splitlines():
-            row = json.loads(line)
-            cid = str(row["_id"])
-            if cid in ids or not cid or any(ch.isspace() for ch in cid):
-                raise ValueError("invalid or duplicate corpus ID")
-            ids.add(cid)
-            corpus.append(engine.ChunkRecord(cid, f"{row.get('title') or ''}\n{row['text']}".strip()))
-        queries = {}
-        for line in member("queries.jsonl").splitlines():
-            row = json.loads(line)
-            qid = str(row["_id"])
-            if qid in queries:
-                raise ValueError("duplicate query")
-            queries[qid] = str(row["text"])
-        qrels: dict[str, dict[str, int]] = {}
-        for row in csv.DictReader(io.StringIO(member(f"qrels/{split}.tsv")), delimiter="\t"):
-            qid, cid, score = row["query-id"], row["corpus-id"], int(row["score"])
-            if qid not in queries or cid not in ids or score < 0 or cid in qrels.get(qid, {}):
-                raise ValueError("invalid relevance judgment")
-            qrels.setdefault(qid, {})[cid] = score
+        corpus_rows = [json.loads(line) for line in member("corpus.jsonl").splitlines() if line.strip()]
+        query_rows = [json.loads(line) for line in member("queries.jsonl").splitlines() if line.strip()]
+        judgments = list(csv.DictReader(io.StringIO(member(f"qrels/{split}.tsv")), delimiter="\t"))
+    return load_rows(corpus_rows, query_rows, judgments)
+
+
+def load_rows(corpus_rows: list[dict], query_rows: list[dict], judgments: list[dict]) -> tuple[list, dict, dict]:
+    corpus = []
+    ids = set()
+    for row in corpus_rows:
+        cid = str(row["_id"])
+        if cid in ids or not cid or any(ch.isspace() for ch in cid):
+            raise ValueError("invalid or duplicate corpus ID")
+        ids.add(cid)
+        corpus.append(engine.ChunkRecord(cid, f"{row.get('title') or ''}\n{row['text']}".strip()))
+    queries = {}
+    for row in query_rows:
+        qid = str(row["_id"])
+        if qid in queries or not qid or not isinstance(row["text"], str) or not row["text"].strip():
+            raise ValueError("invalid or duplicate query")
+        queries[qid] = row["text"]
+    qrels: dict[str, dict[str, int]] = {}
+    for row in judgments:
+        qid, cid, score = str(row["query-id"]), str(row["corpus-id"]), int(row["score"])
+        if qid not in queries or cid not in ids or score < 0 or cid in qrels.get(qid, {}):
+            raise ValueError("invalid relevance judgment")
+        qrels.setdefault(qid, {})[cid] = score
     if not corpus or not qrels:
         raise ValueError("empty benchmark")
     return corpus, {qid: queries[qid] for qid in sorted(qrels)}, qrels
+
+
+def load_hf(name: str, split: str, cache: Path) -> tuple[list, dict, dict, dict]:
+    corpus_revision, qrels_revision = HF_REVISIONS[name]
+    paths = {}
+    hashes = {}
+    for key, repo, revision, filename in (
+        ("corpus", name, corpus_revision, "corpus/corpus-00000-of-00001.parquet"),
+        ("queries", name, corpus_revision, "queries/queries-00000-of-00001.parquet"),
+        ("qrels", f"{name}-qrels", qrels_revision, f"{split}.tsv"),
+    ):
+        path = Path(
+            hf_hub_download(
+                repo_id=f"BeIR/{repo}",
+                repo_type="dataset",
+                filename=filename,
+                revision=revision,
+                cache_dir=cache,
+                token=False,
+            )
+        )
+        if path.stat().st_size > MAX_BYTES:
+            raise ValueError("dataset input exceeds size limit")
+        paths[key] = path
+        with path.open("rb") as stream:
+            hashes[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+    parquet = importlib.import_module("pyarrow.parquet")
+    corpus_rows = parquet.read_table(paths["corpus"]).to_pylist()
+    query_rows = parquet.read_table(paths["queries"]).to_pylist()
+    with paths["qrels"].open(encoding="utf-8", newline="") as stream:
+        judgments = list(csv.DictReader(stream, delimiter="\t"))
+    corpus, queries, qrels = load_rows(corpus_rows, query_rows, judgments)
+    return corpus, queries, qrels, {
+        "source": f"https://huggingface.co/datasets/BeIR/{name}",
+        "corpus_revision": corpus_revision,
+        "qrels_revision": qrels_revision,
+        "file_sha256": hashes,
+    }
 
 
 def spec_for(candidate: str) -> PipelineSpec:
@@ -326,18 +374,25 @@ def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, spli
             }
 
 
-def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: bool) -> None:
+def benchmark(name: str, archive: Path, out: Path, models: Path, include_dense: bool, source: str) -> None:
     split, _ = RELEASES[name]
     out.mkdir(parents=True, exist_ok=False)
-    archive_hash = download(name, archive)
-    corpus, queries, qrels = load_archive(archive, name, split)
+    if source == "hf":
+        corpus, queries, qrels, provenance = load_hf(name, split, archive.parent / "hf")
+    else:
+        archive_hash = download(name, archive)
+        corpus, queries, qrels = load_archive(archive, name, split)
+        provenance = {
+            "source": f"https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip",
+            "archive_sha256": archive_hash,
+        }
     report: dict[str, Any] = {
         "status": "running",
         "dataset": name,
         "split": split,
         "scope": "public development only; not blind test or leaderboard",
-        "source": f"https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip",
-        "archive_sha256": archive_hash,
+        "input_format": "parquet/tsv" if source == "hf" else "zip/jsonl/tsv",
+        **provenance,
         "documents": len(corpus),
         "queries": len(queries),
         "model": None,
@@ -408,8 +463,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--dense", action="store_true")
+    parser.add_argument("--source", choices=("hf", "archive"), default="hf")
     args = parser.parse_args()
-    benchmark(args.dataset, args.archive, args.out, args.models, args.dense)
+    benchmark(args.dataset, args.archive, args.out, args.models, args.dense, args.source)
 
 
 if __name__ == "__main__":

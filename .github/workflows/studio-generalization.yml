@@ -36,9 +36,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/beir
-          key: beir-original-release-v1-${{ matrix.dataset }}
+          key: beir-pinned-hf-v2-${{ matrix.dataset }}
       - name: Actual Studio graph comparison with real E5
-        run: uv run --no-sync python scripts/studio_generalization.py --dataset "$DATASET" --archive "$RUNNER_TEMP/beir/$DATASET.zip" --models "$RUNNER_TEMP/studio-models" --out "dist/beir/$DATASET" --dense
+        run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_generalization.py --dataset "$DATASET" --archive "$RUNNER_TEMP/beir/$DATASET.zip" --models "$RUNNER_TEMP/studio-models" --out "dist/beir/$DATASET" --dense
       - uses: actions/upload-artifact@v4
         if: always()
         with:
