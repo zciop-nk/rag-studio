@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
+import re
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
@@ -19,6 +21,7 @@ class ExecutionCache:
         self.max_entries = max_entries
         self.max_bytes = max_bytes
         self.entries: OrderedDict[str, tuple[Any, int]] = OrderedDict()
+        self.disk_keys: set[str] = set()
         self.bytes = 0
         self.hits = 0
         self.misses = 0
@@ -38,12 +41,67 @@ class ExecutionCache:
         size = len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode()) + 64
         if size <= self.max_bytes:
             while self.entries and (len(self.entries) >= self.max_entries or self.bytes + size > self.max_bytes):
-                _, (_, old_size) = self.entries.popitem(last=False)
+                old_key, (_, old_size) = self.entries.popitem(last=False)
+                self.disk_keys.discard(old_key)
                 self.bytes -= old_size
                 self.evictions += 1
             self.entries[key] = (copy.deepcopy(value), size)
             self.bytes += size
+            if operation in {"bm25", "dense", "sparse", "rerank.lexical"}:
+                self.disk_keys.add(key)
         return value
+
+    def dump_search(self, revision: str) -> bytes:
+        """Only ranked IDs/scores, never question text, answers or evidence."""
+        payload = [[key, value] for key, (value, _) in self.entries.items() if key in self.disk_keys]
+        raw = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return json.dumps(
+            {"revision": revision, "sha256": hashlib.sha256(raw.encode()).hexdigest(), "payload": raw},
+            ensure_ascii=False,
+        ).encode()
+
+    def restore_search(self, raw: bytes, revision: str) -> int:
+        """Read a trusted local cache defensively. Invalid/stale content is ignored atomically."""
+        if len(raw) > self.max_bytes * 2 + 4096:
+            return 0
+        try:
+            data = json.loads(raw)
+            payload = data["payload"]
+            if data["revision"] != revision or hashlib.sha256(payload.encode()).hexdigest() != data["sha256"]:
+                return 0
+            rows = json.loads(payload)
+            if not isinstance(rows, list) or len(rows) > self.max_entries:
+                return 0
+            entries: OrderedDict[str, tuple[Any, int]] = OrderedDict()
+            total = 0
+            for key, values in rows:
+                if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key) or key in entries:
+                    return 0
+                if not isinstance(values, list):
+                    return 0
+                ranking = []
+                for item in values:
+                    if (
+                        not isinstance(item, list)
+                        or len(item) != 2
+                        or not isinstance(item[0], str)
+                        or not isinstance(item[1], (int, float))
+                        or isinstance(item[1], bool)
+                        or not math.isfinite(item[1])
+                    ):
+                        return 0
+                    ranking.append((item[0], float(item[1])))
+                size = len(json.dumps(ranking, ensure_ascii=False, allow_nan=False).encode()) + 64
+                total += size
+                if total > self.max_bytes:
+                    return 0
+                entries[key] = (ranking, size)
+        except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, OverflowError):
+            return 0
+        self.entries = entries
+        self.disk_keys = set(entries)
+        self.bytes = total
+        return len(entries)
 
     def stats(self) -> dict[str, int]:
         return {
