@@ -30,7 +30,7 @@ SPACE = {
     "retrieve.bm25": {"k"},
     "retrieve.dense": {"k"},
     "retrieve.sparse": {"k"},
-    "fuse.rrf": {"k", "top"},
+    "fuse.rrf": {"k", "top", "dense_weight"},
     "query.expand": {"max_queries"},
     "rerank.lexical": {"top"},
     "expand.parent": {"window"},
@@ -67,7 +67,8 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         n = by_id.get(var.node_id)
         if key in seen or n is None or var.parameter not in SPACE.get(n.type, set()):
             raise _blocked("검색 레인의 허용된 정수 파라미터만 중복 없이 탐색해요")
-        if n.type != "index.bm25" and any(not isinstance(x, int) for x in var.values):
+        fractional = n.type == "index.bm25" or (n.type == "fuse.rrf" and var.parameter == "dense_weight")
+        if not fractional and any(not isinstance(x, int) for x in var.values):
             raise _blocked("온라인 검색 파라미터는 정수만 사용할 수 있어요")
         if len(set(var.values)) != len(var.values):
             raise _blocked("탐색 값이 중복됐어요")

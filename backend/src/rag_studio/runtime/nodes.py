@@ -51,6 +51,7 @@ class RetrieveP(_P):
 class FuseRRFP(_P):
     k: int = Field(60, ge=1, le=1000, title="RRF k", description="순위 결합 상수. 보통 60")
     top: int = Field(10, ge=1, le=200, title="결합 후 남길 수")
+    dense_weight: float = Field(0.5, ge=0.0, le=1.0, title="의미 검색 비중", description="직접 BM25+Dense 두 갈래에서만 변경")
 
 
 class IndexSparseP(_P):
@@ -383,6 +384,12 @@ def validate_spec(spec: PipelineSpec) -> list[dict[str, Any]]:
         if not nt:
             continue
         got = [REGISTRY[nodes[s].type].output for s in incoming[n.id] if nodes[s].type in REGISTRY]
+        if n.type == "fuse.rrf" and n.params.get("dense_weight", 0.5) != 0.5:
+            types = sorted(nodes[src].type for src in incoming[n.id])
+            if types != ["retrieve.bm25", "retrieve.dense"]:
+                issues.append(
+                    {"node": n.id, "code": "FUSION_WEIGHT_INPUT", "message": "가중 결합에는 BM25와 Dense 직접 입력이 필요해요"}
+                )
         for p in nt.inputs:
             if not p.endswith("*") and got.count(p) > 1:
                 issues.append(
