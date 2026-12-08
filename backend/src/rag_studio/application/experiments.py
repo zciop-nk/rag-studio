@@ -14,8 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
+from ..runtime import improvement_guard, stats
 from ..runtime import metrics as M
-from ..runtime import stats
 from ..storage.models_data import (
     CaseResultRow,
     EvalCaseRow,
@@ -306,7 +306,7 @@ def summary(s: Session, pid: str, eid: str) -> dict[str, Any]:
             }
         )
     policy = e.limits.get("acceptance")
-    if policy is not None:
+    if policy is not None or e.limits.get("strict_improvement"):
         for row in rows:
             gate = acceptance_result(s, e, row["evaluation_id"])
             row["acceptance"] = gate
@@ -353,7 +353,7 @@ def _scores(s: Session, ev_id: str, metric: str) -> dict[str, float]:
 
 
 def acceptance_result(s: Session, e: ExperimentRow, evaluation_id: str) -> dict[str, Any]:
-    policy = e.limits["acceptance"]
+    policy = e.limits.get("acceptance")
     # Pin the first A evaluation, not a later rerun. A changed baseline needs a new experiment.
     baseline = next((c for c in candidates_of(s, e.id) if c.label == "A" and c.rerun_of is None), None)
     left = s.get(EvaluationRow, baseline.evaluation_id) if baseline else None
@@ -381,6 +381,15 @@ def acceptance_result(s: Session, e: ExperimentRow, evaluation_id: str) -> dict[
         or left.preflight.get("conversation", {}) != right.preflight.get("conversation", {})
     ):
         return {"passed": False, "reasons": ["기준 평가와 질문·근거·맥락이 달라요"], "baseline_id": left.id}
+    if e.limits.get("strict_improvement"):
+        a = {row.case_id: row.values for row in evaluations.results_of(s, left.id)}
+        b = {row.case_id: row.values for row in evaluations.results_of(s, right.id)}
+        result = improvement_guard.compare(a, b, list(left.case_ids), list(e.metrics))
+        if not result["metrics"].get(e.primary_metric, {}).get("scored"):
+            result["passed"] = False
+            result["reasons"].append("주 지표의 채점 가능 문항이 없어요")
+        return {**result, "baseline_id": left.id}
+    assert policy is not None
     sm = evaluations.summary(s, right)
     metric = sm["metrics"].get(e.primary_metric) or {}
     base_metric = evaluations.summary(s, left)["metrics"].get(e.primary_metric) or {}
@@ -469,7 +478,7 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
     job = s.get(Job, ev.job_id) if ev and ev.job_id else None
     if ev is None or not _complete(s, ev, job):
         raise DomainError("CANDIDATE_INCOMPLETE", "전체 문항 평가를 끝낸 후보만 적용할 수 있어요", status_code=409)
-    if e.limits.get("acceptance") is not None:
+    if e.limits.get("acceptance") is not None or e.limits.get("strict_improvement"):
         gate = acceptance_result(s, e, ev.id)
         if not gate["passed"]:
             raise DomainError(
@@ -477,6 +486,10 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
             )
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
+    if e.limits.get("strict_improvement") and previous != e.limits.get("source_version_id"):
+        raise DomainError(
+            "CONDITION_MISMATCH", "활성 기준 버전이 달라졌어요 — 개선 실험을 다시 시작하세요", status_code=409
+        )
     pipelines.activate(s, pid, "default", c.version_id)
     return {"active_version_id": c.version_id, "previous_version_id": previous}
 

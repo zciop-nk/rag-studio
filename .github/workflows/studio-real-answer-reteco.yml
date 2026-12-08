@@ -1,0 +1,81 @@
+name: Studio real answer and RETECO protection
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_real_answer_audit.py'
+      - 'scripts/studio_reteco_regression.py'
+      - '.github/workflows/studio-real-answer-reteco.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: real-answer-reteco-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-answer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start actual CPU Ollama
+        run: |
+          docker run -d --name rs-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.17
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:11434/api/version
+          docker exec rs-ollama ollama pull qwen2.5:1.5b
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_real_answer_audit.py --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --out dist/real-answer
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-answer-audit
+          path: dist/real-answer/
+          if-no-files-found: warn
+  reteco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Pin reference and official scorer
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/reference" ea297eb97641f4e47b1d193f1a961c95259d22cb
+          git init "$RUNNER_TEMP/official"
+          git -C "$RUNNER_TEMP/official" remote add origin https://github.com/DataScienceUIBK/RETECO.git
+          git -C "$RUNNER_TEMP/official" fetch --depth=1 origin 069fd1bc88ae5f480f5e9c82986803624f295438
+          git -C "$RUNNER_TEMP/official" checkout --detach FETCH_HEAD
+      - name: Measure reference real representative domains
+        run: PYTHONPATH="$RUNNER_TEMP/reference/backend/src" uv run --no-sync python "$RUNNER_TEMP/reference/scripts/studio_graph_benchmark.py" --data "$RUNNER_TEMP/reteco" --official "$RUNNER_TEMP/official" --out dist/reteco-protected/before
+      - name: Measure new runtime on identical data
+        run: PYTHONPATH="$GITHUB_WORKSPACE/backend/src" uv run --no-sync python scripts/studio_graph_benchmark.py --data "$RUNNER_TEMP/reteco" --official "$RUNNER_TEMP/official" --out dist/reteco-protected/after
+      - run: uv run --no-sync python scripts/studio_reteco_regression.py dist/reteco-protected/before dist/reteco-protected/after dist/reteco-protected/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reteco-protected
+          path: dist/reteco-protected/
+          if-no-files-found: warn

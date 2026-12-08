@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
-from ..runtime import design_advisor, improvement_graph
+from ..runtime import design_advisor, diagnostic_planner, improvement_graph
 from ..runtime.chunking import ChunkConfig
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion, Snapshot
@@ -323,6 +323,7 @@ def prepare_experiment(
     snapshot_variants: list[str] | None = None,
     approval: dict[str, Any] | None = None,
     approved_plan_hash: str | None = None,
+    source_version_id: str | None = None,
 ) -> dict[str, Any]:
     d = datasets.get_dataset(s, pid, dataset_id)
     cases = [c for c in datasets.cases_of(s, d.id) if c.review_status == "reviewed" and c.split == split]
@@ -349,6 +350,8 @@ def prepare_experiment(
                 "limits": limits,
             },
         )
+    if source_version_id is not None:
+        e.limits = {**e.limits, "strict_improvement": True, "source_version_id": source_version_id}
     if snapshot_variants is not None:
         if len(snapshot_variants) != len(candidates):
             raise DomainError("CONDITION_MISMATCH", "청킹 후보 수와 스냅샷 수가 달라요", status_code=409)
@@ -455,6 +458,31 @@ def improvement_preview(
     if v is None or not _local_only(v.spec) or not ev.snapshot_id:
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
     rows = evaluations.results_of(s, eid)
+    if strategy == "auto":
+        advice = diagnostic_planner.route(
+            [evaluations.case_result_out(row) for row in rows],
+            list(ev.metrics),
+            ev.mode,
+            {n["type"] for n in v.spec["nodes"]},
+        )
+        if advice["status"] != "candidate":
+            raise DomainError("IMPROVEMENT_REVIEW_REQUIRED", advice["reason"], status_code=422, details=advice)
+        for candidate_strategy in advice["strategies"]:
+            try:
+                plan = improvement_preview(s, pid, eid, candidate_strategy, max_cost)
+            except DomainError as exc:
+                if exc.code not in ("IMPROVEMENT_UNSUPPORTED", "MODEL_UNAVAILABLE"):
+                    raise
+                continue
+            if candidate_strategy == "parameter":
+                node = next((n for n in v.spec["nodes"] if n["id"] == plan["node"]), None)
+                if node is None or node["type"].startswith("answer.") == bool(advice["evidence"].get("search")):
+                    continue
+            plan.pop("plan_hash", None)
+            return _with_plan_hash({**plan, "requested_strategy": "auto", "diagnostic_advice": advice})
+        raise DomainError(
+            "IMPROVEMENT_UNSUPPORTED", "진단에 맞는 실행 가능한 후보가 없어요", status_code=422, details=advice
+        )
     causes = {r.confirmed_cause or r.cause for r in rows}
     judge = ev.preflight.get("conditions", {}).get("judge") if "faithfulness_judge" in ev.metrics else None
     approved_providers = _answer_providers(s, pid, v.spec, allow_paid=max_cost > 0) if ev.mode == "answer" else {}
@@ -466,8 +494,37 @@ def improvement_preview(
             for m in ("answer_exact_match", "answer_char_f1", "abstention_accuracy")
         )
     )
-    if strategy not in ("parameter", "architecture", "embedding", "chunking"):
+    if strategy not in ("parameter", "architecture", "embedding", "chunking", "prompt"):
         raise DomainError("VALIDATION_ERROR", "지원하지 않는 개선 전략이에요", status_code=422)
+    if strategy == "prompt":
+        if ev.mode != "answer":
+            raise DomainError("IMPROVEMENT_UNSUPPORTED", "답변 평가에서만 프롬프트를 비교해요", status_code=422)
+        candidates = [{"label": "기존 구성", "spec": v.spec}]
+        node = next((n for n in v.spec["nodes"] if n["type"] == "answer.llm"), None)
+        if node is None:
+            raise DomainError("IMPROVEMENT_UNSUPPORTED", "LLM 답변 노드가 필요해요", status_code=422)
+        current = node["params"].get("prompt_profile", "legacy")
+        raw = copy.deepcopy(v.spec)
+        target = next(n for n in raw["nodes"] if n["id"] == node["id"])
+        target["params"]["prompt_profile"] = "grounded" if current == "legacy" else "legacy"
+        candidates.append({"label": f"프롬프트 {target['params']['prompt_profile']}", "spec": raw})
+        plan = {
+            "evaluation_id": eid,
+            "source_version_id": v.id,
+            "dataset_id": d.id,
+            "snapshot_id": ev.snapshot_id,
+            "k": ev.k,
+            "mode": ev.mode,
+            "metrics": ev.metrics,
+            "limits": ev.limits,
+            "node": node["id"],
+            "parameter": "prompt_profile",
+            "strategy": strategy,
+            "reason": "동일 검색 구성 및 모델에서 프롬프트만 비교",
+            "approved_providers": approved_providers,
+            "candidates": candidates,
+        }
+        return _approved_plan(s, pid, plan, max_cost, judge, len(ev.case_ids))
     if strategy != "parameter":
         candidates = [{"label": "기존 구성", "spec": v.spec}]
         chunk_configs: list[dict[str, Any]] = []
@@ -505,6 +562,7 @@ def improvement_preview(
             raise DomainError("IMPROVEMENT_UNSUPPORTED", "비교할 수 있는 구성 후보가 없어요", status_code=422)
         plan = {
             "evaluation_id": eid,
+            "source_version_id": v.id,
             "dataset_id": d.id,
             "snapshot_id": ev.snapshot_id,
             "k": ev.k,
@@ -580,6 +638,7 @@ def improvement_preview(
                 continue
             plan = {
                 "evaluation_id": eid,
+                "source_version_id": v.id,
                 "dataset_id": d.id,
                 "snapshot_id": ev.snapshot_id,
                 "k": ev.k,
@@ -677,7 +736,7 @@ def improvement_submit(
         for j in s.scalars(select(Job).where(Job.project_id == pid)):
             if j.params.get("approved_plan_hash") == plan_hash:
                 return {"experiment_id": j.params["experiment_id"], "job_id": j.id}
-    if strategy == "chunking":
+    if plan["strategy"] == "chunking":
         return _submit_chunk_compare(s, pid, plan)
     return prepare_experiment(
         s,
@@ -697,6 +756,7 @@ def improvement_submit(
         mode=plan["mode"],
         approval=plan["approval"],
         approved_plan_hash=plan["plan_hash"],
+        source_version_id=plan["source_version_id"],
     )
 
 
@@ -791,4 +851,5 @@ def chunk_compare_job(ctx: jobs.JobContext) -> None:
             snapshot_variants=ids,
             approval=plan["approval"],
             approved_plan_hash=plan["plan_hash"],
+            source_version_id=plan["source_version_id"],
         )
