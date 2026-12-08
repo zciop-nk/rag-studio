@@ -240,3 +240,22 @@ def test_export_context_history_matches_studio(client: TestClient, app):
     )
     assert out.returncode == 0, out.stderr[-2000:]
     assert json.loads(out.stdout.strip().splitlines()[-1]) == ranking
+
+
+def test_export_excludes_holdout_and_normalized_copies(client: TestClient, app):
+    from sqlalchemy import select
+
+    from rag_studio.storage.models_data import EvalCaseRow
+
+    pid, _, _ = ready(client, app)
+    with app.state.db.session() as s:
+        rows = list(s.scalars(select(EvalCaseRow).where(EvalCaseRow.project_id == pid).order_by(EvalCaseRow.seq)))
+        rows[0].question = "Final  secret QUESTION"
+        rows[0].split = "test"
+        rows[1].question = " final secret question "
+        rows[1].split = "dev"
+        rows[2].source_split = "test"
+        s.flush()
+        fixtures = xsvc._fixture_questions(s, pid)
+        assert rows[0].question not in fixtures and rows[1].question not in fixtures and rows[2].question not in fixtures
+        assert fixtures
