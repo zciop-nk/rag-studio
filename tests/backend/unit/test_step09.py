@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -356,3 +357,60 @@ def test_rubric_original_import_and_external_result(app):
     assert data["answer"] == {"eligible": 1, "scored": 1, "value": 0.5}
     assert data["evidence"]["value"] is None and not data["organizer_verified"]
     assert client.post(url, json={"answer_weight": 70, "evidence_weight": 30}).json()["data"]["weighted_proxy"] is None
+
+
+@pytest.mark.parametrize("strategy", ["grid", "bayesian"])
+def test_cross_optimization_uses_installed_model_and_blocks_missing(app, monkeypatch, strategy):
+    client = TestClient(app)
+    base, _, did = setup(client, app)
+    raw = plsvc.guided_template("hash")
+    raw["nodes"].append({"id": "cross", "type": "rerank.cross", "params": {"prefix": 2, "weight": 1}})
+    raw["lanes"]["online"].append("cross")
+    raw["edges"] += [["q", "cross"], ["fuse", "cross"]]
+    assert client.put(f"{base}/pipelines/default/draft", json=raw).is_success
+    version = client.post(f"{base}/pipelines/default/versions", json={})
+    assert version.is_success, version.text
+    body = {
+        "dataset_id": did,
+        "version_id": version.json()["data"]["id"],
+        "space": [{"node_id": "fuse", "parameter": "top", "values": [2, 5]}],
+        "strategy": strategy,
+    }
+    monkeypatch.setattr(plsvc, "cross_available", lambda: False)
+    assert client.post(f"{base}/optimizations:preview", json=body).status_code == 409
+    assert client.post(f"{base}/optimizations", json=body).status_code == 409
+    calls = []
+
+    class FakeCross:
+        REVISION = "fixture"
+
+        def scores(self, question, passages):
+            calls.append((question, len(passages)))
+            return [float(i) for i in range(len(passages))]
+
+    real_root = os.environ.get("RAG_STUDIO_TEST_CROSS_ROOT")
+    if real_root:
+        plsvc.configure_models(Path(real_root))
+        monkeypatch.undo()
+        assert plsvc.cross_available(), "pinned local model not installed or invalid"
+        model = plsvc.cross_factory()
+
+        class RealCross:
+            REVISION = model.REVISION
+
+            def scores(self, question, passages):
+                calls.append((question, len(passages)))
+                return model.scores(question, passages)
+
+        monkeypatch.setattr(plsvc, "cross_factory", lambda: RealCross())
+    else:
+        monkeypatch.setattr(plsvc, "cross_available", lambda: True)
+        monkeypatch.setattr(plsvc, "cross_factory", lambda: FakeCross())
+    response = client.post(f"{base}/optimizations", json=body)
+    assert response.status_code == 202, response.text
+    oid = response.json()["data"]["id"]
+    jobs.run_pending(app.state.db, app.state.files)
+    result = client.get(f"{base}/optimizations/{oid}").json()["data"]
+    assert result["status"] == "succeeded", result
+    assert len(calls) == result["executed_case_runs"] > 0
+    assert all(c["metric"]["failed"] == 0 for c in result["candidates"])
