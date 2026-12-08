@@ -29,6 +29,9 @@ def _condition(ev: EvaluationRow) -> dict[str, Any]:
         "case_digest": ev.preflight.get("case_input_sha256"),
         "conversation": ev.preflight.get("conversation", {}),
         "timeout_s": ev.limits.get("timeout_s"),
+        "max_cost": ev.limits.get("max_cost"),
+        "cache": bool(ev.preflight.get("conditions", {}).get("execution_cache")),
+        "persistent_cache": bool(ev.preflight.get("conditions", {}).get("execution_cache_persistent")),
     }
 
 
@@ -37,6 +40,8 @@ def _values(s: Session, ev: EvaluationRow) -> dict[str, dict]:
     rows = evaluations.results_of(s, ev.id)
     if job is None or job.status != "succeeded" or len(rows) != len(ev.case_ids):
         raise DomainError("CYCLE_INCOMPLETE", "전체 성공 평가가 필요해요", status_code=409)
+    if {row.case_id for row in rows} != set(ev.case_ids) or len(set(ev.case_ids)) != len(ev.case_ids):
+        raise DomainError("CYCLE_INCOMPLETE", "기준 문항 집합이 일치하지 않아요", status_code=409)
     return {row.case_id: {m: row.values.get(m) for m in ev.metrics} for row in rows}
 
 
@@ -99,14 +104,14 @@ def start(s: Session, pid: str, eid: str, max_rounds: int, max_evaluations: int,
         or ev.split != "dev"
         or not ev.snapshot_id
         or not condition["case_digest"]
+        or condition["cache"]
+        or condition["persistent_cache"]
         or ev.metric_def_version != M.METRIC_DEF_VERSION
         or ev.preflight.get("conditions", {}).get("external")
         or not datasets.get_dataset(s, pid, ev.dataset_id).frozen
         or not set(M.RETRIEVAL_METRICS).issubset(ev.metrics)
     ):
-        raise DomainError(
-            "CYCLE_UNSUPPORTED", "잠긴 내부 DEV 검색 평가 및 전체 검색 지표가 필요해요", status_code=422
-        )
+        raise DomainError("CYCLE_UNSUPPORTED", "잠긴 내부 DEV 검색 평가 및 전체 검색 지표가 필요해요", status_code=422)
     _values(s, ev)
     version = s.get(PipelineVersion, ev.target)
     if version is None or pipelines.get_pipeline(s, pid).active_version_id != version.id:
@@ -114,7 +119,12 @@ def start(s: Session, pid: str, eid: str, max_rounds: int, max_evaluations: int,
     for job in s.scalars(select(Job).where(Job.project_id == pid, Job.kind == "learning.cycle_step")):
         state = job.params.get("cycle")
         if state and state["status"] == "running":
-            if state["origin"] == eid:
+            if (
+                state["origin"] == eid
+                and state["max_rounds"] == max_rounds
+                and state["max_evaluations"] == max_evaluations
+                and state["max_p95_ms"] == max_p95_ms
+            ):
                 return status(s, pid, job.id)
             raise DomainError("CYCLE_BUSY", "프로젝트의 기존 개선 실행을 먼저 종료하세요", status_code=409)
     root = jobs.submit(s, pid, "learning.cycle_step", {"phase": "plan"})
@@ -144,9 +154,9 @@ def status(s: Session, pid: str, root_id: str) -> dict[str, Any]:
     root = _root(s, pid, root_id)
     state = copy.deepcopy(root.params["cycle"])
     step = s.get(Job, state["pending_step"]) if state.get("pending_step") else None
-    if state["status"] == "running" and step is not None and step.status in jobs.TERMINAL:
-        state["status"] = "interrupted" if step.status == "interrupted" else "blocked"
-        state["reason"] = (step.error or {}).get("message", step.status)
+    if state["status"] == "running" and (step is None or step.status in jobs.TERMINAL):
+        state["status"] = "interrupted" if step is not None and step.status == "interrupted" else "blocked"
+        state["reason"] = (step.error or {}).get("message", step.status) if step is not None else "제어 작업 누락"
     return {"id": root.id, **state}
 
 
@@ -256,9 +266,7 @@ def _plan(s: Session, root: Job, state: dict[str, Any], current: EvaluationRow) 
     _enqueue(s, root, state, "select")
 
 
-def _select(
-    s: Session, root: Job, state: dict[str, Any], origin: EvaluationRow, current: EvaluationRow
-) -> None:
+def _select(s: Session, root: Job, state: dict[str, Any], origin: EvaluationRow, current: EvaluationRow) -> None:
     compare = jobs.get_job(s, state["compare_job_id"], root.project_id)
     candidates = experiments.candidates_of(s, state["experiment_id"])
     if compare.status != "succeeded" or {c.version_id for c in candidates} != set(state["expected_versions"]):
@@ -272,7 +280,16 @@ def _select(
         ev = evaluations.get_evaluation(s, root.project_id, cand.evaluation_id)
         if _condition(ev) != state["condition"]:
             raise DomainError("CONDITION_MISMATCH", "후보 평가 조건이 달라요", status_code=409)
-        values = _values(s, ev)
+        try:
+            values = _values(s, ev)
+        except DomainError:
+            if cand.label == "A":
+                _finish(root, state, "기준 A 재실행 실패")
+                return
+            reports.append(
+                {"evaluation_id": ev.id, "version_id": cand.version_id, "accepted": False, "reason": "후보 평가 미완료"}
+            )
+            continue
         if cand.label == "A":
             if values != previous:
                 _finish(root, state, "동일 기준 재실행 결과 불일치")

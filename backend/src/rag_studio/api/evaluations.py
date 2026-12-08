@@ -133,9 +133,7 @@ def cycle_start(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
     except (ValueError, TypeError) as exc:
         raise DomainError("CYCLE_LIMIT_INVALID", "지연 상한은 숫자예요", status_code=422) from exc
     return {
-        "data": improvement_cycle.start(
-            s, pid, eid, body.get("max_rounds", 2), body.get("max_evaluations", 12), p95
-        )
+        "data": improvement_cycle.start(s, pid, eid, body.get("max_rounds", 2), body.get("max_evaluations", 12), p95)
     }
 
 

@@ -954,7 +954,9 @@ def test_cycle_requires_full_locked_dev_and_never_activates(client: TestClient, 
     response = client.post(path, json={"confirmed": True, "max_rounds": 1, "max_evaluations": 4})
     assert response.status_code == 202, response.text
     first = response.json()["data"]
-    assert client.post(path, json={"confirmed": True}).json()["data"]["id"] == first["id"]
+    assert client.post(path, json={"confirmed": True}).status_code == 409
+    duplicate = client.post(path, json={"confirmed": True, "max_rounds": 1, "max_evaluations": 4})
+    assert duplicate.json()["data"]["id"] == first["id"]
     drain(app)
     result = client.get(path).json()["data"]
     assert result["status"] == "completed", result
