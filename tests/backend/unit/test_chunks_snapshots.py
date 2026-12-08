@@ -20,13 +20,13 @@ LONG = ("직원은 매년 15일의 연차 유급휴가를 받는다. " * 40).str
 
 
 def spans_of(res) -> list[BlockSpan]:
-    return [BlockSpan(b.char_start, b.char_end, b.page) for b in res.blocks]
+    return [BlockSpan(b.char_start, b.char_end, b.page, b.kind) for b in res.blocks]
 
 
 # ---------------------------------------------------------------- 청킹
 
 
-@pytest.mark.parametrize("method", ["paragraph", "fixed"])
+@pytest.mark.parametrize("method", ["paragraph", "fixed", "structure"])
 def test_chunks_roundtrip_and_size(method: str):
     md = ("# 휴가\n" + "\n\n".join(f"제{i}조 {LONG[: 50 + i * 37]}" for i in range(12))).encode()
     res = parse("md", md)
@@ -249,3 +249,25 @@ def test_snapshot_provenance_detects_changed_page_without_text_change(client: Te
     response = client.post(f"/api/v1/projects/{pid}:backup")
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "ARCHIVE_CONTENT"
+
+
+def test_structure_separates_sections_and_records():
+    result = parse("md", "# 현행 규정\n신고 조건 A.\n\n# 폐기 규정\n신고 조건 B.".encode())
+    old = chunk(result.text, spans_of(result), ChunkConfig(max_chars=800))
+    new = chunk(result.text, spans_of(result), ChunkConfig(method="structure", max_chars=800))
+    assert len(old) == 1
+    assert [c.text for c in new] == ["현행 규정\n\n신고 조건 A.", "폐기 규정\n\n신고 조건 B."]
+    table = parse("csv", b"code,limit\nA,10\nB,20\n")
+    rows = chunk(table.text, spans_of(table), ChunkConfig(method="structure"))
+    assert [c.text for c in rows] == ["code: A | limit: 10", "code: B | limit: 20"]
+    assert all(table.text[c.char_start : c.char_end] == c.text for c in rows)
+
+
+def test_structure_snapshot_does_not_change_baseline(client: TestClient, app):
+    pid = setup_project(client, app, ("rules.md", b"# A\nRule one.\n\n# B\nRule two."))
+    old = snapshot(client, app, pid)
+    new = snapshot(client, app, pid, chunk_config={"method": "structure"})
+    assert old["chunk_count"] == 1 and new["chunk_count"] == 2
+    assert old["chunk_config_hash"] != new["chunk_config_hash"]
+    assert old["revision_ids"] == new["revision_ids"]
+    assert client.get(f"/api/v1/projects/{pid}/snapshots/{old['id']}").json()["data"]["content_hash"] == old["content_hash"]

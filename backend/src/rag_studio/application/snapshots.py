@@ -191,7 +191,10 @@ def ensure_chunks(s: Session, files: FileStore, rev: DocumentRevision, cfg: Chun
         ):
             raise DomainError("SOURCE_INTEGRITY", "청크의 원문 위치가 달라요. 새 리비전을 만드세요", status_code=409)
         return n
-    spans = [BlockSpan(b["locator"]["char_start"], b["locator"]["char_end"], b.get("page")) for b in blocks]
+    spans = [
+        BlockSpan(b["locator"]["char_start"], b["locator"]["char_end"], b.get("page"), b.get("kind", "text"))
+        for b in blocks
+    ]
     for c in chunk(text, spans, cfg):
         s.add(
             Chunk(

@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-Method = Literal["paragraph", "fixed"]
+Method = Literal["paragraph", "fixed", "structure"]
 SENTENCE_END = re.compile(r"(?<=[.!?。])\s+|\n")  # '다.'·'요.'도 마침표로 끝나 함께 잡힌다
 
 
@@ -27,6 +27,8 @@ class ChunkConfig:
     respect_pages: bool = True  # 쪽 경계에서 청크를 끊는다(PDF)
 
     def __post_init__(self) -> None:
+        if self.method not in ("paragraph", "fixed", "structure"):
+            raise ValueError("지원하지 않는 청킹 방식이에요")
         if self.max_chars < 50:
             raise ValueError("max_chars는 50 이상이어야 해요")
         if not 0 <= self.overlap_chars <= self.max_chars // 2:
@@ -44,6 +46,7 @@ class BlockSpan:
     char_start: int
     char_end: int
     page: int | None = None
+    kind: str = "text"
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,8 @@ def chunk(text: str, blocks: Sequence[BlockSpan], cfg: ChunkConfig) -> list[Chun
         groups = [(0, len(text), None)] if not cfg.respect_pages else _page_groups(blocks)
         for s, e, p in groups:
             spans += [(a, b, p) for a, b in _split_long(text, s, e, cfg)]
+    elif cfg.method == "structure":
+        spans = _structure_spans(text, blocks, cfg)
     else:
         cur: list[BlockSpan] = []
 
@@ -132,3 +137,37 @@ def _page_groups(blocks: Sequence[BlockSpan]) -> list[tuple[int, int, int | None
         else:
             groups.append((b.char_start, b.char_end, b.page))
     return groups
+
+
+def _structure_spans(text: str, blocks: Sequence[BlockSpan], cfg: ChunkConfig) -> list[tuple[int, int, int | None]]:
+    """Keep section boundaries and structured records distinct without rewriting source offsets."""
+    spans: list[tuple[int, int, int | None]] = []
+    group: list[BlockSpan] = []
+    atomic = {"table_row", "record"}
+
+    def flush() -> None:
+        if not group:
+            return
+        start, end, page = group[0].char_start, group[-1].char_end, group[0].page
+        if end - start <= cfg.max_chars:
+            spans.append((start, end, page))
+        else:
+            spans.extend((a, b, page) for a, b in _split_long(text, start, end, cfg))
+        group.clear()
+
+    for block in blocks:
+        if group:
+            same_page = not cfg.respect_pages or block.page == group[0].page
+            new_section = block.kind == "heading"
+            if (
+                not same_page
+                or new_section
+                or block.kind in atomic
+                or block.char_end - group[0].char_start > cfg.max_chars
+            ):
+                flush()
+        group.append(block)
+        if block.kind in atomic:
+            flush()
+    flush()
+    return spans
