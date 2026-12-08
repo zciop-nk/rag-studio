@@ -161,10 +161,11 @@ def composite_metrics(summary: dict[str, Any], weights: dict[str, float]) -> dic
             and part.get("unsupported", 0) == 0
             and part.get("n") == summary["total"]
         )
-        if not usable:
+        contribution = weight * float(score) if usable and isinstance(score, (float, int)) else None
+        if contribution is None:
             complete = False
         else:
-            value += weight * score
+            value += contribution
         components.append(
             {
                 "metric": metric,
@@ -175,7 +176,7 @@ def composite_metrics(summary: dict[str, Any], weights: dict[str, float]) -> dic
                 "excluded": part.get("excluded", 0),
                 "unsupported": part.get("unsupported", 0),
                 "is_estimate": bool(part.get("is_estimate")),
-                "contribution": weight * score if usable else None,
+                "contribution": contribution,
             }
         )
     return {
