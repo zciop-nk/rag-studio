@@ -1,4 +1,4 @@
-"""Bounded lexical coverage correction. Coverage is a diagnostic proxy, not correctness."""
+"""Bounded missing-candidate recovery. Never displace an existing retrieval rank."""
 
 from __future__ import annotations
 
@@ -40,6 +40,8 @@ def retry(
     }
     if not terms or ratio >= threshold:
         return initial, detail
+    if len(initial) >= k:
+        return initial, {**detail, "reason": "full_prefix_protected"}
     missing = sorted(
         (t for t in terms - before if t in index.postings),
         key=lambda t: (-index.idf(t), t),
@@ -48,9 +50,8 @@ def retry(
     if not alternative or set(tok(alternative)) == set(tok(question)):
         return initial, {**detail, "reason": "no_distinct_query"}
     extra = search(alternative)
-    combined = rrf([[cid for cid, _ in initial], [cid for cid, _ in extra]])[:k]
-    alternate = rrf([[cid for cid, _ in extra]])[:k]
-    best = max((combined, alternate), key=lambda rows: len(covered(rows)))
+    ids = list(dict.fromkeys([cid for cid, _ in initial] + [cid for cid, _ in extra]))[:k]
+    best = rrf([ids])[:k]
     gain = len(covered(best))
     accepted = gain > len(before)
     return (best if accepted else initial), {

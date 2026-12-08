@@ -221,7 +221,7 @@ REGISTRY: dict[str, NodeType] = {
             "retrieve.corrective",
             "online",
             "Corrective BM25 (실험적)",
-            "핵심어 커버리지 부족 시 한 번 재검색하고 커버리지가 실제 높아진 후보만 선택",
+            "후보와 핵심어가 부족하면 한 번 재검색하고 기존 순위를 유지하며 보충",
             CorrectiveP,
             ("query", "bm25_index"),
             "candidates",

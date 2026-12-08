@@ -474,3 +474,24 @@ def test_corrective_retrieval_retries_only_for_coverage_gain():
     none, _, notes = engine.run_online(corrected, art, "unknown")
     assert not none
     assert not next(n for n in notes if n["kind"] == "corrective")["attempted"]
+
+
+def test_corrective_does_not_displace_full_candidate_prefix():
+    from rag_studio.runtime import corrective
+    from rag_studio.runtime.bm25 import BM25Index
+    from rag_studio.runtime.tokenize import get_tokenizer
+
+    idx = BM25Index.build(["a", "b"], ["alpha", "beta"], get_tokenizer("char_bigram"))
+    baseline = [("a", 1.0)]
+    calls = []
+
+    def search(question: str) -> list[tuple[str, float]]:
+        calls.append(question)
+        return [("b", 1.0)]
+
+    got, notes = corrective.retry(idx, "alpha beta", baseline, search, 1, 1, 1.0)
+    assert got == baseline and not calls
+    assert notes["reason"] == "full_prefix_protected"
+    got, notes = corrective.retry(idx, "alpha beta", baseline, search, 2, 2, 1.0)
+    assert [cid for cid, _ in got] == ["a", "b"]
+    assert notes["accepted"] and len(calls) == 1
