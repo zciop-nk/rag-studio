@@ -115,6 +115,20 @@ def get_embedder(name: str, **kw: Any) -> Embedder:
     raise ValueError(f"알 수 없는 임베더: {name}")
 
 
+def exact_top_k(
+    ids: Sequence[str], sims: np.ndarray, k: int, allowed: set[str] | None = None
+) -> list[tuple[str, float]]:
+    """Exact cosine ranking; preserve original row order for equal scores."""
+    if sims.ndim != 1 or len(sims) != len(ids) or not np.isfinite(sims).all():
+        raise ValueError("invalid similarity scores")
+    indices = np.arange(len(ids))
+    if allowed is not None:
+        indices = indices[np.fromiter((cid in allowed for cid in ids), dtype=bool, count=len(ids))]
+    # NumPy stable sorting preserves the original Python (score descending, row ascending) semantics.
+    order = indices[np.argsort(-sims[indices], kind="stable")][:k]
+    return [(ids[int(i)], float(sims[i])) for i in order]
+
+
 @dataclass
 class VectorIndex:
     model_id: str
@@ -146,9 +160,7 @@ class VectorIndex:
             return []
         q = embedder.embed([query], kind="query")[0]
         sims = self.matrix @ q
-        order = sorted(range(len(self.ids)), key=lambda i: (-float(sims[i]), i))
-        out = [(self.ids[i], float(sims[i])) for i in order if allowed is None or self.ids[i] in allowed]
-        return out[:k]
+        return exact_top_k(self.ids, sims, k, allowed)
 
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)

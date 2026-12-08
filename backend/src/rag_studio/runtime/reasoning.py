@@ -10,7 +10,29 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 FOLLOWUP = re.compile(r"^(?:그럼|그러면|그렇다면|그건|그것|그 경우|해당|이 경우|이것|그리고)\b")
-RESET = re.compile(r"^(?:다른 질문|새 주제|별개로|이제 다른|주제를 바꿔)")
+RESET = re.compile(r"^(?:다른 질문|새 주제|별개로|이제 다른|주제를 바꿔|new topic\b|different question\b)", re.I)
+FOLLOWUP_EN = re.compile(
+    r"^(?:what about (?:it|that|this|them|those)\b|(?:and|then)\s+(?:what|how|when|where|why)\b"
+    r"|(?:what|how|when|where|why)\b.{0,60}\b(?:it|that|they|them|those)\b)",
+    re.I,
+)
+REL_EN = re.compile(r"\b(?:last year|this year|next year|last month|this month|next month|yesterday|today|tomorrow)\b", re.I)
+REL_TRANSLATION = {
+    "last year": "작년",
+    "this year": "올해",
+    "next year": "내년",
+    "last month": "지난달",
+    "this month": "이번달",
+    "next month": "다음달",
+    "yesterday": "어제",
+    "today": "오늘",
+    "tomorrow": "내일",
+}
+
+
+def is_followup(question: str) -> bool:
+    return bool(FOLLOWUP.match(question) or FOLLOWUP_EN.match(question))
+
 ABS = re.compile(r"(?<!\d)(\d{4})년(?:\s*(\d{1,2})월(?:\s*(\d{1,2})일)?)?")
 ISO = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 REL = re.compile(r"작년|지난해|올해|금년|내년|지난\s*달|이번\s*달|다음\s*달|어제|오늘|내일")
@@ -42,10 +64,10 @@ class Validity(BaseModel):
 def rewrite(question: str, history: list[str], limit: int) -> tuple[str, dict[str, Any]]:
     q = question.strip()
     prior = [h.strip() for h in history[-limit:] if h.strip()]
-    if not prior or RESET.match(q) or not FOLLOWUP.match(q):
+    if not prior or RESET.match(q) or not is_followup(q):
         return q, {"selected": [], "reset": bool(prior), "reason": "독립 질문 또는 이력 없음"}
     for i in range(len(prior) - 1, -1, -1):
-        if RESET.match(prior[i]) or not FOLLOWUP.match(prior[i]):
+        if RESET.match(prior[i]) or not is_followup(prior[i]):
             prior = prior[i:]
             break
     return " ".join([*prior, q]), {"selected": prior, "reset": False, "reason": "명시적 후속 질문"}
@@ -67,14 +89,14 @@ def _month(year: int, month: int) -> tuple[date, date]:
 
 
 def has_time(question: str) -> bool:
-    return bool(ISO.search(question) or ABS.search(question) or REL.search(question))
+    return bool(ISO.search(question) or ABS.search(question) or REL.search(question) or REL_EN.search(question))
 
 
 def temporal(question: str, reference: date | None) -> tuple[date, date] | None:
     """기준일은 명시 입력만 사용하며 복수 기간은 추측하지 않는다."""
     iso = list(ISO.finditer(question))
     absolute = list(ABS.finditer(question))
-    relative = list(REL.finditer(question))
+    relative = list(REL.finditer(question)) + list(REL_EN.finditer(question))
     if len(iso) + len(absolute) + len(relative) != 1:
         return None
     try:
@@ -90,7 +112,8 @@ def temporal(question: str, reference: date | None) -> tuple[date, date] | None:
             return _month(y, int(month)) if month else (date(y, 1, 1), date(y, 12, 31))
         if reference is None:
             return None
-        token = re.sub(r"\s", "", relative[0].group())
+        raw = relative[0].group().lower()
+        token = REL_TRANSLATION.get(raw, re.sub(r"\s", "", raw))
         if token in ("어제", "오늘", "내일"):
             d = reference + timedelta(days={"어제": -1, "오늘": 0, "내일": 1}[token])
             return d, d

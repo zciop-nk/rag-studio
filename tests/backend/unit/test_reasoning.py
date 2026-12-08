@@ -390,3 +390,36 @@ def test_numeric_conflict_requires_comparable_explicit_facts(value, unit, key, s
     }
     overlaps = reasoning.conflicts(["a", "b"], rules, None)
     assert bool(reasoning.numeric_conflicts(overlaps, rules)) is expected
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("last year policy", ("2023-01-01", "2023-12-31")),
+        ("this month policy", ("2024-03-01", "2024-03-31")),
+        ("yesterday policy", ("2024-02-29", "2024-02-29")),
+        ("next month policy", ("2024-04-01", "2024-04-30")),
+        ("last year and this year", None),
+        ("today and 올해", None),
+    ],
+)
+def test_english_temporal(question, expected):
+    period = reasoning.temporal(question, REFERENCE)
+    assert (tuple(d.isoformat() for d in period) if period else None) == expected
+
+
+def test_english_context_real_graph():
+    corpus = [engine.ChunkRecord("leave", "annual leave entitlement"), engine.ChunkRecord("other", "travel expenses")]
+    plain, context = spec(), spec(middle="query.context")
+    art = engine.build_offline(plain, corpus)
+    question = "And how much?"
+    before, _, _ = engine.run_online(plain, art, question, history=["annual leave entitlement"])
+    after, _, notes = engine.run_online(context, art, question, history=["annual leave entitlement"])
+    assert "leave" not in {c.chunk_id for c in before}
+    assert after[0].chunk_id == "leave"
+    assert notes[0]["selected"] == ["annual leave entitlement"]
+    assert reasoning.rewrite("New topic: travel", ["annual leave"], 2)[0] == "New topic: travel"
+    assert reasoning.rewrite("How much is the travel allowance?", ["annual leave"], 2)[0] == (
+        "How much is the travel allowance?"
+    )
+    assert reasoning.temporal("today", None) is None
