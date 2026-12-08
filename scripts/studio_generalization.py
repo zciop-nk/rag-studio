@@ -61,6 +61,7 @@ def download(name: str, dest: Path) -> str:
 
 def load_archive(path: Path, name: str, split: str) -> tuple[list[engine.ChunkRecord], dict, dict]:
     with zipfile.ZipFile(path) as archive:
+
         def member(filename: str) -> str:
             info = archive.getinfo(f"{name}/{filename}")
             if info.file_size > 128 * 1024 * 1024:
@@ -219,6 +220,7 @@ def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, spli
         upgrade(url)
         app = create_app(Settings(data_dir=root / "data", database_url=url, static_dir=root, run_worker=False))
         with TestClient(app) as client:
+
             def data(method: str, path: str, **kwargs: Any) -> Any:
                 response = client.request(method, "/api/v1" + path, **kwargs)
                 if not response.is_success:
@@ -275,7 +277,13 @@ def api_smoke(corpus: list[engine.ChunkRecord], queries: dict, qrels: dict, spli
                 versions.append(data("POST", base + "/pipelines/default/versions", json={})["id"])
             evals = []
             for version in versions:
-                config = {"dataset_id": did, "split": split, "version_id": version, "k": 5, "metrics": ["recall", "ndcg"]}
+                config = {
+                    "dataset_id": did,
+                    "split": split,
+                    "version_id": version,
+                    "k": 5,
+                    "metrics": ["recall", "ndcg"],
+                }
                 pending = data("POST", base + "/evaluations", json=config)
                 drain()
                 result = data("GET", f"{base}/evaluations/{pending['evaluation_id']}")
