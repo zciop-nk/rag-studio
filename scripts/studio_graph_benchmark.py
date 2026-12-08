@@ -125,9 +125,7 @@ def score_run(
             "ndcg_at_10": float(scores.get(qid, {}).get("ndcg_cut_10", 0.0)),
             "latency_ms": trace["latency_ms"],
             "gold_ranks": {
-                doc: {
-                    stage: (ranked.index(doc) + 1 if doc in ranked else None) for stage, ranked in stages.items()
-                }
+                doc: {stage: (ranked.index(doc) + 1 if doc in ranked else None) for stage, ranked in stages.items()}
                 for doc in gold
             },
             "final_top10": trace["final"][:10],
