@@ -13,8 +13,8 @@ import hashlib
 import io
 import json
 import math
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -26,7 +26,7 @@ from ..runtime import answer_metrics, diagnose, judge, llm
 from ..runtime import metrics as M
 from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import params_of
-from ..storage.files import LocalFileStore
+from ..storage.files import LocalFileStore, StorageError
 from ..storage.models_data import (
     CaseResultRow,
     Chunk,
@@ -681,6 +681,7 @@ def _run(ctx: jobs.JobContext) -> None:
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]
+        persistent = bool(ev.preflight.get("conditions", {}).get("execution_cache_persistent"))
         cache = (
             ExecutionCache()
             if ev.preflight.get("conditions", {}).get("execution_cache")
@@ -690,19 +691,19 @@ def _run(ctx: jobs.JobContext) -> None:
         )
     disk = None
     revision = ""
-    if cache is not None and ev.preflight.get("conditions", {}).get("execution_cache_persistent"):
+    if cache is not None and persistent:
         if isinstance(ctx.files, LocalFileStore):
             disk = ctx.files
-            runtime = Path(__file__).resolve().parents[1] / "runtime"
-            digest = hashlib.sha256()
-            for path in sorted(runtime.glob("*.py")):
-                digest.update(path.name.encode())
-                digest.update(hashlib.sha256(path.read_bytes()).digest())
-            revision = digest.hexdigest()
             try:
+                runtime = Path(__file__).resolve().parents[1] / "runtime"
+                digest = hashlib.sha256()
+                for path in sorted(runtime.glob("*.py")):
+                    digest.update(path.name.encode())
+                    digest.update(hashlib.sha256(path.read_bytes()).digest())
+                revision = digest.hexdigest()
                 count = cache.restore_search(disk.get(ctx.project_id, "cache/search-v1.json"), revision)
                 ctx.event("log", f"이전 작업 검색 캐시 {count}개 복원")
-            except (OSError, ValueError):
+            except (OSError, ValueError, StorageError):
                 pass
     if done:
         ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
@@ -729,10 +730,10 @@ def _run(ctx: jobs.JobContext) -> None:
         executed = _finish(ctx, eid)
         raise jobs.PolicyStopped(e, completed=executed > 0) from e
     finally:
-        if disk is not None and cache is not None:
+        if disk is not None and cache is not None and revision:
             try:
                 disk.put(ctx.project_id, "cache/search-v1.json", cache.dump_search(revision))
-            except (OSError, ValueError):
+            except (OSError, ValueError, StorageError):
                 ctx.event("log", "검색 캐시 저장 실패 — 평가 결과에는 영향 없음")
     _finish(ctx, eid)
     ctx.event("log", "평가 완료")

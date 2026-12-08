@@ -86,6 +86,7 @@ jobs:
           name: real-ollama-smoke
           path: |
             dist/real-ollama.json
+            dist/real-ollama-quality.json
             dist/ollama-model-manifest.json
       - if: always()
         run: docker logs rs-ollama || true
