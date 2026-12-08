@@ -164,8 +164,7 @@ def main():
             write(args.out / "details.json", results)
             print(f"{cohort} {len(results['grounded'])}/24", flush=True)
     results["recover_missing"] = [
-        generation_recovery.replay(a, b)
-        for a, b in zip(results["grounded"], results["structured"], strict=True)
+        generation_recovery.replay(a, b) for a, b in zip(results["grounded"], results["structured"], strict=True)
     ]
     write(args.out / "details.json", results)
     report["recovery"] = {
