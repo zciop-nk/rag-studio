@@ -160,9 +160,7 @@ def run_query(
                 )
                 res = gen.GenResult(**cached)
             else:
-                res = gen.extractive(
-                    rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate
-                )
+                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
         else:
             prov = budget.provider(s, p.provider_id)
             msgs = gen.build_messages(rewritten, evidence, p.prompt_profile)

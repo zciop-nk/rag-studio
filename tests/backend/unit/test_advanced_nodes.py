@@ -14,6 +14,7 @@ from rag_studio.application import pipelines as svc
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
 from rag_studio.runtime.dense import HashEmbedder
+from rag_studio.runtime.fusion import rrf
 from rag_studio.runtime.nodes import validate_spec
 from rag_studio.runtime.sparse import SparseIndex
 from rag_studio.runtime.tokenize import WhitespaceTokenizer
@@ -162,3 +163,37 @@ def test_api_dry_run_reports_queries_and_expansions(client):
     assert out["expansions"] and all(len(g["context"]) >= 1 for g in out["expansions"])
     assert len(out["candidates"]) <= 5
     assert svc.node_types()  # 레지스트리 노출
+
+
+def test_weighted_rrf_is_opt_in_and_zero_branch_excluded():
+    lists = [["a", "c"], ["b", "c"]]
+    assert rrf(lists) == rrf(lists, weights=[1.0, 1.0])
+    assert [cid for cid, _ in rrf(lists, weights=[2.0, 0.0])] == ["a", "c"]
+    assert [cid for cid, _ in rrf(lists, weights=[0.0, 2.0])] == ["b", "c"]
+    assert rrf(lists, weights=[0.5, 1.5])[0][0] == "c"
+    for weights in ([0.0, 0.0], [-1.0, 2.0], [float("nan"), 1.0], [1.0]):
+        with pytest.raises(ValueError):
+            rrf(lists, weights=weights)
+
+
+def test_weighted_rrf_real_graph_and_invalid_branch_count():
+    raw = full_spec()
+    next(n for n in raw["nodes"] if n["id"] == "f")["params"]["dense_weight"] = 0.75
+    assert any(x["code"] == "FUSION_WEIGHT_INPUT" for x in validate_spec(PipelineSpec.model_validate(raw)))
+    remove = {"si", "sp", "rr", "pc", "qx"}
+    raw["nodes"] = [n for n in raw["nodes"] if n["id"] not in remove]
+    raw["edges"] = [edge for edge in raw["edges"] if not set(edge) & remove] + [["q", "b"], ["q", "d"]]
+    for lane in ("offline", "online"):
+        raw["lanes"][lane] = [nid for nid in raw["lanes"][lane] if nid not in remove]
+    spec = PipelineSpec.model_validate(raw)
+    assert not validate_spec(spec)
+    corpus = [
+        engine.ChunkRecord("a", "alpha bravo"),
+        engine.ChunkRecord("b", "beta delta"),
+        engine.ChunkRecord("c", "alpha beta"),
+    ]
+    art = engine.build_offline(spec, corpus, lambda _: HashEmbedder())
+    candidates, stages, _ = engine.run_online(spec, art, "alpha bravo", lambda _: HashEmbedder())
+    by_type = {stage.name.split(":")[1]: [c.chunk_id for c in stage.candidates] for stage in stages}
+    expected = rrf([by_type["retrieve.bm25"], by_type["retrieve.dense"]], weights=[0.5, 1.5])
+    assert [c.chunk_id for c in candidates] == [cid for cid, _ in expected]

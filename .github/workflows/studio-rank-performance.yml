@@ -1,0 +1,23 @@
+name: Studio exact vector ranking performance
+on:
+  pull_request:
+    paths:
+      - 'scripts/dense_rank_performance.py'
+      - 'backend/src/rag_studio/runtime/dense.py'
+      - '.github/workflows/studio-rank-performance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --no-sync python scripts/dense_rank_performance.py

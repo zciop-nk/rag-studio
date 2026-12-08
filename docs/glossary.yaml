@@ -810,6 +810,19 @@
       "param.rerank.lexical.lexical_weight"
     ]
   },
+  "dense_weight": {
+    "term": "의미 검색 비중",
+    "short": "BM25와 Dense의 직접 순위 결합에서 Dense의 상대 비중을 정해요. 0.5는 기존 동일 가중치예요.",
+    "analogy": "두 검색기의 순위표에 서로 다른 투표권 부여",
+    "when_to_change": "고유 용어와 의미 유사 질의에서 같은 DEV로 비교",
+    "related": [
+      "rrf",
+      "ndcg"
+    ],
+    "aliases": [
+      "param.fuse.rrf.dense_weight"
+    ]
+  },
   "deduplicate": {
     "term": "중복 문장 제거",
     "short": "동일 문장을 한 번만 답변에 넣어 제한된 문장 수를 낭비하지 않아요.",

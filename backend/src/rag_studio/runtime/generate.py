@@ -11,9 +11,9 @@
 from __future__ import annotations
 
 import re
-from html import escape
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from html import escape
 from typing import Any
 
 from .tokenize import get_tokenizer
@@ -111,7 +111,7 @@ SYSTEM = (
 
 
 GROUNDED_SYSTEM = (
-    SYSTEM
+    SYSTEM.replace("한국어로", "질문의 언어로")
     + "\n- 질문의 조건, 수치, 단위와 적용 시점을 먼저 확인한다."
     "\n- 여러 조건이면 각각의 근거를 확인하며, 근거가 없거나 상충하면 추측하지 않는다."
     "\n- 각 줄에 한 가지 주장과 그 주장을 뒷받침하는 번호만 쓴다. 서론과 제목은 생략한다."
@@ -119,14 +119,11 @@ GROUNDED_SYSTEM = (
 )
 
 
-def build_messages(
-    question: str, evidence: Sequence[EvidenceItem], profile: str = "legacy"
-) -> list[dict[str, str]]:
+def build_messages(question: str, evidence: Sequence[EvidenceItem], profile: str = "legacy") -> list[dict[str, str]]:
     if profile not in ("legacy", "grounded"):
         raise ValueError("unknown prompt profile")
     docs = "\n".join(
-        f'<document id="{i}">\n{escape(e.text, quote=False)}\n</document>'
-        for i, e in enumerate(evidence, start=1)
+        f'<document id="{i}">\n{escape(e.text, quote=False)}\n</document>' for i, e in enumerate(evidence, start=1)
     )
     user = f"문서:\n{docs}\n\n질문: {question}"
     return [

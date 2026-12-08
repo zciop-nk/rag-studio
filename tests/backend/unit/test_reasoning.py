@@ -390,3 +390,64 @@ def test_numeric_conflict_requires_comparable_explicit_facts(value, unit, key, s
     }
     overlaps = reasoning.conflicts(["a", "b"], rules, None)
     assert bool(reasoning.numeric_conflicts(overlaps, rules)) is expected
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("last year policy", ("2023-01-01", "2023-12-31")),
+        ("this month policy", ("2024-03-01", "2024-03-31")),
+        ("yesterday policy", ("2024-02-29", "2024-02-29")),
+        ("next month policy", ("2024-04-01", "2024-04-30")),
+        ("last year and this year", None),
+        ("today and 올해", None),
+    ],
+)
+def test_english_temporal(question, expected):
+    period = reasoning.temporal(question, REFERENCE)
+    assert (tuple(d.isoformat() for d in period) if period else None) == expected
+
+
+def test_english_context_real_graph():
+    corpus = [engine.ChunkRecord("leave", "annual leave entitlement"), engine.ChunkRecord("other", "travel expenses")]
+    plain, context = spec(), spec(middle="query.context")
+    art = engine.build_offline(plain, corpus)
+    question = "And how much?"
+    before, _, _ = engine.run_online(plain, art, question, history=["annual leave entitlement"])
+    after, _, notes = engine.run_online(context, art, question, history=["annual leave entitlement"])
+    assert "leave" not in {c.chunk_id for c in before}
+    assert after[0].chunk_id == "leave"
+    assert notes[0]["selected"] == ["annual leave entitlement"]
+    assert reasoning.rewrite("New topic: travel", ["annual leave"], 2)[0] == "New topic: travel"
+    assert reasoning.rewrite("How much is the travel allowance?", ["annual leave"], 2)[0] == (
+        "How much is the travel allowance?"
+    )
+    assert reasoning.temporal("today", None) is None
+
+
+def test_english_explicit_multihop_reference():
+    corpus = [
+        engine.ChunkRecord("start", "inverter fault. Reference: bearing policy."),
+        engine.ChunkRecord("target", "bearing policy inspection 500 hours"),
+    ]
+    plain, hop = spec(), spec("retrieve.multihop")
+    art = engine.build_offline(plain, corpus)
+    before, _, _ = engine.run_online(plain, art, "inverter fault")
+    after, _, notes = engine.run_online(hop, art, "inverter fault")
+    assert "target" not in {c.chunk_id for c in before}
+    assert "target" in {c.chunk_id for c in after}
+    assert len(notes[0]["steps"]) == 2
+
+
+def test_code_focused_retrieval_adds_bounded_query():
+    raw = spec("retrieve.adaptive").model_dump(mode="json")
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["focus_codes"] = True
+    pipeline = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(
+        pipeline,
+        [engine.ChunkRecord("a", "E-17 inverter overvoltage"), engine.ChunkRecord("b", "general inverter manual")],
+    )
+    _, _, notes = engine.run_online(pipeline, art, "what does E-17 mean in the inverter manual?")
+    steps = notes[0]["steps"]
+    assert len(steps) == 2
+    assert steps[1]["queries"] == ["E-17"]

@@ -5,15 +5,26 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 
-def rrf(ranked: Sequence[Sequence[str]], k: int = 60) -> list[tuple[str, float]]:
+def rrf(
+    ranked: Sequence[Sequence[str]], k: int = 60, *, weights: Sequence[float] | None = None
+) -> list[tuple[str, float]]:
     if k <= 0:
         raise ValueError("RRF k는 1 이상이어야 해요")
+    if weights is None:
+        weights = [1.0] * len(ranked)
+    if len(weights) != len(ranked) or any(not math.isfinite(w) or w < 0 for w in weights):
+        raise ValueError("RRF 가중치를 확인하세요")
+    if ranked and not any(weights):
+        raise ValueError("RRF 가중치 중 하나 이상이 양수여야 해요")
     score: dict[str, float] = {}
     best: dict[str, int] = {}
-    for lst in ranked:
+    for lst, weight in zip(ranked, weights, strict=True):
+        if weight == 0:
+            continue
         seen: set[str] = set()
         r = 0
         for doc in lst:
@@ -21,7 +32,7 @@ def rrf(ranked: Sequence[Sequence[str]], k: int = 60) -> list[tuple[str, float]]
                 continue
             seen.add(doc)
             r += 1
-            score[doc] = score.get(doc, 0.0) + 1.0 / (k + r)
+            score[doc] = score.get(doc, 0.0) + weight / (k + r)
             best[doc] = min(best.get(doc, r), r)
     return sorted(score.items(), key=lambda x: (-x[1], best[x[0]], x[0]))
 

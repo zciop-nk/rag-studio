@@ -215,11 +215,10 @@ def run_online(
                 focus = " ".join(codes[:3]) if p.focus_codes else ""
                 if focus or len(ranked[0]) < min(p.min_hits, p.k):
                     normalized = reasoning.normalize_retry(qs[0])
-                    proposed = (
-                        [focus]
-                        if focus
-                        else [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
-                    )
+                    if focus:
+                        proposed = [focus]
+                    else:
+                        proposed = [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
                     tokenizer = get_tokenizer(idx.tokenizer_name)
                     used = [set(tokenizer(q)) for q in qs]
                     extra = [q for q in proposed if set(tokenizer(q)) and set(tokenizer(q)) not in used][:1]
@@ -269,7 +268,11 @@ def run_online(
             stype[nid] = ScoreType.COSINE if len(qs) == 1 else ScoreType.RRF
         elif node.type == "fuse.rrf":
             ins = _producer(spec, nid, "candidates")
-            results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k)[: p.top]
+            weights = None
+            if p.dense_weight != 0.5:
+                types = {n.id: n.type for n in spec.nodes}
+                weights = [2 * (p.dense_weight if types[i] == "retrieve.dense" else 1 - p.dense_weight) for i in ins]
+            results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k, weights=weights)[: p.top]
             stype[nid] = ScoreType.RRF
         elif node.type == "rerank.lexical":
             src = _producer(spec, nid, "candidates")[0]
