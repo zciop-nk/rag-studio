@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from rag_studio.app import create_app
 from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
+from rag_studio.application.versions import impact
 from rag_studio.settings import Settings
 
 
@@ -155,3 +156,17 @@ def test_version_diff_and_restore_keeps_history(client: TestClient, app):
     assert {v["id"] for v in before} <= {v["id"] for v in after}
     other = client.post("/api/v1/projects", json={"name": "B"}).json()["data"]["id"]
     assert client.get(f"/api/v1/projects/{other}/pipelines/default/versions/{v1}/diff/{v2}").status_code == 404
+
+
+def test_change_impact_tracks_descendants_and_offline_changes():
+    base = plsvc.guided_template(embedder="hash")
+    narrow = copy.deepcopy(base)
+    next(n for n in narrow["nodes"] if n["id"] == "bm25")["params"]["k"] = 3
+    result = impact(base, narrow)
+    assert result["scope"] == "retrieval"
+    assert result["requires_index"] is False
+    assert {"bm25", "fuse"} <= set(result["affected_nodes"])
+    rebuilt = copy.deepcopy(base)
+    next(n for n in rebuilt["nodes"] if n["type"] == "index.bm25")["params"]["k1"] = 2.0
+    assert impact(base, rebuilt)["requires_index"] is True
+    assert impact(base, base)["scope"] == "unchanged"

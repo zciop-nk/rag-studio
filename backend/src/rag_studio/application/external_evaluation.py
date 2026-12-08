@@ -184,7 +184,13 @@ def _new_eval(s: Session, pid: str, did: str, split: str, k: int, target: str, c
         metrics=METRICS,
         metric_def_version=M.METRIC_DEF_VERSION,
         limits={"max_cost": None},
-        preflight={"conditions": conditions, "question_hashes": sorted(hashes), "external_config": config},
+        preflight={
+            "conditions": conditions,
+            "question_hashes": sorted(hashes),
+            "external_config": config,
+            "case_input_sha256": evaluations.case_digest(cases),
+            "case_input_hashes": {case.id: evaluations.case_input_hash(case) for case in cases},
+        },
         case_ids=[c.id for c in cases],
     )
     s.add(ev)
@@ -303,6 +309,7 @@ def _record(
             diagnosis={
                 "verdicts": [],
                 "hypotheses": hypotheses,
+                "evaluated_input": evaluations.case_input_snapshot(case),
             },
             latency_ms=latency,
         )
@@ -318,6 +325,10 @@ def _repeat_conditions(s: Session, pid: str, ev: EvaluationRow, repeat_of: str |
             or not prior.preflight.get("conditions", {}).get("external")
             or prior.dataset_id != ev.dataset_id
             or prior.case_ids != ev.case_ids
+            or (
+                prior.preflight.get("case_input_sha256") is not None
+                and prior.preflight["case_input_sha256"] != ev.preflight.get("case_input_sha256")
+            )
             or prior.k != ev.k
             or prior.split != ev.split
             or prior.metric_def_version != ev.metric_def_version
@@ -412,8 +423,8 @@ def run(ctx: jobs.JobContext) -> None:
             with ctx.db.session() as s:
                 case = s.get(EvalCaseRow, cid)
                 ev = evaluations.get_evaluation(s, ctx.project_id, ctx.params["evaluation_id"])
-                if case is None or case.project_id != ctx.project_id or case.split != ev.split:
-                    raise _error("EXTERNAL_CASE", "고정 문항이 바뀌었어요")
+                evaluations.verify_case_input(ev, case)
+                assert case is not None
                 hosts, key = _security(s, cfg, True, True)
                 t0 = time.monotonic()
                 err = None

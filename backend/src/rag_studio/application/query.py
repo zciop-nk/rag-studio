@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import asdict
 from typing import Any
 
 import httpx
@@ -31,6 +32,7 @@ from ..errors import DomainError, NotFoundError
 from ..runtime import engine, llm
 from ..runtime import generate as gen
 from ..runtime.dense import IndexMismatchError
+from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import SpecError, params_of, validate_spec
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Pipeline, PipelineVersion, RunRow
@@ -79,6 +81,7 @@ def run_query(
     kind: str = "query",
     deadline: float | None = None,
     history: list[str] | None = None,
+    execution_cache: ExecutionCache | None = None,
 ) -> dict[str, Any]:
     llm.check_deadline(deadline)
     question = question.strip()
@@ -104,7 +107,10 @@ def run_query(
             stage="retrieve",
         )
     llm.check_deadline(deadline)
-    art = load_artifacts(files, row)
+    if s.info.get("remote") or kind != "eval_case":
+        execution_cache = None
+    cache_before = execution_cache.stats() if execution_cache is not None else None
+    art = load_artifacts(files, row, fingerprint=True) if execution_cache is not None else load_artifacts(files, row)
     llm.check_deadline(deadline)
     t0 = time.perf_counter()
     try:
@@ -115,6 +121,7 @@ def run_query(
             pipelines.embedder_factory,
             checkpoint=lambda: llm.check_deadline(deadline),
             history=history,
+            cache=execution_cache,
         )
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
@@ -136,7 +143,15 @@ def run_query(
         evidence = _evidence(cands, art, notes, p.evidence_k)
         g0 = time.perf_counter()
         if answer_node.type == "answer.extractive":
-            res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)
+            if execution_cache is not None and art.fingerprint is not None:
+                cached = execution_cache.compute(
+                    "extractive",
+                    [art.fingerprint, rewritten, [asdict(e) for e in evidence], p.max_sentences, p.min_overlap],
+                    lambda: asdict(gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)),
+                )
+                res = gen.GenResult(**cached)
+            else:
+                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)
         else:
             prov = budget.provider(s, p.provider_id)
             msgs = gen.build_messages(rewritten, evidence)
@@ -248,6 +263,9 @@ def run_query(
             c.chunk_id: art.corpus[c.chunk_id].text for st in stages for c in st.candidates if c.chunk_id in art.corpus
         },
     }
+    if execution_cache is not None and cache_before is not None:
+        after = execution_cache.stats()
+        extra["execution_cache"] = {k: after[k] - cache_before[k] for k in ("hits", "misses", "evictions")}
     s.add(
         RunRow(
             id=run_id,

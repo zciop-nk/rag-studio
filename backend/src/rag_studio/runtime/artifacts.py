@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -19,17 +20,30 @@ def file_name(node: str, kind: str) -> str:
     return {"bm25": f"{node}.bm25.json", "sparse": f"{node}.sparse.json", "dense": f"{node}.dense.npz"}[kind]
 
 
-def load(read: Callable[[str], bytes], models: Sequence[dict[str, Any]], offline_hash: str) -> Artifacts:
+def load(
+    read: Callable[[str], bytes], models: Sequence[dict[str, Any]], offline_hash: str, *, fingerprint: bool = False
+) -> Artifacts:
     """read(파일 이름) → bytes. models = 색인 메타의 산출물 목록({node, kind, ...})."""
     art = Artifacts(offline_hash=offline_hash)
+    digest = hashlib.sha256(offline_hash.encode())
+
+    def read_file(name: str) -> bytes:
+        raw = read(name)
+        if fingerprint:
+            digest.update(name.encode())
+            digest.update(hashlib.sha256(raw).digest())
+        return raw
+
     for m in models:
-        raw = read(file_name(m["node"], m["kind"]))
+        raw = read_file(file_name(m["node"], m["kind"]))
         if m["kind"] == "sparse":
             art.sparse[m["node"]] = SparseIndex.from_json(raw.decode("utf-8"))
         elif m["kind"] == "bm25":
             art.bm25[m["node"]] = BM25Index.from_json(raw.decode("utf-8"))
         else:
             art.dense[m["node"]] = index_from_bytes(raw)
-    corpus = json.loads(read("corpus.json"))
+    corpus = json.loads(read_file("corpus.json"))
     art.corpus = {c["id"]: ChunkRecord(c["id"], c.get("text", ""), c.get("meta", {})) for c in corpus}
+    if fingerprint:
+        art.fingerprint = digest.hexdigest()
     return art

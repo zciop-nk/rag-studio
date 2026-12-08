@@ -529,6 +529,14 @@ export interface EvaluationSummary {
   executed: number;
   total: number;
   partial: boolean;
+  execution?: {
+    remaining: number;
+    eta_s: number | null;
+    observed_cases: number;
+    eta_is_estimate: boolean;
+    cache_enabled: boolean;
+    cache: { hits: number; misses: number; evictions: number };
+  };
   final: boolean;
   external: boolean;
   cost: { settled_est: number; reserved_est: number; tracked_calls: number; max_cost: number | null; tracked: boolean };
@@ -538,6 +546,7 @@ export interface EvaluationSummary {
   by_type: TypeBreakdown[];
   by_turn?: { turn: number; n: number; metrics: Record<string, MetricResultInfo> }[];
   interpretation: { sentences: string[]; next_actions: string[] };
+  diagnostic_priorities?: { cause: string; label: string; count: number; confirmed: number; case_result_ids: string[]; stages: string[]; strategy: string; action: string }[];
   comparable_with: string[];
   created_at: string;
   ended_at: string | null;
@@ -684,6 +693,7 @@ export interface VersionDiff {
   a: { id: string; seq: number; config_hash: string; note: string | null; created_at: string };
   b: { id: string; seq: number; config_hash: string; note: string | null; created_at: string };
   same_config: boolean;
+  impact?: { scope: string; affected_nodes: string[]; requires_index: boolean; recommendation: string };
   changes: SpecChange[];
   results: {
     condition: { dataset_id: string; split: string | null; snapshot_id: string; k: number; metric_def_version: string; mode: string };

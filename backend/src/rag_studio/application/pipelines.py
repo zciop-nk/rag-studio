@@ -395,9 +395,14 @@ def save_artifacts(files: FileStore, pid: str, index_id: str, art: engine.Artifa
     return models
 
 
-def load_artifacts(files: FileStore, row: IndexRow) -> engine.Artifacts:
+def load_artifacts(files: FileStore, row: IndexRow, *, fingerprint: bool = False) -> engine.Artifacts:
     """색인 산출물 읽기 — 내보낸 패키지와 같은 함수(runtime.artifacts.load)를 쓴다."""
-    art = artifacts.load(lambda name: files.get(row.project_id, _key(row.id, name)), row.models, row.offline_hash)
+    art = artifacts.load(
+        lambda name: files.get(row.project_id, _key(row.id, name)),
+        row.models,
+        row.offline_hash,
+        fingerprint=fingerprint,
+    )
     if isinstance(files, BlobFileStore) and files.db is not None:
         from ..storage.pg_vectors import RemoteIndex
 

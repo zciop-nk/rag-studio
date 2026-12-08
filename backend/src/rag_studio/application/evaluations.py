@@ -9,7 +9,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import math
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +23,7 @@ from ..domain.schemas import Locator, MetricResult, MetricStatus, MetricValue
 from ..errors import DomainError, NotFoundError
 from ..runtime import answer_metrics, diagnose, judge, llm
 from ..runtime import metrics as M
+from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import params_of
 from ..storage.models_data import (
     CaseResultRow,
@@ -68,6 +71,66 @@ def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
     ]
 
 
+def case_input_snapshot(case: EvalCaseRow) -> dict[str, Any]:
+    return {
+        "question": case.question,
+        "answerable": case.answerable,
+        "gold_locators": case.gold_locators,
+        "reference_answer": case.reference_answer,
+        "qtype": case.qtype,
+    }
+
+
+def case_input_hash(case: EvalCaseRow) -> str:
+    payload = [case.id, datasets.case_fingerprint(case), case.split, case.review_status]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+
+def case_digest(cases: list[EvalCaseRow]) -> str:
+    payload = sorted((case.id, case_input_hash(case)) for case in cases)
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+
+def comparison_key(ev: EvaluationRow) -> tuple[Any, ...]:
+    conditions = ev.preflight.get("conditions") or {}
+    extra = {
+        "cases": sorted(ev.case_ids),
+        "case_input_sha256": ev.preflight.get("case_input_sha256"),
+        "dataset_version": conditions.get("dataset_version"),
+        "conversation": ev.preflight.get("conversation", {}),
+        "metrics": sorted(ev.metrics),
+        "limits": ev.limits,
+        "judge": conditions.get("judge"),
+        "cache": bool(conditions.get("execution_cache")),
+        "external": bool(conditions.get("external")),
+    }
+    return (
+        ev.dataset_id,
+        ev.split,
+        ev.snapshot_id,
+        ev.k,
+        ev.metric_def_version,
+        ev.mode,
+        json.dumps(extra, sort_keys=True),
+    )
+
+
+def verify_case_input(ev: EvaluationRow, case: EvalCaseRow | None) -> None:
+    fingerprints = ev.preflight.get("case_input_hashes")
+    if (
+        case is None
+        or case.project_id != ev.project_id
+        or case.dataset_id != ev.dataset_id
+        or (fingerprints is not None and fingerprints.get(case.id) != case_input_hash(case))
+    ):
+        raise DomainError(
+            "EVAL_CASE_CHANGED",
+            "평가 접수 이후 문항 조건이 바뀌었어요. 새 평가로 시작하세요",
+            status_code=409,
+            retryable=False,
+        )
+
+
 def conversation_context(cases: list[EvalCaseRow]) -> dict[str, dict[str, Any]]:
     """동일 평가셋·동일 split·동일 그룹의 이전 사용자 질문만 고정한다."""
     groups: dict[tuple[str, str | None], list[str]] = {}
@@ -106,6 +169,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "k": prior.k,
             "limits": prior.limits,
             "judge": prior.preflight.get("conditions", {}).get("judge"),
+            "execution_cache": bool(prior.preflight.get("conditions", {}).get("execution_cache")),
         }
     d = datasets.get_dataset(s, pid, str(body.get("dataset_id", "")))
     split = body.get("split") or None
@@ -128,6 +192,9 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     if limits["max_cost"] is not None and (not math.isfinite(limits["max_cost"]) or limits["max_cost"] < 0):
         raise DomainError("VALIDATION_ERROR", "비용 한도는 유한한 0 이상의 숫자여야 해요", status_code=422)
     blockers: list[dict[str, str]] = []
+    cache_enabled = body.get("execution_cache") is True
+    if cache_enabled and (s.info.get("remote") or split == "test"):
+        blockers.append(_block("CACHE_NOT_ALLOWED", "캐시 가속은 로컬 train/dev 평가에서만 지원해요"))
     if s.info.get("remote") and (mode != "retrieve" or "faithfulness_judge" in wanted):
         blockers.append(
             _block("REMOTE_LOCAL_REQUIRED", "원격에서는 검색 평가만 지원해요 — 답변 평가는 로컬에서 진행하세요")
@@ -191,6 +258,10 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         or [c.id for c in cases] != prior.case_ids
         or prior.metric_def_version != M.METRIC_DEF_VERSION
         or conversation_context(cases) != prior.preflight.get("conversation", {})
+        or (
+            prior.preflight.get("case_input_sha256") is not None
+            and case_digest(cases) != prior.preflight["case_input_sha256"]
+        )
     ):
         blockers.append(_block("CONDITION_MISMATCH", "기존 평가의 자료·문항·지표 조건과 달라요"))
     judge_cfg = _judge_cfg(body) if "faithfulness_judge" in wanted else None
@@ -238,8 +309,11 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "metric_def_version": M.METRIC_DEF_VERSION,
             "limits": limits,
             "judge": judge_cfg,
+            "execution_cache": cache_enabled,
         },
         "case_ids": [c.id for c in cases],
+        "case_input_sha256": case_digest(cases),
+        "case_input_hashes": {case.id: case_input_hash(case) for case in cases},
         "conversation": conversation_context(cases),
         "question_hashes": sorted(final_test.hashes(cases)),
         "eligible_counts": counts,
@@ -355,8 +429,16 @@ def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
     }
 
 
-def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confirm_cost: bool) -> CaseResultRow:
+def run_case(
+    s: Session,
+    files: Any,
+    ev: EvaluationRow,
+    case: EvalCaseRow,
+    confirm_cost: bool,
+    execution_cache: ExecutionCache | None = None,
+) -> CaseResultRow:
     """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
+    verify_case_input(ev, case)
     gold = [Locator.model_validate(g) for g in case.gold_locators]
     t0 = llm.monotonic()
     deadline = t0 + ev.limits.get("timeout_s", 30)
@@ -376,6 +458,7 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
             kind="eval_case",
             deadline=deadline,
             history=ev.preflight.get("conversation", {}).get(case.id, {}).get("history", []),
+            **({"execution_cache": execution_cache} if execution_cache is not None else {}),
         )
         if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
             sys_err = "TIMEOUT"
@@ -513,7 +596,12 @@ def run_case(s: Session, files: Any, ev: EvaluationRow, case: EvalCaseRow, confi
         answer_status=answer_status,
         values=values,
         cause=dg["cause"],
-        diagnosis={"verdicts": dg["verdicts"], "hypotheses": dg["hypotheses"]},
+        diagnosis={
+            "verdicts": dg["verdicts"],
+            "hypotheses": dg["hypotheses"],
+            "execution_cache": (out or {}).get("execution_cache"),
+            "evaluated_input": case_input_snapshot(case),
+        },
         latency_ms=round(latency, 3),
     )
     s.add(row)
@@ -585,6 +673,13 @@ def _run(ctx: jobs.JobContext) -> None:
         ev.ended_at = None
         done = set(s.scalars(select(CaseResultRow.case_id).where(CaseResultRow.evaluation_id == eid)))
         todo = [c for c in ev.case_ids if c not in done]
+        cache = (
+            ExecutionCache()
+            if ev.preflight.get("conditions", {}).get("execution_cache")
+            and ev.split != "test"
+            and not s.info.get("remote")
+            else None
+        )
     if done:
         ctx.event("log", f"이어서 실행: 끝난 {len(done)}문항은 건너뜀")
     try:
@@ -593,15 +688,17 @@ def _run(ctx: jobs.JobContext) -> None:
                 ev = s.get(EvaluationRow, eid)
                 case = s.get(EvalCaseRow, cid)
                 assert ev is not None
-                if case is None:
-                    ctx.item_failed()
-                    continue
-                row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
+                verify_case_input(ev, case)
+                assert case is not None
+                if cache is None:
+                    row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
+                else:
+                    row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True, cache)
                 failed = row.failed
             if failed:
                 ctx.item_failed()
     except DomainError as e:
-        if e.code not in budget.STOP_CODES:
+        if e.code not in budget.STOP_CODES and e.code != "EVAL_CASE_CHANGED":
             raise
         # 정책 중단은 미실행 문항을 실패 0점으로 채우지 않는다.
         # 현재 미완료 문항의 Run/Case는 롤백되지만 이미 커밋된 비용은 원장에 남는다.
@@ -644,6 +741,50 @@ def _cause(r: CaseResultRow) -> str | None:
     return r.confirmed_cause or r.cause
 
 
+NEXT_CHECKS = {
+    "system_error": ("manual", "실행 오류·시간 초과·색인 및 제공자 상태부터 확인"),
+    "no_data": ("manual", "원본 리비전과 정답 근거 매핑을 확인"),
+    "filter_drop": ("manual", "실제 탈락 필터 및 메타데이터·유효기간을 검토"),
+    "retrieval_miss": ("architecture", "검색 후보·질의 변환·검색 방식의 누락 가설 비교"),
+    "rerank_drop": ("parameter", "재순위 노드와 후보 수 설정을 비교"),
+    "rank_low": ("parameter", "검색 후보 수·결합·최종 순위 설정을 비교"),
+    "abstain_wrong": ("parameter", "생성 입력 근거 수 및 보류 기준을 비교"),
+    "generation_error": ("parameter", "생성 입력·인용·답변 설정을 검토"),
+}
+
+
+def diagnostic_priorities(rows: list[CaseResultRow]) -> list[dict[str, Any]]:
+    groups: dict[str, list[CaseResultRow]] = {}
+    for row in rows:
+        cause = _cause(row)
+        if cause is not None and cause in NEXT_CHECKS:
+            groups.setdefault(cause, []).append(row)
+    out = []
+    for cause, cases in groups.items():
+        strategy, action = NEXT_CHECKS[cause]
+        losses: dict[str, int] = {}
+        for row in cases:
+            for stage in {
+                v["lost_at"]
+                for v in row.diagnosis.get("verdicts", [])
+                if v.get("lost_at") and v.get("verdict") == cause
+            }:
+                losses[stage] = losses.get(stage, 0) + 1
+        out.append(
+            {
+                "cause": cause,
+                "label": diagnose.CAUSE_LABEL[cause],
+                "count": len(cases),
+                "confirmed": sum(row.confirmed_cause == cause for row in cases),
+                "case_result_ids": [row.id for row in cases[:3]],
+                "stages": sorted(losses, key=lambda stage: (-losses[stage], stage)),
+                "strategy": strategy,
+                "action": action,
+            }
+        )
+    return sorted(out, key=lambda item: (item["strategy"] != "manual", -item["count"], item["cause"]))
+
+
 def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
     rows = results_of(s, ev.id)
     metrics = {m: _agg(rows, m, ev.k if m in M.RETRIEVAL_METRICS else None).model_dump(mode="json") for m in ev.metrics}
@@ -658,6 +799,16 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
             e["confirmed"] += 1 if r.confirmed_cause else 0
     lat = [r.latency_ms for r in rows if r.latency_ms is not None]
     by_type = breakdown(s, ev, rows)
+    completed = len(rows)
+    observed = [float(x) for x in lat if math.isfinite(x) and x >= 0]
+    remaining = max(0, len(ev.case_ids) - completed)
+    eta = round(sum(observed) / len(observed) * remaining / 1000, 1) if observed else None
+    if remaining == 0:
+        eta = 0.0
+    cache_totals = {
+        key: sum(int((r.diagnosis.get("execution_cache") or {}).get(key, 0)) for r in rows)
+        for key in ("hits", "misses", "evictions")
+    }
     return {
         "id": ev.id,
         "conditions": ev.preflight.get("conditions"),
@@ -666,6 +817,14 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "executed": len(rows),
         "total": len(ev.case_ids),
         "partial": len(rows) < len(ev.case_ids),
+        "execution": {
+            "remaining": remaining,
+            "eta_s": eta,
+            "observed_cases": len(observed),
+            "eta_is_estimate": True,
+            "cache_enabled": bool(ev.preflight.get("conditions", {}).get("execution_cache")),
+            "cache": cache_totals,
+        },
         "final": ev.split == "test",
         "external": bool(ev.preflight.get("conditions", {}).get("external")),
         "cost": {
@@ -682,6 +841,9 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "by_type": by_type,
         "by_turn": turn_breakdown(ev, rows),
         "interpretation": interpret(metrics, by_type, causes, len(rows), len(ev.case_ids)),
+        "diagnostic_priorities": (
+            [] if ev.preflight.get("conditions", {}).get("external") else diagnostic_priorities(rows)
+        ),
         "comparable_with": [
             e.id
             for e in s.scalars(
@@ -691,18 +853,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
                     EvaluationRow.id != ev.id,
                 )
             )
-            if e.split == ev.split
-            and e.k == ev.k
-            and e.metric_def_version == ev.metric_def_version
-            and set(e.case_ids) == set(ev.case_ids)
-            and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
-            and e.mode == ev.mode
-            and e.snapshot_id == ev.snapshot_id
-            and bool(e.preflight.get("conditions", {}).get("external"))
-            == bool(ev.preflight.get("conditions", {}).get("external"))
-            and set(e.metrics) == set(ev.metrics)
-            and e.limits == ev.limits
-            and e.preflight.get("conditions", {}).get("judge") == ev.preflight.get("conditions", {}).get("judge")
+            if comparison_key(e) == comparison_key(ev)
             and len(results_of(s, e.id)) == len(e.case_ids)
             and len(rows) == len(ev.case_ids)
         ],
@@ -736,7 +887,8 @@ def breakdown(s: Session, ev: EvaluationRow, rows: list[CaseResultRow] | None = 
     qtype = {c.id: (c.qtype or "미지정") for c in s.scalars(select(EvalCaseRow).where(EvalCaseRow.id.in_(ev.case_ids)))}
     groups: dict[str, list[CaseResultRow]] = {}
     for r in rows:
-        groups.setdefault(qtype.get(r.case_id, "미지정"), []).append(r)
+        evaluated = r.diagnosis.get("evaluated_input") or {}
+        groups.setdefault(evaluated.get("qtype", qtype.get(r.case_id)) or "미지정", []).append(r)
     return [
         {
             "type": t,
@@ -810,14 +962,15 @@ def case_detail(s: Session, pid: str, eid: str, crid: str) -> dict[str, Any]:
         raise NotFoundError("문항 결과")
     case = s.get(EvalCaseRow, r.case_id)
     run = query.get_run(s, pid, r.run_id) if r.run_id else None
+    evaluated = r.diagnosis.get("evaluated_input") or (case_input_snapshot(case) if case else {})
     fails = [x.id for x in results_of(s, ev.id) if _cause(x)]
     i = fails.index(r.id) if r.id in fails else -1
     return {
         **case_result_out(r),
-        "question": case.question if case else None,
-        "answerable": case.answerable if case else None,
-        "gold_locators": case.gold_locators if case else [],
-        "reference_answer": case.reference_answer if case else None,
+        "question": evaluated.get("question"),
+        "answerable": evaluated.get("answerable"),
+        "gold_locators": evaluated.get("gold_locators", []),
+        "reference_answer": evaluated.get("reference_answer"),
         "answer": (run or {}).get("run", {}).get("answer"),
         "trace": (run or {}).get("run", {}).get("stages", []),
         "prev_failure": fails[i - 1] if i > 0 else None,
@@ -907,6 +1060,7 @@ def cases_csv(s: Session, ev: EvaluationRow) -> str:
     w.writerow(["seq", "question", "type", "status", "cause", "confirmed_cause", "latency_ms", *cols])
     for r in results_of(s, ev.id):
         c = q.get(r.case_id)
+        evaluated = r.diagnosis.get("evaluated_input") or (case_input_snapshot(c) if c else {})
         vals = []
         for m in cols:
             v = r.values.get(m) or {}
@@ -917,8 +1071,8 @@ def cases_csv(s: Session, ev: EvaluationRow) -> str:
         w.writerow(
             [
                 r.seq,
-                c.question if c else "",
-                (c.qtype if c else None) or "",
+                evaluated.get("question", ""),
+                evaluated.get("qtype") or "",
                 "failed" if r.failed else "ok",
                 r.cause or "",
                 r.confirmed_cause or "",

@@ -85,9 +85,10 @@ export function EvalReportPage() {
 
       {running && (
         <Notice tone="progress">
-          평가 중이에요 — {job.data!.progress_done} / {job.data!.progress_total || s.total}문항. 끝나면 결과가 채워져요.
+          평가 중이에요 — {s.executed} / {s.total}문항. 끝나면 결과가 채워져요.
         </Notice>
       )}
+      {s.execution && !s.external && <Card title="평가 실행 현황"><p>{s.executed} / {s.total}문항 · 남은 {s.execution.remaining}문항</p>{running && <p className="muted">예상 남은 시간 {s.execution.eta_s === null ? "측정 중" : `약 ${Math.ceil(s.execution.eta_s)}초`} · 실측 {s.execution.observed_cases}문항 기준 (추정)</p>}{s.execution.cache_enabled && <><p>연산 재사용 {s.execution.cache.hits}회 · 새 연산 {s.execution.cache.misses}회 · 캐시 제거 {s.execution.cache.evictions}회</p><p className="muted">캐시 적용 작업의 지연 시간은 비적용 평가와 구분해 비교하세요. LLM 응답은 캐싱하지 않아요.</p></>}</Card>}
       {!running && s.partial && (
         <Notice tone="warn">
           {s.total}문항 중 {s.executed}문항만 실행됐어요{job.data?.status ? ` (작업 상태: ${job.data.status})` : ""}.
@@ -107,6 +108,7 @@ export function EvalReportPage() {
 
       {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
       {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
+      {!running && !!s.diagnostic_priorities?.length && <Card title="실패 원인별 개선 우선순위"><p className="muted">데이터·실행·필터 문제를 먼저 검토하고, 실제 실패 건수를 기준으로 정렬해요. 자동 판정은 가설이며 원인 확정 및 비용 승인은 별도예요.</p>{s.diagnostic_priorities.map((p) => <div key={p.cause} className="stack"><strong>{p.label} · {p.count}건 (확정 {p.confirmed}건)</strong><p>{p.action}{p.stages.length ? ` · 관련 단계 ${p.stages.join(", ")}` : ""}</p><div className="row wrap">{p.case_result_ids.map((id, i) => <Link key={id} to={`${base}/cases/${id}`}>근거 문항 {i + 1}</Link>)}</div></div>)}</Card>}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">

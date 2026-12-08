@@ -119,6 +119,7 @@ export function VersionComparePage() {
                 )}
               </Card>
 
+              {d.impact && <Card title="변경 영향 및 다음 검증"><p>{d.impact.recommendation}</p><p className="muted">색인 설정 변경: {d.impact.requires_index ? "있음" : "없음"} · 영향 노드 {d.impact.affected_nodes.length ? d.impact.affected_nodes.join(", ") : "없음"}</p><p className="muted">구성 기반 권고이며 실제 성능 개선은 평가 후 판단해요.</p></Card>}
               <Card title="같은 조건 평가 결과">
                 {d.results.length === 0 ? (
                   <EmptyState

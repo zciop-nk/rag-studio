@@ -41,16 +41,22 @@ def _finished_evals(s: Session, pid: str) -> list[EvaluationRow]:
     )
 
 
-def _key(e: EvaluationRow) -> tuple[object, ...]:
-    return (e.dataset_id, e.split, e.snapshot_id, e.k, e.metric_def_version)
-
-
 def change_summary(s: Session, pid: str) -> ChangeSummary:
     evs = _finished_evals(s, pid)
     if not evs:
         return ChangeSummary(comparable=False, sentence="기준 평가를 실행하면 이후 변화를 여기서 보여줘요")
     last = evs[0]
-    prev = next((e for e in evs[1:] if _key(e) == _key(last) and e.id != last.id), None)
+    prev = next(
+        (
+            e
+            for e in evs[1:]
+            if evaluations.comparison_key(e) == evaluations.comparison_key(last)
+            and len(evaluations.results_of(s, e.id)) == len(e.case_ids)
+        ),
+        None,
+    )
+    if len(evaluations.results_of(s, last.id)) != len(last.case_ids):
+        prev = None
     if prev is None:
         return ChangeSummary(
             comparable=False,

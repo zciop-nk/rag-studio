@@ -18,6 +18,7 @@ from rag_studio.application import jobs
 from rag_studio.application import pipelines as plsvc
 from rag_studio.application import query as qsvc
 from rag_studio.runtime import llm
+from rag_studio.runtime.execution_cache import ExecutionCache
 from rag_studio.settings import Settings
 
 
@@ -842,3 +843,59 @@ def test_paid_improvement_approval_and_group_limit(client: TestClient, app, monk
     assert len(result["candidates"]) == len(plan["candidates"])
     assert result["approval"]["settled_est"] > 0 and result["approval"]["settled_est"] <= 500
     assert len(calls) > before
+
+
+def test_execution_cache_opt_in_keeps_quality_and_separates_comparison(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    cold = run_eval(client, app, pid, dataset_id=did, mode="answer", k=5)
+    cached = run_eval(client, app, pid, dataset_id=did, mode="answer", k=5, execution_cache=True)
+    assert cached["metrics"] == cold["metrics"]
+    assert cached["execution"]["cache_enabled"] is True
+    assert cached["execution"]["cache"]["misses"] > 0
+    assert cached["execution"]["remaining"] == 0 and cached["execution"]["eta_s"] == 0
+    assert cold["id"] not in cached["comparable_with"]
+    assert "CACHE_NOT_ALLOWED" in codes(pf(client, pid, dataset_id=did, split="test", execution_cache=True))
+    for item in cached["diagnostic_priorities"]:
+        assert item["count"] == cached["failures"][item["cause"]]["count"]
+        assert item["case_result_ids"]
+
+
+def test_eval_case_cache_reuses_exact_operations(client: TestClient, app):
+    pid, _ = setup(client, app, split_cases=False)
+    cache = ExecutionCache()
+    with app.state.db.session() as s:
+        first = qsvc.run_query(
+            s, app.state.files, pid, "연차 휴가 기준은?", mode="answer", kind="eval_case", execution_cache=cache
+        )
+        second = qsvc.run_query(
+            s, app.state.files, pid, "연차 휴가 기준은?", mode="answer", kind="eval_case", execution_cache=cache
+        )
+    assert second["execution_cache"]["hits"] > 0
+    assert second["execution_cache"]["misses"] == 0
+    for key in ("answer", "answer_status", "citations"):
+        assert second["run"][key] == first["run"][key]
+    assert [st["candidates"] for st in second["run"]["stages"]] == [st["candidates"] for st in first["run"]["stages"]]
+
+
+def test_evaluation_input_changes_are_blocked_and_history_preserved(client: TestClient, app):
+    pid, did = setup(client, app, split_cases=False)
+    base = f"/api/v1/projects/{pid}"
+    original = run_eval(client, app, pid, dataset_id=did)
+    cases = client.get(f"{base}/datasets/{did}/cases").json()["data"]
+    case = cases[0]
+    rows = client.get(f"{base}/evaluations/{original['id']}/cases").json()["data"]
+    old = next(row for row in rows if row["case_id"] == case["id"])
+    pending = client.post(f"{base}/evaluations", json={"dataset_id": did}).json()["data"]
+    changed_question = case["question"] + " 변경된 질문"
+    assert client.patch(f"{base}/cases/{case['id']}", json={"question": changed_question}).is_success
+    drain(app)
+    job = client.get(f"/api/v1/jobs/{pending['job_id']}").json()["data"]
+    assert job["status"] in ("partial", "failed")
+    assert job["error"]["code"] == "EVAL_CASE_CHANGED"
+    assert job["error"]["retryable"] is False
+    detail = client.get(f"{base}/evaluations/{original['id']}/cases/{old['id']}").json()["data"]
+    assert detail["question"] == case["question"]
+    latest = run_eval(client, app, pid, dataset_id=did)
+    assert original["id"] not in latest["comparable_with"]
+    regression = client.post(f"{base}/regression", json={"baseline_id": original["id"], "candidate_id": latest["id"]})
+    assert regression.status_code == 409
