@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError
+from ..runtime.cross_encoder import CrossEncoder, installed_cross
 from ..runtime.dense import OnnxE5Embedder
 from ..storage.db import Project
 from ..storage.models_data import IndexRow, Job, Pipeline, PipelineVersion
@@ -184,3 +185,70 @@ def mark_available(s: Session, revision: str) -> None:
         if models:
             compatible = all(m.get("model_id") == MODEL_ID and m.get("revision") == revision for m in models)
             idx.status = "ready" if compatible else "model_missing"
+
+
+def cross_info(s: Session, root: Path) -> dict[str, Any]:
+    usage: dict[str, dict[str, Any]] = {}
+
+    def contains(raw: dict[str, Any]) -> bool:
+        return any(n.get("type") == "rerank.cross" for n in raw.get("nodes", []))
+
+    for p in s.scalars(select(Pipeline)):
+        if contains(p.draft_spec):
+            usage.setdefault(p.project_id, {"drafts": [], "versions": [], "indexes": []})["drafts"].append(p.id)
+    for v in s.scalars(select(PipelineVersion)):
+        if contains(v.spec):
+            usage.setdefault(v.project_id, {"drafts": [], "versions": [], "indexes": []})["versions"].append(v.id)
+    names = {p.id: p.name for p in s.scalars(select(Project))}
+    meta = installed_cross(root, verify=False)
+    return {
+        "id": CrossEncoder.MODEL,
+        "name": "MS MARCO MiniLM L6 v2 (ONNX Q8 · 영어)",
+        "repository": CrossEncoder.REPO,
+        "status": "installed" if meta else "missing",
+        "artifact": meta,
+        "usage": [{"project_id": pid, "name": names.get(pid, pid), **data} for pid, data in sorted(usage.items())],
+        "test_model": "영어 검색 실험용 · 한국어 성능 미검증 · 자동 적용하지 않아요.",
+    }
+
+
+def download_cross(root: Path) -> dict[str, Any]:
+    old = installed_cross(root)
+    if old is not None:
+        return old
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(dir=root, prefix=".download-") as temp:
+            stage = Path(temp) / "artifact"
+            stage.mkdir()
+            info = HfApi().model_info(CrossEncoder.REPO, revision=CrossEncoder.REVISION, token=False)
+            if info.sha != CrossEncoder.REVISION:
+                raise ValueError("model revision mismatch")
+            entries = {}
+            for name in CrossEncoder.FILES:
+                source = hf_hub_download(
+                    CrossEncoder.REPO, name, revision=CrossEncoder.REVISION, cache_dir=Path(temp) / "hub", token=False
+                )
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                entries[name] = {"size": target.stat().st_size, "sha256": digest(target)}
+            size = sum(v["size"] for v in entries.values())
+            if size > MAX_BUNDLED_MODEL:
+                raise ValueError("model size limit")
+            data = {
+                "revision": CrossEncoder.REVISION,
+                "license": getattr(info.card_data, "license", None),
+                "files": entries,
+                "size": size,
+            }
+            (stage / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+            dest = root / CrossEncoder.MODEL
+            if dest.exists():
+                shutil.rmtree(dest)
+            stage.rename(dest)
+            return data
+    except Exception as exc:
+        raise DomainError(
+            "MODEL_DOWNLOAD_FAILED", "Cross-Encoder 설치 실패 — 네트워크·디스크 확인", status_code=503, retryable=True
+        ) from exc

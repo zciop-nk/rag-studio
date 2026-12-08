@@ -37,8 +37,12 @@ async function checkedResponse(res: Response) {
 }
 
 function Library() {
+  return <><ModelCard endpoint="/models" /><ModelCard endpoint="/models/cross" /></>;
+}
+
+function ModelCard({endpoint}:{endpoint:string}) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["model-library"], queryFn: () => api.get<Model>("/models") });
+  const q = useQuery({ queryKey: ["model-library",endpoint], queryFn: () => api.get<Model>(endpoint) });
   const [confirm, setConfirm] = useState<"install" | "delete" | null>(null);
   const [agreed, setAgreed] = useState(false);
   const install = useMutation({ mutationFn: (id: string) => api.post<Model>(`/models/${id}:download`, { confirm: true }),
@@ -51,8 +55,8 @@ function Library() {
   const m = q.data;
   const busy = install.isPending || del.isPending || verify.isPending;
   return <>
-    <Card title="모델 라이브러리">
-      <p>{m.read_only ? "배포에 포함한 경량 모델이에요. 변경은 로컬에서 모델을 검증한 뒤 다시 배포해야 해요." : "로컬에서 사용하는 임베딩 모델이에요. 설치된 모델만 Studio에서 실행해요."}</p>
+    <Card title={endpoint==="/models/cross"?"Cross-Encoder 재순위 모델":"모델 라이브러리"}>
+      <p>{m.read_only ? "배포에 포함한 경량 모델이에요. 변경은 로컬에서 모델을 검증한 뒤 다시 배포해야 해요." : "로컬에서 사용하는 모델이에요. 설치된 모델만 Studio에서 실행해요."}</p>
       <div className="row"><strong>{m.name}</strong><Badge tone={m.artifact ? "ok" : "warn"}>{m.artifact ? "설치됨" : "설치 필요"}</Badge></div>
       <dl className="kv"><dt>저장소</dt><dd>{m.repository}</dd><dt>용량</dt><dd>{bytes(m.artifact?.size ?? null)}</dd><dt>라이선스</dt><dd>{m.artifact?.license ?? "—"}</dd><dt>revision</dt><dd className="mono">{m.artifact?.revision ?? "—"}</dd></dl>
       <div className="row">
@@ -77,7 +81,7 @@ function Library() {
       footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>취소</Button><Button variant={confirm === "delete" ? "danger" : "primary"} disabled={!agreed || busy}
         onClick={() => confirm === "delete" ? del.mutate(m.id) : install.mutate(m.id)}>{busy ? "처리 중…" : confirm === "delete" ? "삭제" : "다운로드"}</Button></>}>
       {confirm === "delete" && <p>영향받는 프로젝트 {m.usage.length}개 · 색인 {m.usage.reduce((n, u) => n + u.indexes.length, 0)}개</p>}
-      <Checkbox id="model-confirm" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} label="영향 범위와 작업 내용을 확인했어요." />
+      <Checkbox id={endpoint==="/models/cross"?"cross-model-confirm":"model-confirm"} checked={agreed} onChange={(e) => setAgreed(e.target.checked)} label="영향 범위와 작업 내용을 확인했어요." />
       <ErrorNotice error={install.error ?? del.error} />
     </Modal>
   </>;
