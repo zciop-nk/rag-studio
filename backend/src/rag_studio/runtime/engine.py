@@ -268,8 +268,10 @@ def run_online(
             pairs = [(c, art.corpus[c].text) for c, _ in results[src]]
             results[nid] = cached(
                 "rerank.lexical",
-                [qs[0], p.tokenizer, p.top, [cid for cid, _ in pairs]],
-                lambda q=qs[0], pairs=pairs, tok=p.tokenizer, top=p.top: rerank_lexical(q, pairs, tok)[:top],
+                [qs[0], p.tokenizer, p.top, p.strategy, p.lexical_weight, [cid for cid, _ in pairs]],
+                lambda q=qs[0], pairs=pairs, p=p: rerank_lexical(q, pairs, p.tokenizer, p.strategy, p.lexical_weight)[
+                    : p.top
+                ],
             )
             stype[nid] = ScoreType.RERANK
         elif node.type == "expand.parent":
@@ -355,7 +357,13 @@ def expand_queries(question: str, max_queries: int) -> list[str]:
     return out[:max_queries]
 
 
-def rerank_lexical(question: str, cands: Sequence[tuple[str, str]], tokenizer: str) -> list[tuple[str, float]]:
+def rerank_lexical(
+    question: str,
+    cands: Sequence[tuple[str, str]],
+    tokenizer: str,
+    strategy: str = "coverage",
+    lexical_weight: float = 0.25,
+) -> list[tuple[str, float]]:
     """핵심어 포함률 재순위: 점수 = 질문 핵심어 중 후보에 있는 비율, 동점은 원래 순위."""
     tok = get_tokenizer(tokenizer)
     q = set(tok(question))
@@ -363,7 +371,17 @@ def rerank_lexical(question: str, cands: Sequence[tuple[str, str]], tokenizer: s
         return [(c, 0.0) for c, _ in cands]
     scored = [(c, len(q & set(tok(text))) / len(q), i) for i, (c, text) in enumerate(cands)]
     scored.sort(key=lambda x: (-x[1], x[2]))
-    return [(c, s) for c, s, _ in scored]
+    if strategy == "coverage":
+        return [(c, s) for c, s, _ in scored]
+    if strategy != "rank_blend" or not 0 <= lexical_weight <= 1:
+        raise ValueError("invalid lexical rerank strategy")
+    # Original retrieval and lexical coverage use ranks, not incompatible raw scores.
+    blended = [
+        (cid, (1 - lexical_weight) / (61 + old_rank) + lexical_weight / (61 + new_rank), old_rank)
+        for new_rank, (cid, _, old_rank) in enumerate(scored)
+    ]
+    blended.sort(key=lambda row: (-row[1], row[2]))
+    return [(cid, score) for cid, score, _ in blended]
 
 
 def expand_parent(

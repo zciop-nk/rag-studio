@@ -45,6 +45,17 @@ def test_rerank_lexical_coverage_then_original_order():
     assert res[0][1] == 1.0 and res[-1][1] == 0.0
 
 
+def test_rerank_rank_blend_preserves_original_at_zero_weight():
+    candidates = [("a", "rare term"), ("b", "rare term common boilerplate"), ("c", "common boilerplate")]
+    zero = engine.rerank_lexical("rare term common", candidates, "char_bigram", "rank_blend", 0.0)
+    assert [cid for cid, _ in zero] == ["a", "b", "c"]
+    blended = engine.rerank_lexical("rare term common", candidates, "char_bigram", "rank_blend", 0.25)
+    assert blended[0][0] == "a"
+    assert {cid for cid, _ in blended} == {"a", "b", "c"}
+    legacy = engine.rerank_lexical("rare term common", candidates, "char_bigram")
+    assert legacy[0][0] == "b"
+
+
 def test_expand_parent_merges_neighbors_and_records_context():
     corpus = {f"r1-{i}": engine.ChunkRecord(f"r1-{i}", f"t{i}", {"revision_id": "r1", "seq": i}) for i in range(6)}
     corpus["x"] = engine.ChunkRecord("x", "other", {"revision_id": "r2", "seq": 0})

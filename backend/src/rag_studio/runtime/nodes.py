@@ -68,6 +68,10 @@ class QueryExpandP(_P):
 class RerankLexicalP(_P):
     top: int = Field(10, ge=1, le=100, title="남길 수")
     tokenizer: Literal["kiwi", "char_bigram"] = Field("kiwi", title="토크나이저")
+    strategy: Literal["coverage", "rank_blend"] = Field(
+        "coverage", title="재순위 방식", description="기존 포함률 또는 원래 검색 순위를 보존하는 순위 결합"
+    )
+    lexical_weight: float = Field(0.25, ge=0.0, le=1.0, title="결합 시 핵심어 순위 비중")
 
 
 class ExpandParentP(_P):
