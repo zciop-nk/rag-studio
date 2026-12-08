@@ -270,4 +270,7 @@ def test_structure_snapshot_does_not_change_baseline(client: TestClient, app):
     assert old["chunk_count"] == 1 and new["chunk_count"] == 2
     assert old["chunk_config_hash"] != new["chunk_config_hash"]
     assert old["revision_ids"] == new["revision_ids"]
-    assert client.get(f"/api/v1/projects/{pid}/snapshots/{old['id']}").json()["data"]["content_hash"] == old["content_hash"]
+    assert (
+        client.get(f"/api/v1/projects/{pid}/snapshots/{old['id']}").json()["data"]["content_hash"]
+        == old["content_hash"]
+    )
