@@ -1,0 +1,48 @@
+name: Studio fixed-evidence generation diagnostics
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_generation_diagnostics.py'
+      - 'backend/src/rag_studio/runtime/structured_answer.py'
+      - 'tests/backend/unit/test_structured_answer.py'
+      - '.github/workflows/studio-generation-diagnostics.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-generation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['qwen2.5:1.5b', 'qwen2.5:3b']
+    env:
+      MODEL: ${{ matrix.model }}
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start actual CPU Ollama
+        run: |
+          docker run -d --name rs-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.17
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:11434/api/version
+          docker exec rs-ollama ollama pull "$MODEL"
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_generation_diagnostics.py --model "$MODEL" --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --out dist/generation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generation-${{ strategy.job-index }}
+          path: dist/generation/
