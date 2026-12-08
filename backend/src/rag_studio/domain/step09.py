@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .schemas import Locator
 
 
 class _Input(BaseModel):
@@ -43,6 +45,18 @@ class ResponseMapping(_Input):
     answer_path: str | None = Field(default="answer", max_length=120)
     candidates_path: str | None = Field(default=None, max_length=120)
     status_path: str | None = Field(default=None, max_length=120)
+    candidate_id_path: str | None = Field(default=None, min_length=1, max_length=120)
+    candidate_id_map: dict[str, Locator] = Field(default_factory=dict, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_id_mapping(self) -> ResponseMapping:
+        if self.candidate_id_map and not self.candidates_path:
+            raise ValueError("ID 매핑에는 후보 배열 경로가 필요해요")
+        if self.candidate_id_path and not self.candidate_id_map:
+            raise ValueError("ID 경로에는 검수된 원문 위치 매핑이 필요해요")
+        if any(not key.strip() or len(key) > 200 for key in self.candidate_id_map):
+            raise ValueError("외부 후보 ID는 1~200자예요")
+        return self
 
 
 class ConnectionInput(_Input):
