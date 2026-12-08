@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -212,9 +213,14 @@ def run_online(
             ranked = [multi(qs, bm_search, p.k)]
             trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
-                if len(ranked[0]) < min(p.min_hits, p.k):
+                codes = list(dict.fromkeys(re.findall(r"\b[A-Za-z]{1,12}[-_]\d{1,10}[A-Za-z]?\b", qs[0])))
+                focus = " ".join(codes[:3]) if p.focus_codes else ""
+                if focus or len(ranked[0]) < min(p.min_hits, p.k):
                     normalized = reasoning.normalize_retry(qs[0])
-                    proposed = [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
+                    if focus:
+                        proposed = [focus]
+                    else:
+                        proposed = [normalized] if normalized and normalized != qs[0] else expand_queries(qs[0], 2)
                     tokenizer = get_tokenizer(idx.tokenizer_name)
                     used = [set(tokenizer(q)) for q in qs]
                     extra = [q for q in proposed if set(tokenizer(q)) and set(tokenizer(q)) not in used][:1]
@@ -236,6 +242,7 @@ def run_online(
                     if extra_query is None:
                         break
                     seen_queries.add(extra_query)
+                    # Only explicitly linked titles are followed; query cycles remain bounded.
                     hits = multi([extra_query], bm_search, p.k)
                     ranked.append(hits)
                     trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})

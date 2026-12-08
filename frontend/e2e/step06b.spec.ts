@@ -92,6 +92,8 @@ test("P12: 실행 전 점검(분모·차단 사유) → 실행 · P13: 분모가
   await expect(drawer.getByRole("button", { name: /보류 정확도/ })).toHaveAttribute("aria-pressed", "true");
   await expect(drawer.getByRole("button", { name: /근거 충실성/ })).toBeVisible();
   await expect(drawer.getByRole("button", { name: "평가 실행" })).toBeEnabled();
+  await drawer.getByLabel("로컬 반복 연산 재사용 (실험 가속)").check();
+  await drawer.getByLabel("이전 평가의 검색 순위 캐시도 재사용").check();
   await axeCritical(page, "P12");
   await shots(page, "P12");
   await drawer.getByRole("button", { name: "평가 실행" }).click();
@@ -102,6 +104,11 @@ test("P12: 실행 전 점검(분모·차단 사유) → 실행 · P13: 분모가
   await expect(tiles.getByText("3 / 3", { exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: "사실", exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Markdown 보고서" })).toHaveAttribute("href", /report\.md$/);
+  await page.getByRole("button", { name: "종합 평가 기준 열기" }).click();
+  await page.locator("#composite-ndcg").fill("70");
+  await page.locator("#composite-recall").fill("30");
+  await page.getByRole("button", { name: "종합 점수 계산" }).click();
+  await expect(page.getByText(/자체 점수: [0-9.]+ \/ 100/)).toBeVisible();
   await axeCritical(page, "P13");
   await shots(page, "P13");
 });

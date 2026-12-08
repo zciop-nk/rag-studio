@@ -147,15 +147,25 @@ def run_query(
             if execution_cache is not None and art.fingerprint is not None:
                 cached = execution_cache.compute(
                     "extractive",
-                    [art.fingerprint, rewritten, [asdict(e) for e in evidence], p.max_sentences, p.min_overlap],
-                    lambda: asdict(gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)),
+                    [
+                        art.fingerprint,
+                        rewritten,
+                        [asdict(e) for e in evidence],
+                        p.max_sentences,
+                        p.min_overlap,
+                        p.deduplicate,
+                    ],
+                    lambda: asdict(
+                        gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+                    ),
                 )
                 res = gen.GenResult(**cached)
             else:
-                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap)
+                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
         else:
             prov = budget.provider(s, p.provider_id)
-            msgs = gen.build_messages(rewritten, evidence)
+            msgs = gen.build_messages(rewritten, evidence, p.prompt_profile)
+            gen_notes["prompt_profile"] = p.prompt_profile
             try:
                 reply, cost, info = budget.call(
                     s,

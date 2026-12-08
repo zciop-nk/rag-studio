@@ -535,6 +535,7 @@ export interface EvaluationSummary {
     observed_cases: number;
     eta_is_estimate: boolean;
     cache_enabled: boolean;
+    persistent_cache?: boolean;
     cache: { hits: number; misses: number; evictions: number };
   };
   final: boolean;

@@ -30,3 +30,18 @@ def test_cache_does_not_store_failed_operations():
         cache.compute("search", ["query"], fail)
     assert cache.stats()["entries"] == 0
     assert cache.compute("search", ["query"], lambda: [1]) == [1]
+
+
+def test_persistent_rank_cache_integrity_and_no_answer_storage():
+    first = ExecutionCache()
+    assert first.compute("bm25", ["art", "query"], lambda: [("a", 1.0)]) == [("a", 1.0)]
+    first.compute("extractive", ["art", "query"], lambda: {"answer": "private evidence"})
+    raw = first.dump_search("code-v1")
+    assert b"private evidence" not in raw and b"query" not in raw
+    second = ExecutionCache()
+    assert second.restore_search(raw, "code-v2") == 0
+    assert second.restore_search(raw[:-1], "code-v1") == 0
+    assert second.restore_search(raw, "code-v1") == 1
+    assert second.compute("bm25", ["art", "query"], lambda: []) == [("a", 1.0)]
+    assert second.stats()["hits"] == 1
+    assert second.compute("bm25", ["changed-art", "query"], lambda: [("b", 1.0)]) == [("b", 1.0)]
