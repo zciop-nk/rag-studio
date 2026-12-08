@@ -11,7 +11,7 @@ import {
   type SourceDoc,
   type UploadResult,
 } from "../api/client";
-import { Badge, Button, Card, EmptyState, Notice, Segmented, Spinner, TextField } from "../components/ui";
+import { Badge, Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { formatBytes, PARSE_STATUS } from "../components/status";
 
@@ -29,6 +29,7 @@ export function SourcesPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
   const [maxChars, setMaxChars] = useState("800");
+  const [chunkMethod, setChunkMethod] = useState("paragraph");
   const [suggest, setSuggest] = useState(true);
   const [snapshotJob, setSnapshotJob] = useState<string | null>(null);
 
@@ -97,7 +98,7 @@ export function SourcesPage() {
     onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
   });
   const snapshot = useMutation({
-    mutationFn: () => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: { max_chars: Number(maxChars) } }),
+    mutationFn: () => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: { max_chars: Number(maxChars), method: chunkMethod } }),
     onSuccess: (r) => {
       setSnapshotJob(r.job_id);
       toast({ tone: "neutral", message: "스냅샷을 만드는 중이에요 — 끝나면 목록에 나타나요.", action: { label: "실행 이력 보기", onClick: () => nav(`/projects/${pid}/jobs`) } });
@@ -296,6 +297,7 @@ export function SourcesPage() {
             : "스냅샷이 아직 없어요 — 구성과 평가는 스냅샷 기준으로 실행해요."}
         </span>
         <span className="row">
+          <SelectField id="chunk-method" label="청킹 방식" value={chunkMethod} options={[{value:"paragraph",label:"문단 기준 (기본)"},{value:"fixed",label:"글자 수 기준"},{value:"structure",label:"문서 구조 기준 (제목·표·레코드)"}]} onChange={e=>setChunkMethod(e.target.value)} />
           <TextField id="max-chars" label="청크 최대 글자" hint="검색 단위의 최대 길이. 크기를 바꾸면 새 스냅샷·색인이 필요해요." value={maxChars} onChange={(e) => setMaxChars(e.target.value)} error={maxErr} inputMode="numeric" />
           <Button variant="primary" disabled={all.length === 0 || pending > 0 || !!maxErr || snapshot.isPending} onClick={() => snapshot.mutate()} title={pending > 0 ? "처리 중인 자료가 끝나면 만들 수 있어요" : undefined}>
             스냅샷 {nextSeq} 만들기
