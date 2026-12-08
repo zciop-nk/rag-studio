@@ -22,7 +22,11 @@ DOMAINS = [
             ("bearing", "The bearing oil inspection interval is 500 operating hours."),
             ("sensor", "Calibrate the humidity sensor using the reference chamber."),
         ],
-        ["What does inverter error E17 indicate?", "What is the bearing oil inspection interval?", "How to calibrate humidity sensor?"],
+        [
+            "What does inverter error E17 indicate?",
+            "What is the bearing oil inspection interval?",
+            "How to calibrate humidity sensor?",
+        ],
     ),
     (
         "subscription",
@@ -31,7 +35,11 @@ DOMAINS = [
             ("invoice", "An invoice can be downloaded from the billing history."),
             ("access", "Account access is revoked when the workspace membership expires."),
         ],
-        ["When can annual subscription refunds be requested?", "Where is an invoice downloaded?", "When is workspace account access revoked?"],
+        [
+            "When can annual subscription refunds be requested?",
+            "Where is an invoice downloaded?",
+            "When is workspace account access revoked?",
+        ],
     ),
 ]
 
