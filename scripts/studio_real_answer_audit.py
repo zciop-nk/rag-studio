@@ -143,15 +143,12 @@ def main() -> None:
         if any(len(result) != len(qids) for result in subset.values()):
             raise ValueError("incomplete paired cohort")
         aggregate = {
-            profile: {key: mean(row[key] for row in results) for key in metrics}
-            for profile, results in subset.items()
+            profile: {key: mean(row[key] for row in results) for key in metrics} for profile, results in subset.items()
         }
         regressions = {
             profile: {
                 key: [
-                    a["id"]
-                    for a, b in zip(subset["legacy"], subset[profile], strict=True)
-                    if b[key] < a[key] - 1e-12
+                    a["id"] for a, b in zip(subset["legacy"], subset[profile], strict=True) if b[key] < a[key] - 1e-12
                 ]
                 for key in metrics
             }
@@ -171,10 +168,7 @@ def main() -> None:
     report["accepted"] = {
         profile: all(
             cohort["aggregates"][profile]["token_f1"] > cohort["aggregates"]["legacy"]["token_f1"]
-            and all(
-                cohort["aggregates"][profile][key] >= cohort["aggregates"]["legacy"][key]
-                for key in metrics
-            )
+            and all(cohort["aggregates"][profile][key] >= cohort["aggregates"]["legacy"][key] for key in metrics)
             and not cohort["regressions"][profile]["exact"]
             and not cohort["regressions"][profile]["token_f1"]
             and cohort["status_counts"][profile].get("error", 0) <= cohort["status_counts"]["legacy"].get("error", 0)
