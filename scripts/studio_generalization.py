@@ -135,12 +135,13 @@ def load_hf(name: str, split: str, cache: Path) -> tuple[list, dict, dict, dict]
     with paths["qrels"].open(encoding="utf-8", newline="") as stream:
         judgments = list(csv.DictReader(stream, delimiter="\t"))
     corpus, queries, qrels = load_rows(corpus_rows, query_rows, judgments)
-    return corpus, queries, qrels, {
+    provenance = {
         "source": f"https://huggingface.co/datasets/BeIR/{name}",
         "corpus_revision": corpus_revision,
         "qrels_revision": qrels_revision,
         "file_sha256": hashes,
     }
+    return corpus, queries, qrels, provenance
 
 
 def spec_for(candidate: str) -> PipelineSpec:
