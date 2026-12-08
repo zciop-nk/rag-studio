@@ -1,0 +1,36 @@
+name: Studio real multi-hop data audit
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_hotpot_audit.py'
+      - '.github/workflows/studio-hotpot-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hotpot-audit-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_hotpot_audit.py --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --out dist/hotpot-audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hotpot-audit
+          path: dist/hotpot-audit/
+          if-no-files-found: warn
