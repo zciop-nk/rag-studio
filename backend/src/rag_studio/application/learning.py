@@ -474,6 +474,10 @@ def improvement_preview(
                 if exc.code not in ("IMPROVEMENT_UNSUPPORTED", "MODEL_UNAVAILABLE"):
                     raise
                 continue
+            if candidate_strategy == "parameter":
+                node = next((n for n in v.spec["nodes"] if n["id"] == plan["node"]), None)
+                if node is None or node["type"].startswith("answer.") == bool(advice["evidence"].get("search")):
+                    continue
             plan.pop("plan_hash", None)
             return _with_plan_hash({**plan, "requested_strategy": "auto", "diagnostic_advice": advice})
         raise DomainError(

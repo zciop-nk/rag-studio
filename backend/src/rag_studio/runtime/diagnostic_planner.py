@@ -1,4 +1,5 @@
 """Read-only diagnostic routing. Observed evidence is a hypothesis, not an approval."""
+
 from __future__ import annotations
 
 from typing import Any
