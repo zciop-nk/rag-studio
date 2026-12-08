@@ -137,7 +137,7 @@ def run(cache: Path) -> dict[str, Any]:
                 raise ValueError("cancelled cycle resumed")
             recommended = data("GET", f"{base}/evaluations/{result['current']}")
             return {
-                "scope": "public HotpotQA validation subset; all supplied distractor passages pooled; stress baseline k=1",
+                "scope": "HotpotQA validation subset; all distractor passages pooled; stress baseline k=1",
                 "file_sha256": digest,
                 "case_ids": list(cases),
                 "documents": len(corpus),
