@@ -13,10 +13,12 @@ FOLLOWUP = re.compile(r"^(?:그럼|그러면|그렇다면|그건|그것|그 경�
 RESET = re.compile(r"^(?:다른 질문|새 주제|별개로|이제 다른|주제를 바꿔|new topic\b|different question\b)", re.I)
 FOLLOWUP_EN = re.compile(
     r"^(?:what about (?:it|that|this|them|those)\b|(?:and|then)\s+(?:what|how|when|where|why)\b"
-    r"|(?:what|how|when|where|why)\b.{0,60}\b(?:it|that|they|them|those)\b)",
+    r"|(?:how long|how much|when|where|why)\s+(?:is|are|does|do|did|can|will|was|were)\s+(?:it|they)\b)",
     re.I,
 )
-REL_EN = re.compile(r"\b(?:last year|this year|next year|last month|this month|next month|yesterday|today|tomorrow)\b", re.I)
+REL_EN = re.compile(
+    r"\b(?:last year|this year|next year|last month|this month|next month|yesterday|today|tomorrow)\b", re.I
+)
 REL_TRANSLATION = {
     "last year": "작년",
     "this year": "올해",
@@ -29,14 +31,14 @@ REL_TRANSLATION = {
     "tomorrow": "내일",
 }
 
-
-def is_followup(question: str) -> bool:
-    return bool(FOLLOWUP.match(question) or FOLLOWUP_EN.match(question))
-
 ABS = re.compile(r"(?<!\d)(\d{4})년(?:\s*(\d{1,2})월(?:\s*(\d{1,2})일)?)?")
 ISO = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 REL = re.compile(r"작년|지난해|올해|금년|내년|지난\s*달|이번\s*달|다음\s*달|어제|오늘|내일")
 REF = re.compile(r"(?:참조|관련\s*문서|연계\s*규정)\s*[:：]\s*([^\n.!?。]{2,80})")
+
+
+def is_followup(question: str) -> bool:
+    return bool(FOLLOWUP.match(question) or FOLLOWUP_EN.match(question))
 
 
 class NumericFact(BaseModel):
