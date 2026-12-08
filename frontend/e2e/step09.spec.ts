@@ -66,10 +66,10 @@ test("P16: 두 변수의 실제 격자 탐색 → 승인 전 버전 유지 → �
   await expect(page.getByLabel("기준 구성")).toHaveValue(vid);
   await expect(page.getByLabel("잠긴 평가셋")).toHaveValue(did);
   await page.getByLabel("탐색 파라미터 1", { exact: true }).selectOption("fuse:top");
-  await page.getByLabel("탐색 값 1 (쉼표 구분)").fill("2,5");
+  await page.getByLabel("탐색 값 1 (쉼표 구분)").fill("5,10");
   await page.getByRole("button", { name: "파라미터 추가" }).click();
   await page.getByLabel("탐색 파라미터 2", { exact: true }).selectOption("bm25:k");
-  await page.getByLabel("탐색 값 2 (쉼표 구분)").fill("5,10");
+  await page.getByLabel("탐색 값 2 (쉼표 구분)").fill("10,20");
   await expect(page.getByRole("button", { name: "탐색 실행", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "실행 전 점검" }).click();
   await expect(page.getByText(new RegExp(`후보 4개 · dev ${devCount}문항`))).toBeVisible();

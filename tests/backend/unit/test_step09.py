@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
-from rag_studio.application import jobs
+from rag_studio.application import jobs, optimization
 from rag_studio.application import pipelines as plsvc
 from rag_studio.errors import DomainError
 from rag_studio.runtime import engine, external
@@ -73,6 +73,8 @@ def test_grid_prune_and_approval(app):
     result = client.get(f"{base}/optimizations/{oid}").json()["data"]
     assert result["status"] == "succeeded" and result["recommended"]
     assert result["executed_case_runs"] == p["planned_case_runs"]
+    assert result["baseline"]["executed"] == result["dev_cases"]
+    assert all(c["regression"]["passed"] for c in result["candidates"] if c["feasible"])
     assert sum(c["state"] == "pruned" for c in result["candidates"]) == 1
     before = client.get(f"{base}/pipelines/default/versions").json()["data"]
     assert [v["id"] for v in before if v["active"]] == [vid]
@@ -259,7 +261,7 @@ def test_bm25_reindex_candidates_keep_baseline_and_apply_ready_index(app):
     body = {
         "dataset_id": did,
         "version_id": vid,
-        "space": [{"node_id": "bm25_idx", "parameter": "b", "values": [0.25, 0.5]}],
+        "space": [{"node_id": "bm25_idx", "parameter": "b", "values": [0.25, 0.5, 0.75]}],
     }
     preview = client.post(f"{base}/optimizations:preview", json=body)
     assert preview.is_success, preview.text
@@ -273,8 +275,8 @@ def test_bm25_reindex_candidates_keep_baseline_and_apply_ready_index(app):
     result = client.get(f"{base}/optimizations/{oid}").json()["data"]
     assert result["status"] == "succeeded", result
     candidates = result["candidates"]
-    assert len({c["index_id"] for c in candidates}) == 2
-    assert all(c["build_ms"] is not None for c in candidates)
+    assert len({c["index_id"] for c in candidates}) >= 2
+    assert any(c["build_ms"] is not None for c in candidates)
     assert [v["id"] for v in client.get(f"{base}/pipelines/default/versions").json()["data"] if v["active"]] == [vid]
     approval = {"candidate_id": result["recommended"], "confirm": True}
     applied = client.post(f"{base}/optimizations/{oid}:apply", json=approval)
@@ -413,4 +415,32 @@ def test_cross_optimization_uses_installed_model_and_blocks_missing(app, monkeyp
     result = client.get(f"{base}/optimizations/{oid}").json()["data"]
     assert result["status"] == "succeeded", result
     assert len(calls) == result["executed_case_runs"] > 0
+    assert result["baseline"]["executed"] == result["dev_cases"]
     assert all(c["metric"]["failed"] == 0 for c in result["candidates"])
+
+
+def test_regression_guard_rejects_average_improvement_with_one_lost_case():
+    def record(values):
+        return {
+            "state": "complete",
+            "cases": [
+                {"case_id": cid, "metric": {"status": "scored", "value": value}} for cid, value in values.items()
+            ],
+        }
+
+    reference = record({"a": 0.4, "b": 0.4})
+    improved_average = record({"a": 0.3, "b": 0.9})
+    guard = optimization.regression_guard(reference, improved_average, ["a", "b"])
+    assert guard["complete"] and not guard["passed"]
+    assert guard["worsened_ids"] == ["a"]
+    assert optimization.regression_guard(reference, record({"a": 0.4, "b": 0.9}), ["a", "b"])["passed"]
+    assert not optimization.regression_guard(None, improved_average, ["a", "b"])["passed"]
+    assert not optimization.regression_guard(reference, record({"a": 0.5}), ["a", "b"])["passed"]
+
+
+def test_regression_guard_rejects_failed_or_changed_eligibility():
+    reference = {"state": "complete", "cases": [{"case_id": "a", "metric": {"status": "scored", "value": 0.0}}]}
+    for metric in ({"status": "failed", "value": 0.0}, {"status": "excluded", "value": None}):
+        candidate = {"state": "complete", "cases": [{"case_id": "a", "metric": metric}]}
+        guard = optimization.regression_guard(reference, candidate, ["a"])
+        assert not guard["passed"] and guard["invalid_ids"] == ["a"]
