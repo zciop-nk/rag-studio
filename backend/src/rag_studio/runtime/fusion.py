@@ -9,7 +9,9 @@ import math
 from collections.abc import Sequence
 
 
-def rrf(ranked: Sequence[Sequence[str]], k: int = 60, *, weights: Sequence[float] | None = None) -> list[tuple[str, float]]:
+def rrf(
+    ranked: Sequence[Sequence[str]], k: int = 60, *, weights: Sequence[float] | None = None
+) -> list[tuple[str, float]]:
     if k <= 0:
         raise ValueError("RRF k는 1 이상이어야 해요")
     if weights is None:
