@@ -119,7 +119,9 @@ def main() -> None:
         key: [a["id"] for a, b in zip(rows["legacy"], rows["grounded"], strict=True) if b[key] < a[key] - 1e-12]
         for key in metrics
     }
-    report["status_counts"] = {profile: dict(Counter(r["status"] for r in results)) for profile, results in rows.items()}
+    report["status_counts"] = {
+        profile: dict(Counter(r["status"] for r in results)) for profile, results in rows.items()
+    }
     report["automatic_activation"] = False
     report["status"] = "completed"
     write(output, report)
