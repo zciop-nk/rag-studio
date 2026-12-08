@@ -166,7 +166,7 @@ def run_online(
             if context_questions[qsrc] != question:
                 notes.append({"kind": "answer_query", "stage": nid, "question": context_questions[qsrc]})
             continue  # 생성은 검색 후 별도 단계(runtime.generate)
-        if node.type in ("query.expand", "query.context", "query.decompose"):
+        if node.type in ("query.expand", "query.context", "query.decompose", "query.plan"):
             parent = _producer(spec, nid, "query")[0]
             base = queries[parent]
             context_questions[nid] = context_questions[parent]
@@ -183,6 +183,10 @@ def run_online(
                     )
                 queries[nid] = [rewritten] if rewritten != original else base
                 notes.append({"kind": "context", "stage": nid, "original": original, "rewritten": rewritten, **detail})
+            elif node.type == "query.plan":
+                planned = [q for v in base for q in reasoning.plan_queries(v, p.max_queries)]
+                queries[nid] = list(dict.fromkeys(planned))[: p.max_queries]
+                notes.append({"kind": "queries", "stage": nid, "queries": queries[nid], "experimental": True})
             elif node.type == "query.decompose":
                 sub = [q for v in base for q in reasoning.decompose(v, p.max_queries)]
                 queries[nid] = list(dict.fromkeys(sub))[: p.max_queries]

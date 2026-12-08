@@ -451,3 +451,29 @@ def test_code_focused_retrieval_adds_bounded_query():
     steps = notes[0]["steps"]
     assert len(steps) == 2
     assert steps[1]["queries"] == ["E-17"]
+
+
+def test_opt_in_plan_preserves_original_and_bounds():
+    question = "Which was founded earlier, Acme Motors or Beacon Labs?"
+    queries = reasoning.plan_queries(question, 3)
+    assert queries == [question, "Acme Motors", "Beacon Labs"]
+    assert reasoning.plan_queries("printer error code E-17", 3) == ["printer error code E-17"]
+    assert reasoning.plan_queries(question, 1) == [question]
+    assert reasoning.plan_queries("연차 휴가는 며칠?", 3) == ["연차 휴가는 며칠?"]
+
+
+def test_plan_graph_is_explicit_and_legacy_unchanged():
+    question = "Which was founded earlier, Acme Motors or Beacon Labs?"
+    corpus = [
+        engine.ChunkRecord("a", "Acme Motors founded 1920"),
+        engine.ChunkRecord("b", "Beacon Labs founded 1950"),
+        engine.ChunkRecord("c", "earlier founders of local businesses"),
+    ]
+    plain, plan = spec(), spec(middle="query.plan")
+    art = engine.build_offline(plain, corpus)
+    before, _, _ = engine.run_online(plain, art, question)
+    planned, _, notes = engine.run_online(plan, art, question)
+    after, _, _ = engine.run_online(plain, art, question)
+    assert before == after
+    assert notes[0]["queries"] == [question, "Acme Motors", "Beacon Labs"]
+    assert {"a", "b"} <= {candidate.chunk_id for candidate in planned}
