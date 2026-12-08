@@ -36,6 +36,7 @@ POLICY = {
     "EXTERNAL_DNS",
     "EXTERNAL_KEY",
     "EXTERNAL_AUTH",
+    "EXTERNAL_ID_UNMAPPED",
 }
 METRICS = [*M.RETRIEVAL_METRICS, "abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS]
 
@@ -68,6 +69,7 @@ def get(s: Session, pid: str, cid: str) -> ExternalConnection:
 def create(s: Session, pid: str, cfg: ConnectionInput) -> ExternalConnection:
     get_project(s, pid)
     external.endpoint(cfg.url, settings_service.get_section(s, "security")["url_allowlist"])
+    validate_mapping(s, pid, cfg.mapping)
     row = ExternalConnection(id=jobs.new_id("conn"), project_id=pid, config=cfg.model_dump(mode="json"))
     s.add(row)
     s.flush()
@@ -78,7 +80,7 @@ def out(c: ExternalConnection) -> dict[str, Any]:
     return {"id": c.id, "config": c.config, "capability": c.capability, "tested_at": c.tested_at}
 
 
-def _at(raw: dict[str, Any], path: str | None) -> Any:
+def _at(raw: Any, path: str | None) -> Any:
     if path is None:
         return None
     node: Any = raw
@@ -87,6 +89,23 @@ def _at(raw: dict[str, Any], path: str | None) -> Any:
             raise _error("EXTERNAL_MAPPING", f"응답 매핑 경로를 찾을 수 없어요: {path}")
         node = node[part]
     return node
+
+
+def validate_locator(s: Session, pid: str, loc: Locator) -> None:
+    rev = s.get(DocumentRevision, loc.revision_id)
+    if (
+        rev is None
+        or rev.project_id != pid
+        or rev.document_id != loc.document_id
+        or rev.char_count is None
+        or loc.char_end > rev.char_count
+    ):
+        raise _error("EXTERNAL_MAPPING", "현재 프로젝트 원문 리비전·범위와 일치하지 않는 후보예요")
+
+
+def validate_mapping(s: Session, pid: str, mapping: ResponseMapping) -> None:
+    for loc in mapping.candidate_id_map.values():
+        validate_locator(s, pid, loc)
 
 
 def mapped(s: Session, pid: str, raw: dict[str, Any], mapping: ResponseMapping) -> dict[str, Any]:
@@ -105,19 +124,21 @@ def mapped(s: Session, pid: str, raw: dict[str, Any], mapping: ResponseMapping) 
             raise _error("EXTERNAL_MAPPING", "후보 위치 목록은 최대 200개 배열이어야 해요")
         locs = []
         for raw_loc in items:
-            try:
-                loc = Locator.model_validate(raw_loc)
-            except ValidationError as exc:
-                raise _error("EXTERNAL_MAPPING", "후보는 표준 원문 locator 형식이어야 해요") from exc
-            rev = s.get(DocumentRevision, loc.revision_id)
-            if (
-                rev is None
-                or rev.project_id != pid
-                or rev.document_id != loc.document_id
-                or rev.char_count is None
-                or loc.char_end > rev.char_count
-            ):
-                raise _error("EXTERNAL_MAPPING", "현재 프로젝트 원문 리비전·범위와 일치하지 않는 후보예요")
+            if mapping.candidate_id_map:
+                external_id = _at(raw_loc, mapping.candidate_id_path) if mapping.candidate_id_path else raw_loc
+                if (
+                    not isinstance(external_id, (str, int))
+                    or isinstance(external_id, bool)
+                    or str(external_id) not in mapping.candidate_id_map
+                ):
+                    raise _error("EXTERNAL_ID_UNMAPPED", "외부 후보 ID의 검수된 원문 위치 매핑이 필요해요")
+                loc = mapping.candidate_id_map[str(external_id)]
+            else:
+                try:
+                    loc = Locator.model_validate(raw_loc)
+                except ValidationError as exc:
+                    raise _error("EXTERNAL_MAPPING", "후보는 표준 원문 locator 형식이어야 해요") from exc
+            validate_locator(s, pid, loc)
             locs.append(loc.model_dump(mode="json"))
     return {"answer": answer, "answer_status": status, "candidates": locs}
 
@@ -348,6 +369,7 @@ def _repeat_conditions(s: Session, pid: str, ev: EvaluationRow, repeat_of: str |
 def import_jsonl(s: Session, pid: str, body: ImportInput) -> EvaluationRow:
     if len(body.text.encode()) > 1000000:
         raise _error("IMPORT_SIZE", "JSONL은 1MB까지 가져올 수 있어요")
+    validate_mapping(s, pid, body.mapping)
     ev = _new_eval(s, pid, body.dataset_id, body.split, body.k, "external:jsonl", body.mapping.model_dump(mode="json"))
     _repeat_conditions(s, pid, ev, body.repeat_of, body.revision_label)
     seen: set[str] = set()

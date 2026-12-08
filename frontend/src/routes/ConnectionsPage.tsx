@@ -36,6 +36,8 @@ export function ConnectionsPage() {
   const [answerPath, setAnswerPath] = useState("answer");
   const [candidatesPath, setCandidatesPath] = useState("");
   const [statusPath, setStatusPath] = useState("");
+  const [candidateIdPath, setCandidateIdPath] = useState("");
+  const [candidateMap, setCandidateMap] = useState("");
   const [cid, setCid] = useState("");
   const [question, setQuestion] = useState("");
   const [transfer, setTransfer] = useState(false);
@@ -54,12 +56,16 @@ export function ConnectionsPage() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   } });
   const connection = list.data?.find((c) => c.id === cid) ?? list.data?.[0];
-  const mapping = { answer_path: answerPath.trim() || null, candidates_path: candidatesPath.trim() || null, status_path: statusPath.trim() || null };
+  const mapping = () => {
+    const idMap: unknown = candidateMap.trim() ? JSON.parse(candidateMap) : {};
+    if (!idMap || typeof idMap !== "object" || Array.isArray(idMap)) throw new Error("ID 매핑은 JSON 객체여야 해요.");
+    return { answer_path: answerPath.trim() || null, candidates_path: candidatesPath.trim() || null, status_path: statusPath.trim() || null, candidate_id_path: candidateIdPath.trim() || null, candidate_id_map: idMap };
+  };
   const reset = () => { setTransfer(false); setFree(false); };
-  const create = useMutation({ mutationFn: () => api.post<Connection>(`${base}/connections`, { name, url, question_field: questionField, api_key_env: keyEnv || null, mapping }), onSuccess: (r) => { setCid(r.id); reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
+  const create = useMutation({ mutationFn: () => api.post<Connection>(`${base}/connections`, { name, url, question_field: questionField, api_key_env: keyEnv || null, mapping: mapping() }), onSuccess: (r) => { setCid(r.id); reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
   const test = useMutation({ mutationFn: () => api.post<TestResult>(`${base}/connections/${connection?.id}:test`, { question, confirm_external: transfer, confirm_no_cost: free }), onSuccess: () => { reset(); void qc.invalidateQueries({ queryKey: ["connections", pid] }); } });
   const evaluate = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/connections/${connection?.id}:evaluate`, { ...conditions, confirm_external: transfer, confirm_no_cost: free }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
-  const imp = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/imports`, { ...conditions, mapping, text: jsonl }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
+  const imp = useMutation({ mutationFn: () => api.post<{ evaluation_id: string }>(`${base}/imports`, { ...conditions, mapping: mapping(), text: jsonl }), onSuccess: (r) => nav(`${base}/evaluations/${r.evaluation_id}`) });
   return (
     <div className="page page--wide">
       <header className="page__head"><div><h1 className="page__title">외부 RAG</h1><p className="page__sub">외부 시스템을 변경하지 않고 응답을 검증해요. 없는 값은 N/A로 평가합니다.</p></div></header>
@@ -72,9 +78,13 @@ export function ConnectionsPage() {
           <TextField id="ext-key" label="키 환경 변수 이름 (선택)" value={keyEnv} onChange={(e) => setKeyEnv(e.target.value)} hint="RS_EXT_RAG_로 시작하는 이름만 입력하세요. 키 값은 넣지 마세요." />
           <TextField id="ext-question" label="요청 질문 필드" value={questionField} onChange={(e) => setQuestionField(e.target.value)} />
           <TextField id="ext-answer" label="응답 답변 경로" value={answerPath} onChange={(e) => setAnswerPath(e.target.value)} />
-          <TextField id="ext-candidates" label="후보 locator 배열 경로 (선택)" value={candidatesPath} onChange={(e) => setCandidatesPath(e.target.value)} hint="없으면 검색 지표 N/A" />
+          <TextField id="ext-candidates" label="후보 배열 경로 (선택)" value={candidatesPath} onChange={(e) => setCandidatesPath(e.target.value)} hint="없으면 검색 지표 N/A" />
           <TextField id="ext-status" label="명시적 답변 상태 경로 (선택)" value={statusPath} onChange={(e) => setStatusPath(e.target.value)} />
         </div>
+        <TextField id="ext-candidate-id" label="후보 객체 안의 외부 ID 경로 (선택)" value={candidateIdPath} onChange={(e) => setCandidateIdPath(e.target.value)} hint="문자열 ID 배열이면 비워 두세요. 기존 locator 배열은 아래 매핑도 비워 두세요." />
+        <label htmlFor="ext-id-map">외부 후보 ID → 검수된 원문 위치 (선택 JSON)</label>
+        <textarea id="ext-id-map" className="input" rows={4} value={candidateMap} onChange={(e) => setCandidateMap(e.target.value)} placeholder={'{"external-1":{"document_id":"doc_...","revision_id":"rev_...","page":null,"char_start":0,"char_end":100}}'} />
+        <p className="field__hint">외부 후보 ID가 실제 가리키는 정확한 원문 범위를 연결하세요. 모르는 ID는 자동 추측하지 않아요. 문서 단위와 청크 단위 평가는 구분해야 해요.</p>
         <Button disabled={!name.trim() || !url.trim() || create.isPending} onClick={() => create.mutate()}>연결 저장</Button>
         {create.isError && <Notice tone="err">{errorMessage(create.error)}</Notice>}
       </Card>
