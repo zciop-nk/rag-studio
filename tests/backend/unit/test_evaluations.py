@@ -897,7 +897,5 @@ def test_evaluation_input_changes_are_blocked_and_history_preserved(client: Test
     assert detail["question"] == case["question"]
     latest = run_eval(client, app, pid, dataset_id=did)
     assert original["id"] not in latest["comparable_with"]
-    regression = client.post(
-        f"{base}/regression", json={"baseline_id": original["id"], "candidate_id": latest["id"]}
-    )
+    regression = client.post(f"{base}/regression", json={"baseline_id": original["id"], "candidate_id": latest["id"]})
     assert regression.status_code == 409
