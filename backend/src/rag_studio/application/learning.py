@@ -428,7 +428,12 @@ def compare_job(ctx: jobs.JobContext) -> None:
     eid = ctx.params["experiment_id"]
     for vid in ctx.items(ctx.params["version_ids"]):
         with ctx.db.session() as s:
+            final_test.lock(s)
             e = experiments.get(s, ctx.project_id, eid)
+            if e.limits.get("cycle_root_id"):
+                root = s.get(Job, e.limits["cycle_root_id"])
+                if root is None or root.params.get("cycle", {}).get("status") != "running":
+                    raise jobs.Cancelled()
             approval = e.limits.get("auto_approval") or {}
             for provider_id, approved in ctx.params.get("approved_providers", {}).items():
                 if budget.provider(s, provider_id).model_dump(mode="json") != approved:

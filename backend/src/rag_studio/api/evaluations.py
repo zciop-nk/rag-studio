@@ -9,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from ..application import evaluations as svc
-from ..application import learning, rubric_scoring
+from ..application import improvement_cycle, learning, rubric_scoring
 from ..application.projects import get_project
 from ..errors import DomainError
 from .deps import db_session
@@ -122,3 +122,31 @@ def improvement_submit(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
             body.get("confirm_paid") is True,
         )
     }
+
+
+@router.post("/projects/{pid}/evaluations/{eid}/improvement-cycle", status_code=202)
+def cycle_start(pid: str, eid: str, s: DB, body: BODY) -> dict[str, Any]:
+    if body.get("confirmed") is not True:
+        raise DomainError("CONFIRM_REQUIRED", "반복 실행 한도를 승인하세요", status_code=422)
+    try:
+        p95 = float(body.get("max_p95_ms", 1000))
+    except (ValueError, TypeError) as exc:
+        raise DomainError("CYCLE_LIMIT_INVALID", "지연 상한은 숫자예요", status_code=422) from exc
+    return {
+        "data": improvement_cycle.start(s, pid, eid, body.get("max_rounds", 2), body.get("max_evaluations", 12), p95)
+    }
+
+
+@router.get("/projects/{pid}/evaluations/{eid}/improvement-cycle")
+def cycle_latest(pid: str, eid: str, s: DB) -> dict[str, Any]:
+    return {"data": improvement_cycle.latest(s, pid, eid)}
+
+
+@router.post("/projects/{pid}/improvement-cycles/{root_id}:cancel")
+def cycle_cancel(pid: str, root_id: str, s: DB) -> dict[str, Any]:
+    return {"data": improvement_cycle.cancel(s, pid, root_id)}
+
+
+@router.post("/projects/{pid}/improvement-cycles/{root_id}:resume")
+def cycle_resume(pid: str, root_id: str, s: DB) -> dict[str, Any]:
+    return {"data": improvement_cycle.resume(s, pid, root_id)}
