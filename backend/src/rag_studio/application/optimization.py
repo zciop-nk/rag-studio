@@ -56,6 +56,10 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     if v is None or v.project_id != pid:
         raise NotFoundError("구성 버전")
     spec = pipelines.parse_spec(v.spec)
+    if any(n.type == "rerank.cross" for n in spec.nodes) and (
+        s.info.get("remote") or not pipelines.cross_available()
+    ):
+        raise _blocked("로컬 모델 라이브러리에서 Cross-Encoder를 설치하세요", "CROSS_ENCODER_UNAVAILABLE")
     snap = pipelines.resolve_snapshot(s, pid, spec, None)
     index = pipelines.find_index(s, pid, snap.id, spec.config_hash("offline"))
     if index is None:
@@ -368,6 +372,7 @@ def run(ctx: jobs.JobContext) -> None:
                         pipelines.embedder_factory,
                         checkpoint=lambda deadline=case_deadline: llm.check_deadline(deadline),
                         history=cfg.get("conversation", {}).get(cid, {}).get("history", []),
+                        cross_encoder=pipelines.cross_factory,
                     )
                     found = evaluations._locators(s, [h.chunk_id for h in hits])
                     locs = [found[h.chunk_id] for h in hits if h.chunk_id in found]
