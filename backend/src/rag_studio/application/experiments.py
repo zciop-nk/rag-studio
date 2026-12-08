@@ -472,7 +472,9 @@ def activate(s: Session, pid: str, eid: str, cand_id: str, confirm: bool) -> dic
     if e.limits.get("acceptance") is not None:
         gate = acceptance_result(s, e, ev.id)
         if not gate["passed"]:
-            raise DomainError("ACCEPTANCE_BLOCKED", "설정한 개선 기준을 통과하지 못했어요", status_code=409, details=gate)
+            raise DomainError(
+                "ACCEPTANCE_BLOCKED", "설정한 개선 기준을 통과하지 못했어요", status_code=409, details=gate
+            )
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
     pipelines.activate(s, pid, "default", c.version_id)

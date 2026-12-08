@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs
-from rag_studio.application.experiments import paired_acceptance
 from rag_studio.application import pipelines as plsvc
+from rag_studio.application.experiments import paired_acceptance
 from rag_studio.settings import Settings
 
 
