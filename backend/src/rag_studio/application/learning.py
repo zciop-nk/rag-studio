@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
-from ..runtime import design_advisor, improvement_graph
+from ..runtime import design_advisor, diagnostic_planner, improvement_graph
 from ..runtime.chunking import ChunkConfig
 from ..runtime.nodes import REGISTRY, validate_spec
 from ..storage.models_data import Chunk, DocumentRevision, EvaluationRow, Job, PipelineVersion, Snapshot
@@ -458,6 +458,31 @@ def improvement_preview(
     if v is None or not _local_only(v.spec) or not ev.snapshot_id:
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
     rows = evaluations.results_of(s, eid)
+    if strategy == "auto":
+        advice = diagnostic_planner.route(
+            [evaluations.case_result_out(row) for row in rows],
+            list(ev.metrics),
+            ev.mode,
+            {n["type"] for n in v.spec["nodes"]},
+        )
+        if advice["status"] != "candidate":
+            raise DomainError("IMPROVEMENT_REVIEW_REQUIRED", advice["reason"], status_code=422, details=advice)
+        for candidate_strategy in advice["strategies"]:
+            try:
+                plan = improvement_preview(s, pid, eid, candidate_strategy, max_cost)
+            except DomainError as exc:
+                if exc.code not in ("IMPROVEMENT_UNSUPPORTED", "MODEL_UNAVAILABLE"):
+                    raise
+                continue
+            if candidate_strategy == "parameter":
+                node = next((n for n in v.spec["nodes"] if n["id"] == plan["node"]), None)
+                if node is None or node["type"].startswith("answer.") == bool(advice["evidence"].get("search")):
+                    continue
+            plan.pop("plan_hash", None)
+            return _with_plan_hash({**plan, "requested_strategy": "auto", "diagnostic_advice": advice})
+        raise DomainError(
+            "IMPROVEMENT_UNSUPPORTED", "진단에 맞는 실행 가능한 후보가 없어요", status_code=422, details=advice
+        )
     causes = {r.confirmed_cause or r.cause for r in rows}
     judge = ev.preflight.get("conditions", {}).get("judge") if "faithfulness_judge" in ev.metrics else None
     approved_providers = _answer_providers(s, pid, v.spec, allow_paid=max_cost > 0) if ev.mode == "answer" else {}
@@ -711,7 +736,7 @@ def improvement_submit(
         for j in s.scalars(select(Job).where(Job.project_id == pid)):
             if j.params.get("approved_plan_hash") == plan_hash:
                 return {"experiment_id": j.params["experiment_id"], "job_id": j.id}
-    if strategy == "chunking":
+    if plan["strategy"] == "chunking":
         return _submit_chunk_compare(s, pid, plan)
     return prepare_experiment(
         s,
