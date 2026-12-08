@@ -116,7 +116,8 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     grid_runs = len(candidates) * warmup + survivors * (len(case_ids) - warmup)
     # 두 전략의 동일 비교 상한. TPE는 완전한 dev 평가 단위로만 후보를 학습한다.
     trial_limit = min(len(candidates), max(1, grid_runs // len(case_ids)))
-    planned = trial_limit * len(case_ids) if body.strategy == "bayesian" else grid_runs
+    baseline_runs = len(case_ids)
+    planned = baseline_runs + (trial_limit * len(case_ids) if body.strategy == "bayesian" else grid_runs)
     return {
         "input": body.model_dump(mode="json"),
         "dataset_version": ds.version,
@@ -126,11 +127,23 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
         "case_ids": case_ids,
         "conversation": evaluations.conversation_context(cases),
         "question_hashes": sorted(hashes),
-        "candidates": candidates,
+        "candidates": [
+            {
+                "id": "reference:" + spec.config_hash(),
+                "spec": copy.deepcopy(v.spec),
+                "changes": [],
+                "cases": [],
+                "state": "pending",
+                "offline_hash": spec.config_hash("offline"),
+                "reference": True,
+            },
+            *candidates,
+        ],
+        "baseline_runs": baseline_runs,
         "warmup": warmup,
         "survivors": survivors,
         "planned_case_runs": planned,
-        "comparison_case_cap": min(grid_runs, body.max_case_runs),
+        "comparison_case_cap": min(baseline_runs + grid_runs, body.max_case_runs),
         "trial_limit": trial_limit,
         "reindex_candidates": sum(c["offline_hash"] != spec.config_hash("offline") for c in candidates),
         "estimated_seconds": round(planned * evaluations.DEFAULT_SECONDS_PER_CASE, 1),
@@ -141,7 +154,8 @@ def prepare(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
 def preview(s: Session, pid: str, body: OptimizationInput) -> dict[str, Any]:
     p = prepare(s, pid, body)
     return {
-        "candidates": len(p["candidates"]),
+        "candidates": len(p["candidates"]) - 1,
+        "baseline_runs": p["baseline_runs"],
         "dev_cases": len(p["case_ids"]),
         "screen_cases": p["warmup"],
         "survivors": p["survivors"],
@@ -183,19 +197,60 @@ def _metrics(candidate: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     return {"metric": metric.model_dump(mode="json"), "p95_ms": latency, "executed": len(rows)}
 
 
+def regression_guard(reference: dict | None, candidate: dict, case_ids: list[str]) -> dict[str, Any]:
+    """Compare identical reviewed dev cases; missing baseline never authorizes activation."""
+    expected = set(case_ids)
+    a = reference["cases"] if reference else []
+    b = candidate["cases"]
+    old = {c["case_id"]: MetricValue.model_validate(c["metric"]) for c in a}
+    new = {c["case_id"]: MetricValue.model_validate(c["metric"]) for c in b}
+    complete = (
+        reference is not None
+        and reference["state"] == "complete"
+        and candidate["state"] == "complete"
+        and bool(expected)
+        and len(expected) == len(case_ids) == len(a) == len(b)
+        and old.keys() == new.keys() == expected
+    )
+    worse = []
+    invalid = []
+    if complete:
+        for cid in case_ids:
+            x, y = old[cid], new[cid]
+            if x.status == "failed" or y.status == "failed" or x.status != y.status:
+                invalid.append(cid)
+            elif x.value is not None and y.value is not None:
+                if not (math.isfinite(x.value) and math.isfinite(y.value) and 0 <= x.value <= 1 and 0 <= y.value <= 1):
+                    invalid.append(cid)
+                elif y.value < x.value - 1e-12:
+                    worse.append(cid)
+    return {
+        "complete": complete,
+        "worsened_ids": worse,
+        "invalid_ids": invalid,
+        "passed": complete and not worse and not invalid,
+    }
+
+
 def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
     job = s.get(Job, row.job_id) if row.job_id else None
     body = row.config["input"]
     total = len(row.config["case_ids"])
     points: dict[str, dict[str, float]] = {}
     candidates = []
+    reference = next((c for c in row.results if c.get("reference")), None)
+    baseline = _metrics(reference, row.config) if reference is not None else None
     for c in row.results:
+        if c.get("reference"):
+            continue
         data = _metrics(c, row.config)
+        guard = regression_guard(reference, c, row.config["case_ids"])
         value = data["metric"]["value"]
         latency = data["p95_ms"]
         complete = c["state"] == "complete" and data["executed"] == total
         feasible = (
             complete
+            and guard["passed"]
             and value is not None
             and latency is not None
             and data["metric"]["scored"] > 0
@@ -215,6 +270,7 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
                 "build_ms": c.get("build_ms"),
                 **data,
                 "feasible": feasible,
+                "regression": guard,
             }
         )
     pareto = stats.pareto_front(points, maximize=["quality"], minimize=["latency"])
@@ -231,6 +287,7 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         "conversation": row.config.get("conversation", {}),
         "metric_def_version": row.config.get("metric_def_version"),
         "case_cap": row.config.get("comparison_case_cap", body["max_case_runs"]),
+        "baseline_runs": row.config.get("baseline_runs", 0),
     }
     comparison_key = (
         hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
@@ -247,7 +304,8 @@ def summary(s: Session, row: OptimizationRow) -> dict[str, Any]:
         "dev_cases": total,
         "planned_case_runs": row.config["planned_case_runs"],
         "comparison_case_cap": row.config.get("comparison_case_cap", body["max_case_runs"]),
-        "executed_case_runs": sum(c["executed"] for c in candidates),
+        "executed_case_runs": sum(len(c["cases"]) for c in row.results),
+        "baseline": baseline,
         "candidates": candidates,
         "pareto": pareto,
         "recommended": recommended,
@@ -275,7 +333,11 @@ def run(ctx: jobs.JobContext) -> None:
         if row.job_id != ctx.job_id:
             raise _blocked("최적화는 새 실행으로만 시작하세요")
         cfg = copy.deepcopy(row.config)
-        candidates = copy.deepcopy(row.results)
+        all_results = copy.deepcopy(row.results)
+        reference = next((c for c in all_results if c.get("reference")), None)
+        if reference is None:
+            raise _blocked("기준 비교가 없는 이전 탐색은 새로 실행하세요", "BASELINE_REQUIRED")
+        candidates = [c for c in all_results if not c.get("reference")]
         index = s.get(IndexRow, cfg["index_id"])
         if index is None or index.project_id != ctx.project_id or index.status != "ready":
             raise _blocked("고정 색인을 읽을 수 없어요", "INDEX_REQUIRED")
@@ -386,8 +448,11 @@ def run(ctx: jobs.JobContext) -> None:
                 {"case_id": cid, "metric": value.model_dump(mode="json"), "latency_ms": (time.monotonic() - t0) * 1000}
             )
             c["state"] = "screening"
-            _save(ctx, oid, candidates, used)
+            _save(ctx, oid, all_results, used)
 
+    execute(reference, cfg["case_ids"])
+    reference["state"] = "complete"
+    _save(ctx, oid, all_results, used)
     if body["strategy"] == "bayesian":
         # categorical TPE uses the actual parameter values and observed dev scores.
         sampler = optuna.samplers.TPESampler(seed=body["seed"], n_startup_trials=1)
@@ -425,10 +490,10 @@ def run(ctx: jobs.JobContext) -> None:
                 study.tell(trial, state=optuna.trial.TrialState.FAIL)
             else:
                 study.tell(trial, float(result["value"]))
-            _save(ctx, oid, candidates, used)
+            _save(ctx, oid, all_results, used)
         for c in unseen.values():
             c["state"] = "not_sampled"
-        _save(ctx, oid, candidates, used)
+        _save(ctx, oid, all_results, used)
         ctx.event("log", f"Optuna TPE 완료 — 실제 문항 실행 {used}회, 자동 활성화하지 않아요")
         return
 
@@ -446,11 +511,11 @@ def run(ctx: jobs.JobContext) -> None:
     keep = {c["id"] for c in ranked[: cfg["survivors"]]}
     for c in candidates:
         c["state"] = "selected" if c["id"] in keep else "pruned"
-    _save(ctx, oid, candidates, used)
+    _save(ctx, oid, all_results, used)
     for c in ranked[: cfg["survivors"]]:
         execute(c, rest)
         c["state"] = "complete"
-        _save(ctx, oid, candidates, used)
+        _save(ctx, oid, all_results, used)
     ctx.event("log", f"dev 탐색 완료 — 실제 문항 실행 {used}회, 자동 활성화하지 않아요")
 
 
@@ -477,6 +542,8 @@ def apply(s: Session, pid: str, oid: str, candidate_id: str, confirm: bool) -> P
     ):
         raise _blocked("후보 색인을 찾을 수 없어요", "INDEX_REQUIRED")
     pipeline = pipelines.get_pipeline(s, pid)
+    if pipeline.active_version_id != row.config["input"]["version_id"]:
+        raise _blocked("활성 기준 구성이 변경됐어요 — 다시 탐색하세요", "CONDITION_MISMATCH")
     seq = (s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == pipeline.id)) or 0) + 1
     version = PipelineVersion(
         id=jobs.new_id("plv"),

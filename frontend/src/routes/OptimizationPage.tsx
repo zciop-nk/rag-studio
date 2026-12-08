@@ -5,9 +5,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage, type DatasetInfo, type MetricResultInfo, type PipelineVersionInfo } from "../api/client";
 import { Button, Card, Checkbox, Notice, SelectField, TextField } from "../components/ui";
 
-type Preview = { strategy: "grid" | "bayesian"; comparison_case_cap: number; trial_limit: number; reindex_candidates: number; candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
-type Candidate = { build_ms?: number | null; index_id?: string | null; id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean };
-type Result = { comparison_key: string | null; conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
+type Preview = { baseline_runs?: number; strategy: "grid" | "bayesian"; comparison_case_cap: number; trial_limit: number; reindex_candidates: number; candidates: number; dev_cases: number; screen_cases: number; survivors: number; planned_case_runs: number; estimated_seconds: number; estimated_cost: number; budget_may_stop: boolean };
+type Candidate = { build_ms?: number | null; index_id?: string | null; id: string; changes: { node_id: string; parameter: string; value: number }[]; state: string; executed: number; metric: MetricResultInfo; p95_ms: number | null; feasible: boolean; regression?: { complete: boolean; passed: boolean; worsened_ids: string[]; invalid_ids: string[] } };
+type Result = { baseline?: { executed: number; metric: MetricResultInfo } | null; comparison_key: string | null; conditions: Record<string, unknown> & { strategy: "grid" | "bayesian" }; comparison_case_cap: number; id: string; job_id: string; status: string; error: { message: string } | null; dev_cases: number; planned_case_runs: number; executed_case_runs: number; candidates: Candidate[]; recommended: string | null; pareto: string[]; applied_version_id: string | null };
 type Version = PipelineVersionInfo & { spec: { nodes: { id: string; type: string; params: Record<string, unknown> }[] } };
 const allowed: Record<string, string[]> = { "index.bm25": ["k1", "b"], "retrieve.bm25": ["k"], "retrieve.dense": ["k"], "retrieve.sparse": ["k"], "fuse.rrf": ["k", "top", "dense_weight"], "query.expand": ["max_queries"], "rerank.lexical": ["top"], "expand.parent": ["window"] };
 
@@ -54,7 +54,7 @@ export function OptimizationPage() {
   }) : undefined;
   return (
     <div className="page page--wide">
-      <header className="page__head"><div><h1 className="page__title">자동 최적화</h1><p className="page__sub">잠긴 dev 데이터에서 검색 후보를 비교하고, 승인한 구성만 적용해요.</p></div></header>
+      <header className="page__head"><div><h1 className="page__title">자동 최적화</h1><p className="page__sub">잠긴 dev 데이터에서 기준과 후보를 비교해 문항별 하락이 없는 구성만 승인할 수 있어요.</p></div></header>
       <Notice tone="neutral">검색 전용 · 유료 생성 없이 0원. 격자+가지치기 또는 Optuna TPE를 선택할 수 있어요. 같은 조건에서 두 전략을 비교하세요.</Notice>
       <Card title="탐색 조건">
         {!frozen.length && <Notice tone="warn"><Link to={`${base}/datasets`}>평가셋</Link>에서 dev가 있는 버전을 잠그세요.</Notice>}
@@ -85,12 +85,13 @@ export function OptimizationPage() {
         </div>
         {preview.isError && <Notice tone="err">{errorMessage(preview.error)}</Notice>}
         {submit.isError && <Notice tone="err">{errorMessage(submit.error)}</Notice>}
-        {currentPreview && <Notice tone={currentPreview.budget_may_stop ? "warn" : "neutral"}>후보 {currentPreview.candidates}개 · dev {currentPreview.dev_cases}문항 · {currentPreview.strategy === "grid" ? `선별 ${currentPreview.screen_cases}문항 후 ${currentPreview.survivors}개 후보` : `완전 평가 최대 ${currentPreview.trial_limit}개 후보`} · 재색인 대상 {currentPreview.reindex_candidates}개 · 예정 {currentPreview.planned_case_runs}회 · 공통 상한 {currentPreview.comparison_case_cap}회 · 예상 {currentPreview.estimated_seconds}초(추정) · 0원. {currentPreview.budget_may_stop && "설정한 실행 한도에서 중단될 수 있어요."}</Notice>}
+        {currentPreview && <Notice tone={currentPreview.budget_may_stop ? "warn" : "neutral"}>후보 {currentPreview.candidates}개 · dev {currentPreview.dev_cases}문항 · {currentPreview.strategy === "grid" ? `선별 ${currentPreview.screen_cases}문항 후 ${currentPreview.survivors}개 후보` : `완전 평가 최대 ${currentPreview.trial_limit}개 후보`} · 재색인 대상 {currentPreview.reindex_candidates}개 · 기준 검증 {currentPreview.baseline_runs ?? 0}회 포함 · 예정 {currentPreview.planned_case_runs}회 · 공통 상한 {currentPreview.comparison_case_cap}회 · 예상 {currentPreview.estimated_seconds}초(추정) · 0원. {currentPreview.budget_may_stop && "설정한 실행 한도에서 중단될 수 있어요."}</Notice>}
       </Card>
       <Card title="실행 결과">
         {list.isError && <Notice tone="err">{errorMessage(list.error)}</Notice>}
         {result ? <>
           <SelectField id="opt-history" label="탐색 이력" value={result.id} onChange={(e) => { setSelected(e.target.value); setConfirm(false); }} options={(list.data ?? []).map((r) => ({ value: r.id, label: `${r.id} · ${r.status}` }))} />
+          {result.baseline ? <Notice tone="neutral">기준 점수 {result.baseline.metric.value?.toFixed(3) ?? "—"} · {result.baseline.executed}/{result.dev_cases}문항. 기준 대비 평가 지표가 하락하거나 실패한 문항이 있으면 적용할 수 없어요.</Notice> : <Notice tone="warn">기준 비교 기록이 없어요. 적용하려면 다시 탐색하세요.</Notice>}
           <p>{result.conditions.strategy === "grid" ? "격자+가지치기" : "Optuna TPE"} · 실행 {result.executed_case_runs} / {result.planned_case_runs}회 · 공통 상한 {result.comparison_case_cap}회 · {result.status} · <Link to={`${base}/jobs`}>실행 이력·취소</Link></p>
           {result.error && <Notice tone="warn">{result.error.message}</Notice>}
           {comparable && <section aria-label="동일 조건 전략 비교">
@@ -101,7 +102,7 @@ export function OptimizationPage() {
             <p className="muted">상한은 같지만 TPE는 완전 평가 단위로 실행하므로 실제 사용량이 다를 수 있어요. 이 dev 결과만으로 우월한 전략을 일반화하지 않아요.</p>
           </section>}
           <table className="table"><thead><tr><th>후보</th><th>상태</th><th>평가 문항</th><th>nDCG</th><th>p95(ms)</th><th>신규 색인(ms)</th><th>판정</th></tr></thead><tbody>
-            {result.candidates.map((c) => <tr key={c.id}><td>{c.changes.map((v) => `${v.node_id}.${v.parameter}=${v.value}`).join(" · ")}</td><td>{c.state}</td><td>{c.executed}/{result.dev_cases}</td><td>{c.metric.value?.toFixed(3) ?? "—"}</td><td>{c.p95_ms?.toFixed(1) ?? "—"}</td><td>{c.build_ms?.toFixed(1) ?? "—"}</td><td>{result.recommended === c.id ? "추천" : result.pareto.includes(c.id) ? "Pareto" : c.feasible ? "제약 충족" : "—"}</td></tr>)}
+            {result.candidates.map((c) => <tr key={c.id}><td>{c.changes.map((v) => `${v.node_id}.${v.parameter}=${v.value}`).join(" · ")}</td><td>{c.state}</td><td>{c.executed}/{result.dev_cases}</td><td>{c.metric.value?.toFixed(3) ?? "—"}</td><td>{c.p95_ms?.toFixed(1) ?? "—"}</td><td>{c.build_ms?.toFixed(1) ?? "—"}</td><td>{result.recommended === c.id ? "추천" : result.pareto.includes(c.id) ? "Pareto" : c.feasible ? "제약 충족" : c.regression?.complete && !c.regression.passed ? `회귀 차단 (${c.regression.worsened_ids.length + c.regression.invalid_ids.length}문항)` : "—"}</td></tr>)}
           </tbody></table>
           {result.applied_version_id ? <Notice tone="ok">승인한 새 버전이 적용됐어요: {result.applied_version_id}</Notice> : result.recommended && <>
             <Checkbox id="opt-approve" label="추천 후보를 새 활성 버전으로 적용합니다" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
