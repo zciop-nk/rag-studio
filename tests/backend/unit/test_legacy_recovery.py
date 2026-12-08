@@ -27,9 +27,7 @@ def test_recovery_preserves_original_and_upgrades_copy(tmp_path: Path):
     assert source != dest
     with sqlite3.connect(source) as original, sqlite3.connect(dest) as copy:
         assert original.execute("SELECT version_num FROM alembic_version").fetchone() == ("0011",)
-        assert original.execute(
-            "SELECT name FROM sqlite_master WHERE name='budget_reservations'"
-        ).fetchone() is None
+        assert original.execute("SELECT name FROM sqlite_master WHERE name='budget_reservations'").fetchone() is None
         assert copy.execute("SELECT name FROM projects WHERE id='p'").fetchone() == ("old data",)
         assert "evaluation_id" in {r[1] for r in copy.execute("PRAGMA table_info(budget_reservations)")}
         assert copy.execute("SELECT id FROM budget_lock").fetchall() == [(1,)]
