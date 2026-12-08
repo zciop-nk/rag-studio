@@ -1,0 +1,47 @@
+name: Studio real public DEV graph comparison
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/studio-real-quality.yml'
+      - 'scripts/studio_graph_benchmark.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-real-quality-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/reteco-data/c21e10ba8aa60eaa201f60fc4604364469c5ec17
+          key: reteco-representative-v1-c21e10ba8aa60eaa201f60fc4604364469c5ec17
+      - name: Fetch pinned official scorer
+        run: |
+          git init "$RUNNER_TEMP/reteco-official"
+          git -C "$RUNNER_TEMP/reteco-official" fetch --depth 1 https://github.com/DataScienceUIBK/RETECO.git 069fd1bc88ae5f480f5e9c82986803624f295438
+          git -C "$RUNNER_TEMP/reteco-official" checkout --detach FETCH_HEAD
+      - name: Measure actual Studio graph quality
+        run: |
+          uv run --no-sync python scripts/studio_graph_benchmark.py --data "$RUNNER_TEMP/reteco-data/c21e10ba8aa60eaa201f60fc4604364469c5ec17" --official "$RUNNER_TEMP/reteco-official" --out dist/studio-real-quality
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-real-quality
+          path: dist/studio-real-quality/
+          if-no-files-found: warn
