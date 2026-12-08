@@ -17,7 +17,7 @@ from studio_generalization import write
 from studio_hotpot_audit import graph, inputs, read_rows
 
 from rag_studio.application import model_library, pipelines
-from rag_studio.runtime import engine, generate, improvement_guard, llm, structured_answer
+from rag_studio.runtime import engine, generate, generation_recovery, improvement_guard, llm, structured_answer
 
 BASE = "http://127.0.0.1:11434"
 PROFILES = ("grounded", "concise", "structured", "oracle_structured")
@@ -163,11 +163,21 @@ def main():
             assert all(results[p][-1]["evidence"] == ranked for p in PROFILES[:-1])
             write(args.out / "details.json", results)
             print(f"{cohort} {len(results['grounded'])}/24", flush=True)
+    results["recover_missing"] = [
+        generation_recovery.replay(a, b)
+        for a, b in zip(results["grounded"], results["structured"], strict=True)
+    ]
+    write(args.out / "details.json", results)
+    report["recovery"] = {
+        "scope": "counterfactual replay of paired real model outputs; not live serving latency",
+        "attempts": sum(row["retry_attempted"] for row in results["recover_missing"]),
+        "accepted": sum(row["retry_accepted"] for row in results["recover_missing"]),
+    }
     report["summary"] = {
         cohort: {profile: summarize(rows, cohort) for profile, rows in results.items()} for cohort in cohorts
     }
     report["paired"] = {}
-    for profile in ("concise", "structured"):
+    for profile in ("concise", "structured", "recover_missing"):
         pairs = list(zip(results["grounded"], results[profile], strict=True))
         report["paired"][profile] = {
             cohort: {
@@ -180,7 +190,7 @@ def main():
             for cohort in cohorts
         }
     report["product_guard"] = {}
-    for profile in ("concise", "structured"):
+    for profile in ("concise", "structured", "recover_missing"):
         report["product_guard"][profile] = {}
         for cohort, ids in cohorts.items():
 
@@ -202,10 +212,10 @@ def main():
             scores[profile]["f1"] > scores["grounded"]["f1"] and report["product_guard"][profile][cohort]["passed"]
             for cohort, scores in report["summary"].items()
         )
-        for profile in ("concise", "structured")
+        for profile in ("concise", "structured", "recover_missing")
     }
     write(args.out / "summary.json", report)
-    print(json.dumps({k: report[k] for k in ("summary", "eligible", "product_guard")}), flush=True)
+    print(json.dumps({k: report[k] for k in ("summary", "eligible", "product_guard", "recovery")}), flush=True)
 
 
 if __name__ == "__main__":
