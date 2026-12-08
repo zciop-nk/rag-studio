@@ -193,16 +193,6 @@ REGISTRY: dict[str, NodeType] = {
             "conversation_context",
         ),
         NodeType(
-            "query.plan",
-            "online",
-            "복합 질의 계획 (실험적)",
-            "영어 관계·비교 질문에서 원 질문과 명시적 개체 단서 검색",
-            DecomposeP,
-            ("query",),
-            "query",
-            "question_decomposition",
-        ),
-        NodeType(
             "query.decompose",
             "online",
             "질문 분해 (실험적)",
