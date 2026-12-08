@@ -35,7 +35,7 @@ from ..storage.models_data import (
     RunRow,
     Snapshot,
 )
-from . import budget, datasets, final_test, jobs, query
+from . import budget, datasets, final_test, jobs, pipelines, query
 from .pipelines import find_index, get_pipeline, parse_spec, resolve_snapshot
 
 ANSWER_METRICS = ("abstention_accuracy", "citation_validity", *answer_metrics.ANSWER_TEXT_METRICS)
@@ -234,6 +234,10 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     else:
         spec = parse_spec(v.spec)
         target, config_hash = v.id, spec.config_hash()
+        if any(n.type == "rerank.cross" for n in spec.nodes) and (
+            s.info.get("remote") or not pipelines.cross_available()
+        ):
+            blockers.append(_block("CROSS_ENCODER_UNAVAILABLE", "로컬 모델 라이브러리에서 Cross-Encoder를 설치하세요"))
         try:
             snap = resolve_snapshot(s, pid, spec, None)
         except DomainError as e:
