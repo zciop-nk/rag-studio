@@ -16,11 +16,11 @@ def main():
         ids = [f"d{i}" for i in range(count)]
         sims = rng.integers(-10000, 10001, size=count).astype(np.float32) / 10000
 
-        def old():
+        def old(ids=ids, sims=sims):
             order = sorted(range(len(ids)), key=lambda i: (-float(sims[i]), i))
             return [(ids[i], float(sims[i])) for i in order][:100]
 
-        def new():
+        def new(ids=ids, sims=sims):
             return exact_top_k(ids, sims, 100)
 
         assert old() == new()
