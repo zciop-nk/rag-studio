@@ -448,3 +448,12 @@ def test_restored_archive_can_be_exported_again(client: TestClient, app):
         blocks = json.loads(files[f"parsed/{rev['id']}/blocks.json"])
         assert all(b["locator"]["revision_id"] == rev["id"] for b in blocks)
         assert all(b["locator"]["document_id"] == rev["document_id"] for b in blocks)
+
+
+def test_cross_model_missing_and_explicit_install_gate(client: TestClient):
+    root = "/api/v1/models"
+    info = data(client.get(root + "/cross"))
+    assert info["id"] == "onnx.minilm_cross_q8" and info["status"] == "missing"
+    assert not data(client.post(root + "/onnx.minilm_cross_q8:verify"))["valid"]
+    assert client.post(root + "/onnx.minilm_cross_q8:download", json={"confirm": False}).status_code == 422
+    assert client.delete(root + "/onnx.minilm_cross_q8?confirm=false").status_code == 422

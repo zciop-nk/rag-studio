@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,8 @@ class CrossEncoder:
     REPO = "Xenova/ms-marco-MiniLM-L-6-v2"
     REVISION = "e746e4abf0750f080e1e996a20dfcb32482661f2"
     FILE = "onnx/model_quantized.onnx"
+    MODEL = "onnx.minilm_cross_q8"
+    FILES = (FILE, "tokenizer.json")
 
     def __init__(self, model: Path, tokenizer: Path, *, batch_size: int = 8, max_length: int = 256) -> None:
         import onnxruntime as ort
@@ -71,3 +75,30 @@ def rerank_prefix(ids: Sequence[str], scores: Sequence[float], weight: float = 1
         key=lambda i: (-((1 - weight) / (61 + i) + weight / (60 + rank[i])), i),
     )
     return [ids[i] for i in order] + list(ids[len(scores) :])
+
+
+def installed_cross(root: Path, *, verify: bool = True) -> dict[str, Any] | None:
+    folder = root / CrossEncoder.MODEL
+    try:
+        data = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        if data["revision"] != CrossEncoder.REVISION or set(data["files"]) != set(CrossEncoder.FILES):
+            return None
+        for name in CrossEncoder.FILES:
+            path = folder / name
+            item = data["files"][name]
+            if not path.is_file() or path.stat().st_size != item["size"]:
+                return None
+            if verify:
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                        return None
+        return data
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def load_cross(root: Path) -> CrossEncoder:
+    if installed_cross(root) is None:
+        raise ValueError("Cross-Encoder model missing or invalid")
+    folder = root / CrossEncoder.MODEL
+    return CrossEncoder(folder / CrossEncoder.FILE, folder / "tokenizer.json")

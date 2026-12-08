@@ -119,6 +119,10 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     online = [n for n in spec.nodes if n.id in spec.lanes.online]
     text_nodes = [n.id for n in online if n.type.startswith(NEEDS_TEXT)]
     answer_nodes = [n.id for n in online if n.type.startswith("answer.")]
+    if any(n.type == "rerank.cross" for n in online):
+        blockers.append(
+            {"code": "CROSS_EXPORT_UNSUPPORTED", "message": "Cross-Encoder 독립 패키지는 모델 번들 검증 후 지원해요"}
+        )
     if text_nodes and policy == "index_only":
         blockers.append(
             {

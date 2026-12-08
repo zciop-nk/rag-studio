@@ -17,6 +17,7 @@ from ..application import operations as svc
 from ..application import pipelines
 from ..application import project_archive as archive
 from ..errors import DomainError
+from ..runtime.cross_encoder import CrossEncoder, installed_cross
 from ..storage.db import Project
 from ..storage.files import LocalFileStore
 from .deps import db_session
@@ -57,10 +58,23 @@ def list_models(s: DB, request: Request) -> dict[str, Any]:
     return {"data": models.info(s, model_root(request))}
 
 
+@router.get("/models/cross")
+def cross_status(s: DB, request: Request) -> dict[str, Any]:
+    if s.info.get("remote"):
+        return {"data": {**models.cross_info(s, models.bundled_root()), "read_only": True}}
+    return {"data": models.cross_info(s, model_root(request))}
+
+
 @router.post("/models/{mid}:download")
-def download(mid: Literal["onnx.e5_small_q8"], body: Confirm, s: DB, request: Request) -> dict[str, Any]:
+def download(
+    mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], body: Confirm, s: DB, request: Request
+) -> dict[str, Any]:
     with model_lock:
         models.ensure_idle(s)
+        if mid == CrossEncoder.MODEL:
+            models.download_cross(model_root(request))
+            pipelines._cross_encoder.cache_clear()
+            return {"data": models.cross_info(s, model_root(request))}
         result = models.download(model_root(request))
         pipelines._embedder.cache_clear()
         models.mark_available(s, result["revision"])
@@ -68,17 +82,29 @@ def download(mid: Literal["onnx.e5_small_q8"], body: Confirm, s: DB, request: Re
 
 
 @router.post("/models/{mid}:verify")
-def verify(mid: Literal["onnx.e5_small_q8"], s: DB, request: Request) -> dict[str, Any]:
+def verify(mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], s: DB, request: Request) -> dict[str, Any]:
     with model_lock:
         root = models.bundled_root() if s.info.get("remote") else model_root(request)
+        if mid == CrossEncoder.MODEL:
+            return {"data": {"valid": installed_cross(root) is not None}}
         return {"data": {"valid": models.installed(root, verify=True) is not None}}
 
 
 @router.delete("/models/{mid}")
-def delete(mid: Literal["onnx.e5_small_q8"], confirm: bool, s: DB, request: Request) -> dict[str, Any]:
+def delete(
+    mid: Literal["onnx.e5_small_q8", "onnx.minilm_cross_q8"], confirm: bool, s: DB, request: Request
+) -> dict[str, Any]:
     if not confirm:
         raise DomainError("CONFIRM_REQUIRED", "영향받는 프로젝트를 확인해 주세요", status_code=422)
     with model_lock:
+        if mid == CrossEncoder.MODEL:
+            models.ensure_idle(s)
+            root = model_root(request)
+            pipelines._cross_encoder.cache_clear()
+            dest = root / CrossEncoder.MODEL
+            if dest.exists():
+                shutil.rmtree(dest)
+            return {"data": models.cross_info(s, root)}
         models.remove(s, model_root(request))
         return {"data": models.info(s, model_root(request))}
 

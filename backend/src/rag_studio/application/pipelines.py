@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime import artifacts, engine
+from ..runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
 from ..runtime.incremental import PassageReuse
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
@@ -66,6 +67,7 @@ def configure_models(root: Path, batch_size: int = 32) -> None:
     global _model_root, _embedding_batch
     _model_root, _embedding_batch = root, batch_size
     _embedder.cache_clear()
+    _cross_encoder.cache_clear()
 
 
 @lru_cache(maxsize=4)
@@ -76,6 +78,29 @@ def _embedder(name: str) -> Embedder:
             raise ValueError("모델을 설치하거나 해시를 확인하세요")
         return get_embedder(name, revision=meta["revision"], local_dir=_model_root / name, batch_size=_embedding_batch)
     return get_embedder(name)
+
+
+@lru_cache(maxsize=1)
+def _cross_encoder(root: Path) -> CrossEncoder:
+    return load_cross(root)
+
+
+def cross_available() -> bool:
+    return _model_root is not None and installed_cross(_model_root, verify=True) is not None
+
+
+def cross_factory() -> CrossEncoder:
+    try:
+        if _model_root is None:
+            raise ValueError("no local model directory")
+        return _cross_encoder(_model_root)
+    except Exception as exc:  # noqa: BLE001 — 모델 로딩 실패는 사용자에게 명시
+        raise DomainError(
+            "CROSS_ENCODER_UNAVAILABLE",
+            "모델 라이브러리에서 영어 Cross-Encoder를 설치·검증하세요",
+            stage="rerank.cross",
+            status_code=503,
+        ) from exc
 
 
 def local_embedding_revision() -> str | None:
@@ -452,7 +477,7 @@ def dry_run(
         }
     art = load_artifacts(files, row)
     try:
-        cands, stages, notes = engine.run_online(spec, art, question, embedder_factory)
+        cands, stages, notes = engine.run_online(spec, art, question, embedder_factory, cross_encoder=cross_factory)
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e
     except SpecError as e:

@@ -22,7 +22,10 @@ test("STEP12: 실제 환경 진단·설정·백업 다운로드·새 프로젝�
     return docs.length > 0 && docs.every((d) => d.status === "parsed");
   }, { timeout: 90_000 }).toBe(true);
   await page.goto("/settings/library");
-  await expect(page.getByText("설치 필요", { exact: true })).toBeVisible();
+  const e5 = page.locator("section").filter({ hasText: "Multilingual E5 Small (ONNX Q8)" });
+  const cross = page.locator("section").filter({ hasText: "MS MARCO MiniLM L6 v2" });
+  await expect(e5.getByText("설치 필요", { exact: true })).toBeVisible();
+  await expect(cross.getByText("설치 필요", { exact: true })).toBeVisible();
   await shots(page, "ST03");
   await page.goto("/settings/database");
   await page.getByRole("button", { name: "무결성 검사" }).click();

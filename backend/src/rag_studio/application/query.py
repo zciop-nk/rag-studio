@@ -122,6 +122,7 @@ def run_query(
             checkpoint=lambda: llm.check_deadline(deadline),
             history=history,
             cache=execution_cache,
+            cross_encoder=pipelines.cross_factory,
         )
     except IndexMismatchError as e:
         raise DomainError("INDEX_MODEL_MISMATCH", str(e), stage="retrieve.dense", status_code=409) from e

@@ -77,6 +77,11 @@ class RerankLexicalP(_P):
     lexical_weight: float = Field(0.25, ge=0.0, le=1.0, title="결합 시 핵심어 순위 비중")
 
 
+class RerankCrossP(_P):
+    prefix: int = Field(20, ge=1, le=50, title="모델 평가 후보 수")
+    weight: float = Field(0.25, ge=0, le=1, title="신경망 순위 비중")
+
+
 class ExpandParentP(_P):
     window: int = Field(1, ge=0, le=3, title="앞뒤 청크 수", description="찾은 청크 앞뒤로 함께 읽을 청크 수")
 
@@ -293,6 +298,16 @@ REGISTRY: dict[str, NodeType] = {
             "재순위(핵심어)",
             "질문 핵심어를 많이 담은 후보를 위로",
             RerankLexicalP,
+            ("query", "candidates"),
+            "candidates",
+            "rerank",
+        ),
+        NodeType(
+            "rerank.cross",
+            "online",
+            "Cross-Encoder (영어 실험)",
+            "설치된 MiniLM으로 상위 후보를 재순위, 나머지 순위 보존",
+            RerankCrossP,
             ("query", "candidates"),
             "candidates",
             "rerank",

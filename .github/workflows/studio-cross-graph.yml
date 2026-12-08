@@ -1,0 +1,41 @@
+name: Studio Cross-Encoder graph quality
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_cross_graph_quality.py'
+      - 'backend/src/rag_studio/runtime/cross_encoder.py'
+      - 'backend/src/rag_studio/application/model_library.py'
+      - '.github/workflows/studio-cross-graph.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cross-graph-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [nfcorpus, scifact]
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      DATASET: ${{ matrix.dataset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_cross_graph_quality.py --dataset "$DATASET" --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --out "dist/cross-graph/$DATASET"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cross-graph-${{ matrix.dataset }}
+          path: dist/cross-graph/${{ matrix.dataset }}/

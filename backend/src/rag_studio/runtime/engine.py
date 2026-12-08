@@ -16,6 +16,7 @@ from typing import Any
 from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
 from . import filters, reasoning
 from .bm25 import BM25Index
+from .cross_encoder import CrossEncoder, rerank_prefix
 from .dense import Embedder, VectorIndex, get_embedder
 from .execution_cache import ExecutionCache
 from .fusion import rrf
@@ -105,6 +106,7 @@ def run_online(
     checkpoint: Callable[[], None] | None = None,
     history: list[str] | None = None,
     cache: ExecutionCache | None = None,
+    cross_encoder: Callable[[], CrossEncoder] | None = None,
 ) -> tuple[list[Candidate], list[Stage], list[dict[str, Any]]]:
     """질문 하나를 실행. 반환: (최종 후보, 단계 Trace, 기록[필터 탈락·확장 질의·부모 문맥 묶음])."""
     _check(spec)
@@ -274,6 +276,20 @@ def run_online(
                 weights = [2 * (p.dense_weight if types[i] == "retrieve.dense" else 1 - p.dense_weight) for i in ins]
             results[nid] = rrf([[d for d, _ in results[i]] for i in ins], k=p.k, weights=weights)[: p.top]
             stype[nid] = ScoreType.RRF
+        elif node.type == "rerank.cross":
+            src = _producer(spec, nid, "candidates")[0]
+            ids = [cid for cid, _ in results[src]]
+            if cross_encoder is None:
+                raise ValueError("Cross-Encoder requires an explicitly installed model")
+            model = cross_encoder()
+            prefix = ids[: p.prefix]
+            scores = model.scores(qs[0], [art.corpus[cid].text for cid in prefix])
+            if len(scores) != len(prefix):
+                raise ValueError("Cross-Encoder score count mismatch")
+            ordered = rerank_prefix(ids, scores, p.weight)
+            results[nid] = [(cid, 1 / rank) for rank, cid in enumerate(ordered, 1)]
+            stype[nid] = ScoreType.RERANK
+            notes.append({"kind": "cross_encoder", "stage": nid, "revision": model.REVISION, "scored": len(prefix)})
         elif node.type == "rerank.lexical":
             src = _producer(spec, nid, "candidates")[0]
             pairs = [(c, art.corpus[c].text) for c, _ in results[src]]
