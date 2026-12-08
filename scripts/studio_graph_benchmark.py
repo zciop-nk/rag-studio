@@ -55,7 +55,9 @@ def graph(candidate: str) -> PipelineSpec:
         online.extend(["sp", "fuse"])
     elif candidate != "bm25":
         raise ValueError("unknown candidate")
-    return PipelineSpec.model_validate({"nodes": nodes, "edges": edges, "lanes": {"offline": offline, "online": online}})
+    return PipelineSpec.model_validate(
+        {"nodes": nodes, "edges": edges, "lanes": {"offline": offline, "online": online}}
+    )
 
 
 def read_corpus(path: Path, id_key: str) -> list[engine.ChunkRecord]:
