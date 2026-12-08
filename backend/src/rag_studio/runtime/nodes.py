@@ -87,6 +87,7 @@ class AnswerExtractiveP(_P):
     min_overlap: float = Field(
         0.34, ge=0.0, le=1.0, title="최소 겹침", description="질문 핵심어 중 문장에 있어야 하는 비율. 못 넘으면 보류"
     )
+    deduplicate: bool = Field(False, title="중복 근거 문장 제거")
 
 
 class AnswerLLMP(_P):
@@ -95,6 +96,7 @@ class AnswerLLMP(_P):
     evidence_k: int = Field(5, ge=1, le=20, title="근거 후보 수")
     max_tokens: int = Field(512, ge=16, le=4096, title="최대 출력 토큰")
     temperature: float = Field(0.0, ge=0.0, le=1.0, title="온도")
+    prompt_profile: Literal["legacy", "grounded"] = Field("legacy", title="근거 답변 프롬프트")
 
 
 class ContextP(_P):
@@ -122,6 +124,7 @@ class TemporalP(_P):
 
 class AdaptiveP(RetrieveP):
     min_hits: int = Field(3, ge=1, le=20, title="추가 검색 기준 후보 수")
+    focus_codes: bool = Field(False, title="오류 코드 중심 추가 검색")
 
 
 class MultiHopP(RetrieveP):

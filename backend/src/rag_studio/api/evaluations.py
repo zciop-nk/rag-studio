@@ -93,6 +93,11 @@ def rubric_score(pid: str, eid: str, s: DB, body: rubric_scoring.RubricInput) ->
     return {"data": rubric_scoring.score(s, pid, eid, body)}
 
 
+@router.post("/projects/{pid}/evaluations/{eid}/composite-score")
+def composite_score(pid: str, eid: str, s: DB, body: rubric_scoring.CompositeInput) -> dict[str, Any]:
+    return {"data": rubric_scoring.composite(s, pid, eid, body)}
+
+
 @router.get("/projects/{pid}/evaluations/{eid}/improvement")
 def improvement_preview(pid: str, eid: str, s: DB, strategy: str = "parameter", max_cost: float = 0) -> dict[str, Any]:
     return {"data": learning.improvement_preview(s, pid, eid, strategy, max_cost)}

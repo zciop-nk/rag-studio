@@ -423,3 +423,31 @@ def test_english_context_real_graph():
         "How much is the travel allowance?"
     )
     assert reasoning.temporal("today", None) is None
+
+
+def test_english_explicit_multihop_reference():
+    corpus = [
+        engine.ChunkRecord("start", "inverter fault. Reference: bearing policy."),
+        engine.ChunkRecord("target", "bearing policy inspection 500 hours"),
+    ]
+    plain, hop = spec(), spec("retrieve.multihop")
+    art = engine.build_offline(plain, corpus)
+    before, _, _ = engine.run_online(plain, art, "inverter fault")
+    after, _, notes = engine.run_online(hop, art, "inverter fault")
+    assert "target" not in {c.chunk_id for c in before}
+    assert "target" in {c.chunk_id for c in after}
+    assert len(notes[0]["steps"]) == 2
+
+
+def test_code_focused_retrieval_adds_bounded_query():
+    raw = spec("retrieve.adaptive").model_dump(mode="json")
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["focus_codes"] = True
+    pipeline = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(
+        pipeline,
+        [engine.ChunkRecord("a", "E-17 inverter overvoltage"), engine.ChunkRecord("b", "general inverter manual")],
+    )
+    _, _, notes = engine.run_online(pipeline, art, "what does E-17 mean in the inverter manual?")
+    steps = notes[0]["steps"]
+    assert len(steps) == 2
+    assert steps[1]["queries"] == ["E-17"]
