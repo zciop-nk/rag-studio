@@ -132,6 +132,11 @@ class AdaptiveP(RetrieveP):
     focus_codes: bool = Field(False, title="오류 코드 중심 추가 검색")
 
 
+class CorrectiveP(RetrieveP):
+    min_coverage: float = Field(0.65, ge=0.0, le=1.0, title="핵심어 커버리지 재검색 기준")
+    quality_k: int = Field(3, ge=1, le=10, title="커버리지 확인 후보 수")
+
+
 class MultiHopP(RetrieveP):
     max_hops: int = Field(2, ge=1, le=3, title="최대 검색 단계")
 
@@ -211,6 +216,15 @@ REGISTRY: dict[str, NodeType] = {
             ("query", "bm25_index"),
             "candidates",
             "adaptive_retrieval",
+        ),
+        NodeType(
+            "retrieve.corrective",
+            "online",
+            "Corrective BM25 (실험적)",
+            "핵심어 커버리지 부족 시 한 번 재검색하고 커버리지가 실제 높아진 후보만 선택",
+            CorrectiveP,
+            ("query", "bm25_index"),
+            "candidates",
         ),
         NodeType(
             "retrieve.multihop",
