@@ -19,7 +19,7 @@ jobs:
           - mode: chain-graph
             dependencies: '--with langchain-core==1.9.2 --with langgraph==1.2.25'
           - mode: ragas
-            dependencies: '--with ragas==0.4.4'
+            dependencies: '--with ragas==0.4.4 --with rapidfuzz==3.14.3'
     env:
       PYTHONUTF8: "1"
       PYTHONHASHSEED: "0"
