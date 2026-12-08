@@ -361,8 +361,7 @@
   "question_decomposition": {
     "related": [],
     "aliases": [
-      "node.query.decompose",
-      "node.query.plan"
+      "node.query.decompose"
     ],
     "term": "질문 분해 (실험적)",
     "short": "독립 질문을 나눠 검색",
@@ -878,18 +877,6 @@
     ],
     "aliases": [
       "param.rerank.cross.weight"
-    ]
-  },
-  "planned_max_queries": {
-    "term": "복합 검색 질의 수",
-    "short": "원 질문을 유지하고 명시적 영어 개체·관계 단서만 추가해요.",
-    "analogy": "원래 질문과 추가 자료 검색어를 함께 사용",
-    "when_to_change": "동일 실제 DEV에서 모든 근거 검색 및 하락 문항을 확인할 때",
-    "related": [
-      "question_decomposition"
-    ],
-    "aliases": [
-      "param.query.plan.max_queries"
     ]
   }
 }

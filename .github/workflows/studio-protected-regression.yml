@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'backend/src/rag_studio/runtime/**'
+      - 'backend/src/rag_studio/application/**'
       - 'scripts/studio_release_regression.py'
       - '.github/workflows/studio-protected-regression.yml'
   workflow_dispatch:
@@ -42,8 +43,8 @@ jobs:
         run: git worktree add --detach "$RUNNER_TEMP/reference" ea297eb97641f4e47b1d193f1a961c95259d22cb
       - name: Measure protected baseline
         run: PYTHONPATH="$RUNNER_TEMP/reference/backend/src" uv run --locked --with pyarrow==19.0.1 python scripts/studio_release_regression.py --dataset "$DATASET" --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --runtime-root "$RUNNER_TEMP/reference/backend/src" --out "dist/protected/$DATASET/before.json"
-      - name: Measure candidate and optional query plan
-        run: PYTHONPATH="$GITHUB_WORKSPACE/backend/src" uv run --locked --with pyarrow==19.0.1 python scripts/studio_release_regression.py --dataset "$DATASET" --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --runtime-root "$GITHUB_WORKSPACE/backend/src" --experiment --out "dist/protected/$DATASET/after.json"
+      - name: Measure protected candidate
+        run: PYTHONPATH="$GITHUB_WORKSPACE/backend/src" uv run --locked --with pyarrow==19.0.1 python scripts/studio_release_regression.py --dataset "$DATASET" --cache "$RUNNER_TEMP/hf" --models "$RUNNER_TEMP/models" --runtime-root "$GITHUB_WORKSPACE/backend/src" --out "dist/protected/$DATASET/after.json"
       - name: Fail closed on protected rank or metric regression
         run: uv run --no-sync python scripts/studio_release_regression.py --compare "dist/protected/$DATASET/before.json" "dist/protected/$DATASET/after.json" --out "dist/protected/$DATASET/summary.json"
       - uses: actions/upload-artifact@v4

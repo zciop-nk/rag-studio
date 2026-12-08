@@ -17,20 +17,9 @@ from studio_generalization import RELEASES, load_hf, spec_for, write
 from studio_hotpot_audit import evaluate_one, graph, inputs, read_rows
 
 from rag_studio.application import model_library, pipelines
-from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
 
 REFERENCE = "ea297eb97641f4e47b1d193f1a961c95259d22cb"
-
-
-def plan_graph(base: PipelineSpec) -> PipelineSpec:
-    raw = base.model_dump(mode="json")
-    raw["nodes"].append({"id": "plan", "type": "query.plan", "params": {"max_queries": 3}})
-    raw["lanes"]["online"].append("plan")
-    targets = {"bm", "de"}
-    raw["edges"] = [["plan", b] if a == "q" and b in targets else [a, b] for a, b in raw["edges"]]
-    raw["edges"].append(["q", "plan"])
-    return PipelineSpec.model_validate(raw)
 
 
 def rank_rows(spec, art, queries, qrels, k: int) -> dict[str, Any]:
@@ -66,7 +55,6 @@ def measure(args) -> None:
         "dataset": args.dataset,
         "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
         "protected": {},
-        "experiments": {},
     }
     model = model_library.download(args.models)
     pipelines.configure_models(args.models)
@@ -80,10 +68,6 @@ def measure(args) -> None:
             art = engine.build_offline(spec, corpus, pipelines.embedder_factory)
             rows = {qid: evaluate_one(spec, art, case, qid) for qid, case in cases.items()}
             report["protected"][name] = {"config": spec.config_hash(), "rows": rows}
-            if args.experiment and name in ("bm25", "dense_hybrid"):
-                plan = plan_graph(spec)
-                planned = {qid: evaluate_one(plan, art, case, qid) for qid, case in cases.items()}
-                report["experiments"][name] = {"config": plan.config_hash(), "rows": planned}
             print(f"{args.dataset} {name}: {len(rows)}", flush=True)
     else:
         corpus, queries, qrels, provenance = load_hf(args.dataset, RELEASES[args.dataset][0], args.cache)
@@ -112,6 +96,8 @@ def paired(left: dict, right: dict, key: str) -> dict[str, Any]:
     if not left or left.keys() != right.keys():
         raise ValueError("paired query IDs differ")
     deltas = {qid: right[qid][key] - row[key] for qid, row in left.items()}
+    if not all(math.isfinite(row[key]) and 0 <= row[key] <= 1 for rows in (left, right) for row in rows.values()):
+        raise ValueError("invalid metric")
     if not all(math.isfinite(d) for d in deltas.values()):
         raise ValueError("nonfinite metric")
     return {
@@ -129,43 +115,27 @@ def compare(old: dict, new: dict) -> dict[str, Any]:
     for key in ("dataset", "provenance", "model", "cross_model"):
         if old.get(key) != new.get(key):
             raise ValueError(f"comparison input mismatch: {key}")
-    if not old["protected"] or old["protected"].keys() != new["protected"].keys():
+    expected = {
+        "hotpot": ({"bm25", "decompose", "adaptive", "multihop", "dense_hybrid"}, 128),
+        "nfcorpus": ({"bm25", "sparse_hybrid", "dense", "dense_hybrid", "tuned_rrf", "tuned_cross"}, 324),
+        "scifact": ({"bm25", "sparse_hybrid", "dense", "dense_hybrid", "tuned_rrf", "tuned_cross"}, 809),
+    }
+    graphs, count = expected[old["dataset"]]
+    if old["protected"].keys() != graphs or new["protected"].keys() != graphs:
         raise ValueError("protected graph coverage differs")
     hotpot = old["dataset"] == "hotpot"
     keys = ("ndcg5", "recall5", "all5") if hotpot else ("ndcg", "recall")
-    report: dict[str, Any] = {"dataset": old["dataset"], "protected": {}, "experiments": {}, "passed": True}
+    report: dict[str, Any] = {"dataset": old["dataset"], "protected": {}, "passed": True}
     for name, left in old["protected"].items():
         right = new["protected"][name]
         if left["config"] != right["config"]:
             raise ValueError(f"protected graph config changed: {name}")
+        if len(left["rows"]) != count or len(right["rows"]) != count:
+            raise ValueError(f"protected query coverage differs: {name}")
         scores = {key: paired(left["rows"], right["rows"], key) for key in keys}
-        passed = all(not row["worse_ids"] and not row["changed_ranking_ids"] for row in scores.values())
+        passed = all(not row["worse_ids"] and not row["improved_ids"] and not row["changed_ranking_ids"] for row in scores.values())
         report["protected"][name] = {"passed": passed, "scores": scores}
         report["passed"] &= passed
-    # Report new candidate separately. No automatic adoption, even if all means improve.
-    for name, trial in new["experiments"].items():
-        left = new["protected"][name]["rows"]
-        right = trial["rows"]
-        scores = {key: paired(left, right, key) for key in keys}
-        ids = sorted(left, key=lambda q: hashlib.sha256(("plan-v1:" + q).encode()).hexdigest())
-        cut = round(len(ids) * 0.7)
-        partitions = {}
-        for label, part in (("tuning", ids[:cut]), ("confirmation", ids[cut:])):
-            partitions[label] = {
-                key: paired({q: left[q] for q in part}, {q: right[q] for q in part}, key) for key in keys
-            }
-        accepted = all(
-            part["ndcg5"]["delta"] > 0
-            and part["all5"]["delta"] >= 0
-            and len(part["ndcg5"]["worse_ids"]) / part["ndcg5"]["queries"] <= 0.1
-            for part in partitions.values()
-        )
-        report["experiments"][name] = {
-            "scores": scores,
-            "partitions": partitions,
-            "experimental_gate": accepted,
-            "automatic_activation": False,
-        }
     return report
 
 
@@ -175,7 +145,6 @@ def main() -> None:
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--models", type=Path)
     parser.add_argument("--runtime-root", type=Path)
-    parser.add_argument("--experiment", action="store_true")
     parser.add_argument("--compare", nargs=2, type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -185,8 +154,6 @@ def main() -> None:
         write(args.out, result)
         for name, row in result["protected"].items():
             print(json.dumps({"protected": name, **row}), flush=True)
-        for name, row in result["experiments"].items():
-            print(json.dumps({"experiment": name, **row}), flush=True)
         sys.exit(0 if result["passed"] else 1)
     measure(args)
 
