@@ -109,6 +109,7 @@ export function EvalReportPage() {
       {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
       {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
       {!running && !!s.diagnostic_priorities?.length && <Card title="실패 원인별 개선 우선순위"><p className="muted">데이터·실행·필터 문제를 먼저 검토하고, 실제 실패 건수를 기준으로 정렬해요. 자동 판정은 가설이며 원인 확정 및 비용 승인은 별도예요.</p>{s.diagnostic_priorities.map((p) => <div key={p.cause} className="stack"><strong>{p.label} · {p.count}건 (확정 {p.confirmed}건)</strong><p>{p.action}{p.stages.length ? ` · 관련 단계 ${p.stages.join(", ")}` : ""}</p><div className="row wrap">{p.case_result_ids.map((id, i) => <Link key={id} to={`${base}/cases/${id}`}>근거 문항 {i + 1}</Link>)}</div></div>)}</Card>}
+      {!running && s.ended_at && <CompositePanel key={eid} pid={pid} eid={eid} metrics={s.metrics} />}
       {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
       {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
       <div className="report">
@@ -338,6 +339,31 @@ export function EvalReportPage() {
 
 type RubricPart = {eligible:number;scored:number;value:number|null};
 type RubricResult = {weighted_proxy:number|null;answer:RubricPart;evidence:RubricPart;case_count:number;notes:string[]};
+type CompositeResult = {
+  weighted_proxy: number | null;
+  is_estimate: boolean;
+  components: { metric: string; weight: number; value: number | null; eligible: number; failed: number; excluded: number; unsupported: number }[];
+  notes: string[];
+};
+
+function CompositePanel({pid,eid,metrics}:{pid:string;eid:string;metrics:Record<string,MetricResultInfo>}) {
+  const options=Object.keys(metrics).map(id=>({value:id,label:METRIC_LABEL[id]??id}));
+  const [open,setOpen]=useState(false);
+  const [weights,setWeights]=useState<Record<string,number>>({});
+  const selected=Object.fromEntries(Object.entries(weights).filter(([,w])=>w>0));
+  const total=Object.values(selected).reduce((a,b)=>a+b,0);
+  const valid=Object.values(weights).every(w=>Number.isFinite(w)&&w>=0&&w<=100)&&Math.abs(total-100)<1e-6;
+  const run=useMutation({mutationFn:()=>api.post<CompositeResult>(`/projects/${pid}/evaluations/${eid}/composite-score`,{weights:selected})});
+  return <Card title="프로젝트별 종합 평가 기준" actions={<Button size="sm" onClick={()=>setOpen(!open)}>{open?"접기":"열기"}</Button>}>
+    {open&&<><p className="muted">실제 측정된 지표를 원하는 비중으로 조합해요. 0% 지표는 제외하며 합계는 100%여야 해요. 미지원 지표나 미완료 평가를 임의로 보정하지 않아요.</p>
+      <div className="grid-cols-2">{options.map(o=><TextField key={o.value} id={`composite-${o.value}`} label={`${o.label} (%)`} type="number" min={0} max={100} step={1} value={weights[o.value]??0} onChange={e=>{setWeights({...weights,[o.value]:Number(e.target.value)});run.reset();}}/>)}</div>
+      <div className="row wrap"><span>합계 {total.toFixed(1)}%</span><Button disabled={!valid||run.isPending} onClick={()=>run.mutate()}>종합 점수 계산</Button></div>
+      {run.isError&&<Notice tone="warn">{errorMessage(run.error)}</Notice>}
+      {run.data&&<><p>자체 점수: {run.data.weighted_proxy===null?"N/A":run.data.weighted_proxy.toFixed(2)} / 100{run.data.is_estimate?" · 추정 지표 포함":""} · 공식 점수 아님</p>{run.data.components.map(c=><p key={c.metric} className="field__hint">{METRIC_LABEL[c.metric]??c.metric} {c.value===null?"N/A":c.value.toFixed(3)} · 비중 {c.weight}% · 평가 {c.eligible}건 · 실패 {c.failed}건 · 제외 {c.excluded}건 · N/A {c.unsupported}건</p>)}{run.data.notes.map(n=><p key={n} className="field__hint">{n}</p>)}</>}
+    </>}
+  </Card>;
+}
+
 function RubricPanel({pid,eid}:{pid:string;eid:string}) {
   const [open,setOpen]=useState(false);
   const [answer,setAnswer]=useState(70);

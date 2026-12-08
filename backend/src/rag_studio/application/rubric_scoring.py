@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from statistics import mean
 from typing import Any
 
@@ -127,3 +128,73 @@ def score(s: Session, pid: str, eid: str, body: RubricInput) -> dict[str, Any]:
             "실제 주최 측 채점 규칙·숨겨진 정답·토큰 조정은 별도 확인해야 해요.",
         ],
     }
+
+
+class CompositeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    weights: dict[str, float] = Field(min_length=1, max_length=16)
+
+
+def composite_metrics(summary: dict[str, Any], weights: dict[str, float]) -> dict[str, Any]:
+    """User weights over already measured normalized metrics. Never renormalize missing data."""
+    catalog = {m["id"] for m in evaluations.METRIC_CATALOG}
+    if (
+        not weights
+        or not set(weights) <= catalog
+        or any(not math.isfinite(w) or w <= 0 or w > 100 for w in weights.values())
+        or not math.isclose(sum(weights.values()), 100, abs_tol=1e-6)
+    ):
+        raise DomainError("COMPOSITE_WEIGHTS", "등록된 지표의 양수 가중치 합계가 100이어야 해요", status_code=422)
+    complete = (
+        bool(summary.get("ended_at"))
+        and not summary.get("partial")
+        and summary["executed"] == summary["total"] > 0
+    )
+    value = 0.0
+    components = []
+    for metric, weight in sorted(weights.items()):
+        part = summary["metrics"].get(metric) or {}
+        score = part.get("value")
+        usable = (
+            isinstance(score, (float, int))
+            and math.isfinite(score)
+            and 0 <= score <= 1
+            and part.get("eligible", 0) > 0
+            and part.get("unsupported", 0) == 0
+            and part.get("n") == summary["total"]
+        )
+        if not usable:
+            complete = False
+        else:
+            value += weight * score
+        components.append(
+            {
+                "metric": metric,
+                "weight": weight,
+                "value": score if usable else None,
+                "eligible": part.get("eligible", 0),
+                "failed": part.get("failed", 0),
+                "excluded": part.get("excluded", 0),
+                "unsupported": part.get("unsupported", 0),
+                "is_estimate": bool(part.get("is_estimate")),
+                "contribution": weight * score if usable else None,
+            }
+        )
+    return {
+        "scope": "user_composite_proxy",
+        "official_score": None,
+        "weighted_proxy": value if complete else None,
+        "complete": complete,
+        "components": components,
+        "is_estimate": any(p["is_estimate"] for p in components),
+        "notes": [
+            "사용자가 선택한 지표별 평균의 가중합이며 공식 채점이 아니에요.",
+            "정의상 제외와 실행 실패(0점)를 구분하고 미지원·미측정 지표의 가중치를 재분배하지 않아요.",
+            "지표마다 평가 가능한 문항 분모가 다를 수 있어요.",
+        ],
+    }
+
+
+def composite(s: Session, pid: str, eid: str, body: CompositeInput) -> dict[str, Any]:
+    ev = evaluations.get_evaluation(s, pid, eid)
+    return composite_metrics(evaluations.summary(s, ev), body.weights)
