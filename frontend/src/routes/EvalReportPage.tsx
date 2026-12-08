@@ -72,6 +72,10 @@ export function EvalReportPage() {
   const firstFail = failedCases[0];
   const scoredRecall = s.metrics.recall;
   const smallDev = c?.split === "dev" && (scoredRecall?.eligible ?? s.total) < 30;
+  const missingDevTypes = ["comparison", "condition", "multi_hop", "cross_document", "exception", "temporal"].filter(t => !s.by_type.some(x => x.type === t));
+  const traceCoverageCases = (cases.data ?? []).filter(x => !x.failed && x.diagnosis.verdicts.length > 0 && x.values.recall?.status === "scored");
+  const traceAllCovered = traceCoverageCases.filter(x => x.diagnosis.verdicts.every(v=>v.final_rank !== null && v.final_rank <= k)).length;
+  const countingMismatch = traceCoverageCases.filter(x=>x.values.recall.value !== null && x.values.recall.value < 1 && x.diagnosis.verdicts.every(v=>v.final_rank !== null && v.final_rank <= k));
   const ceiling = scoredRecall?.value === 1 && s.metrics.ndcg?.value === 1;
   const tiles = ["ndcg", "recall", "answer_exact_match", "answer_char_f1", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
   const base = `/projects/${pid}/evaluations/${eid}`;
@@ -118,6 +122,7 @@ export function EvalReportPage() {
       )}
 
       {!running && smallDev && <Notice tone="warn">DEV 검색 평가 분모가 작아요({scoredRecall?.eligible ?? s.total}문항). 유형별 표와 누락 유형을 확인하고, test를 재분할하거나 탐색에 사용하지 마세요.</Notice>}
+      {!running && c?.split === "dev" && missingDevTypes.length > 0 && <Notice tone="neutral">DEV 미포함 유형: {missingDevTypes.map(t=>QTYPE_LABEL[t]??t).join(", ")}. 프로젝트 목적에 필요한 유형만 새 DEV로 보강하세요.</Notice>}
       {!running && c?.split === "dev" && ceiling && <Notice tone="warn">현재 DEV Recall·nDCG가 만점이에요. 더 어려운 신규 DEV 문항을 확보하기 전에는 개선 효과를 판단하기 어려워요.</Notice>}
       <div className="report">
         <div className="report__main">
@@ -168,6 +173,7 @@ export function EvalReportPage() {
             <Badge tone={qualityCases.length ? "warn" : "neutral"}>검색·근거 품질 검토 {qualityCases.length}건</Badge>
             {qualityCases.length > 0 && <Button size="sm" onClick={() => { setFilter("quality"); setCause(null); document.getElementById("report-cases")?.scrollIntoView(); }}>품질 검토 문항 보기</Button>}
           </div>
+          {traceCoverageCases.length > 0 && <Card title="실제 근거 범위 커버리지 (보조 진단)"><p>모든 근거가 상위 {k}개 청크에 포함된 문항 {traceAllCovered} / {traceCoverageCases.length}개</p><p className="field__hint">기존 Recall v1.0은 청크당 새 근거 1개를 인정해요. 여기서는 각 근거가 실제 후보 범위와 겹치는지를 독립 확인해요. 공식 점수·비교 조건은 변경하지 않아요.</p>{countingMismatch.length > 0 && <Notice tone="warn">기존 Recall은 미달이지만 모든 근거가 검색된 문항 {countingMismatch.length}개. 청크/지표 정의 차이부터 검토하세요. {countingMismatch.map(x=><Link key={x.id} to={`${base}/cases/${x.id}`}>Q-{String(x.seq).padStart(3,"0")} </Link>)}</Notice>}</Card>}
           <Card title={`질문 유형별 Recall@${k}`}>
             {s.by_type.length === 0 ? (
               <EmptyState title="아직 결과가 없어요" />

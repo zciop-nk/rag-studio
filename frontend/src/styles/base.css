@@ -1055,3 +1055,6 @@ legend {
 .report-controls > summary { cursor: pointer; padding: var(--space-3); font-weight: 600; }
 .review-preview { max-height: 40vh; overflow: auto; }
 .quality-summary { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
+
+.ds-summary + .notice { margin-top: var(--space-3); }
+.card__actions .field { margin-bottom: 0; }

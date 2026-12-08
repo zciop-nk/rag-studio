@@ -416,7 +416,7 @@ def bulk_review_preview(s: Session, pid: str, did: str) -> dict[str, Any]:
     snap = s.scalars(select(Snapshot).where(Snapshot.project_id == pid).order_by(Snapshot.seq.desc())).first()
     eligible: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
-    fingerprints = []
+    fingerprints: list[list[str]] = []
     for c in cases_of(s, did):
         if c.review_status != "draft":
             continue
@@ -437,7 +437,7 @@ def bulk_review_preview(s: Session, pid: str, did: str) -> dict[str, Any]:
             eligible.append({"id": c.id, "question": c.question, "answer": c.reference_answer or ""})
             fingerprints.append([c.id, case_fingerprint(c)])
     token = hashlib.sha256(
-        json.dumps([did, snap.id if snap else None, fingerprints], ensure_ascii=False).encode()
+        json.dumps([did, snap.id if snap else None, fingerprints, skipped], ensure_ascii=False).encode()
     ).hexdigest()
     return {"token": token, "eligible": eligible, "skipped": skipped}
 
