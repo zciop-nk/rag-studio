@@ -17,7 +17,7 @@ from studio_generalization import write
 from studio_hotpot_audit import graph, inputs, read_rows
 
 from rag_studio.application import model_library, pipelines
-from rag_studio.runtime import engine, generate, llm, structured_answer
+from rag_studio.runtime import engine, generate, improvement_guard, llm, structured_answer
 
 BASE = "http://127.0.0.1:11434"
 PROFILES = ("grounded", "concise", "structured", "oracle_structured")
@@ -165,17 +165,31 @@ def main():
             }
             for cohort in cohorts
         }
+    report["product_guard"] = {}
+    for profile in ("concise", "structured"):
+        report["product_guard"][profile] = {}
+        for cohort, ids in cohorts.items():
+            def values(rows):
+                return {
+                    row["id"]: {
+                        m: {"status": "failed" if row["status"] == "error" else "scored", "value": row[m]}
+                        for m in METRICS
+                    }
+                    for row in rows if row["cohort"] == cohort
+                }
+            report["product_guard"][profile][cohort] = improvement_guard.compare(
+                values(results["grounded"]), values(results[profile]), ids, list(METRICS)
+            )
     report["eligible"] = {
         profile: all(
             scores[profile]["f1"] > scores["grounded"]["f1"]
-            and all(not report["paired"][profile][cohort][m]["worsened_ids"] for m in METRICS)
-            and scores[profile]["statuses"].get("error", 0) <= scores["grounded"]["statuses"].get("error", 0)
+            and report["product_guard"][profile][cohort]["passed"]
             for cohort, scores in report["summary"].items()
         )
         for profile in ("concise", "structured")
     }
     write(args.out / "summary.json", report)
-    print(json.dumps({k: report[k] for k in ("summary", "eligible")}), flush=True)
+    print(json.dumps({k: report[k] for k in ("summary", "eligible", "product_guard")}), flush=True)
 
 
 if __name__ == "__main__":
