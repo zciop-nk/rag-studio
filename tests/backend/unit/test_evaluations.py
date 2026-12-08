@@ -727,6 +727,18 @@ def test_local_llm_improvement_runs_without_paid_calls(client: TestClient, app, 
     assert a["nodes"][:-1] == b["nodes"][:-1]
     assert b["nodes"][-1]["params"]["prompt_profile"] == "grounded"
     before = len(calls)
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "system_error"},
+    ).is_success
+    blocked = client.get(path, params={"strategy": "auto"})
+    assert blocked.status_code == 422
+    assert blocked.json()["error"]["code"] == "IMPROVEMENT_REVIEW_REQUIRED"
+    assert len(calls) == before
+    assert client.post(
+        f"{base}/evaluations/{original['id']}/cases/{rows[0]['id']}/diagnosis",
+        json={"confirmed_cause": "generation_error"},
+    ).is_success
     r = client.post(path, json={"confirmed": True, "plan_hash": plan["plan_hash"]})
     assert r.status_code == 202, r.text
     drain(app)
