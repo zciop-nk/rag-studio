@@ -1,0 +1,18 @@
+# STEP 35~36: RETECO 외 데이터 일반화 검증
+
+- BEIR 공식 배포 ZIP: NFCorpus dev, SciFact train (개발용; 공식 test 아님).
+  https://github.com/beir-cellar/beir/wiki/Datasets-available
+- 원본 archive의 공개 MD5 및 SHA-256 확인, 원본 corpus JSONL/queries JSONL/qrels TSV 직접 변환.
+  임의 문서 누락·gold 근거 누락·중복 ID·평가 split 혼합 차단. ZIP 파일 추출 없음.
+- 실제 Studio 엔진의 BM25, 기존 coverage rerank, rank_blend rerank,
+  BM25+TF-IDF RRF, E5 dense, BM25+E5 RRF 비교. 동일 문서·질문·qrels.
+- 기존 lexical coverage는 그대로 유지하고 rank_blend를 명시 선택할 수 있다.
+  검색 순위와 핵심어 포함률 순위를 가중 reciprocal rank로 결합한다.
+  캐시 키에 strategy/weight를 포함한다. 개선을 보장하거나 자동 적용하지 않는다.
+- nDCG@10은 pytrec_eval와 독립 계산 일치 검증, Recall@10/MAP@10/p95 및
+  문항별 기존 BM25 대비 상승·하락·동일과 단계별 gold 위치 기록.
+- 각 후보의 실제 E5 모델 ID/revision/dim, archive SHA, 그래프 설정 저장.
+  실제 사용자 업로드 및 API 흐름은 별도 테스트이며 이 공개 검증은 직접 graph 실행이다.
+- 사용자 유료 API, 배포, 새로운 모델 제공자 연동은 이 단계에서 실행하지 않는다.
+  임베딩 여러 모델 비교가 아니라 한 실제 모델과 lexical/sparse 비교이다.
+- 이 결과만으로 타 도메인 답변 품질·복합 시간 추론·최종 test 성능을 보장하지 않는다.
