@@ -35,8 +35,7 @@ ABS = re.compile(r"(?<!\d)(\d{4})년(?:\s*(\d{1,2})월(?:\s*(\d{1,2})일)?)?")
 ISO = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 REL = re.compile(r"작년|지난해|올해|금년|내년|지난\s*달|이번\s*달|다음\s*달|어제|오늘|내일")
 REF = re.compile(
-    r"(?:참조|관련\\s*문서|연계\\s*규정|see also|reference|related document)\\s*[:：]\\s*([^\
-.!?。;；]{2,80})",
+    r"(?:참조|관련\s*문서|연계\s*규정|see also|reference|related document)\s*[:：]\s*([^\n.!?。;；]{2,80})",
     re.I,
 )
 
