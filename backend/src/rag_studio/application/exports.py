@@ -139,7 +139,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             {
                 "key": "cross_model",
                 "status": "warn",
-                "message": "독립 환경에서 고정 리비전 모델 다운로드 및 SHA256 확인이 필요해요. 모델 파일은 배포하지 않아요.",
+                "message": "독립 환경에서 고정 리비전과 SHA256을 확인하세요. 모델 파일은 배포하지 않아요.",
             }
         )
     if text_nodes and policy == "index_only":
@@ -607,6 +607,7 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - 데이터 정책: {"원문 포함(청크 글 포함, 동의함)" if include_text else "색인만 — 청크 글과 원본 문서는 넣지 않았어요"}
 - API 키·비밀값은 넣지 않았어요. 파일 목록·해시·의존성 라이선스·모델은 `manifest.json`에 있어요.
 - `fixtures/expected.json`: Studio에서 같은 질문으로 낸 검색 순위(독립 실행 검증의 기준)
-- Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로\n  원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
+- Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
+  원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
 - 답변 생성(LLM·추출형)은 이 패키지에서 실행하지 않아요 — `/query`는 검색 결과까지 돌려줘요.
 """

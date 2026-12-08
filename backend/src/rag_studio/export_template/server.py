@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import artifacts, engine
-from rag_studio.runtime.cross_encoder import CrossEncoder, load_cross
+from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from rag_studio.runtime.dense import Embedder, get_embedder
 
 ROOT = Path(__file__).resolve().parent
@@ -39,6 +39,9 @@ def _embedder(name: str) -> Embedder:
 
 @lru_cache(maxsize=1)
 def _cross() -> CrossEncoder:
+    _, _, manifest = _load()
+    if installed_cross(ROOT / "models") != manifest.get("cross_model"):
+        raise ValueError("Cross-Encoder model does not match export manifest")
     return load_cross(ROOT / "models")
 
 

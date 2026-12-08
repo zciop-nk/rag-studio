@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import zipfile
@@ -259,3 +260,31 @@ def test_export_excludes_holdout_and_normalized_copies(client: TestClient, app):
         fixtures = xsvc._fixture_questions(s, pid)
         assert rows[0].question not in fixtures and rows[1].question not in fixtures and rows[2].question not in fixtures
         assert fixtures
+
+
+@pytest.mark.skipif(os.getenv("RS_REAL_CROSS_EXPORT") != "1", reason="real model download is opt-in")
+def test_actual_cross_export_independent(client: TestClient, app, tmp_path: Path):
+    from rag_studio.application import model_library
+
+    root = tmp_path / "cross-models"
+    model_library.download_cross(root)
+    plsvc.configure_models(root)
+    try:
+        spec = plsvc.guided_template(embedder="hash")
+        spec["nodes"].append({"id": "rr", "type": "rerank.cross", "params": {"prefix": 5, "weight": 0.25}})
+        spec["edges"] += [["q", "rr"], ["fuse", "rr"]]
+        spec["lanes"]["online"].append("rr")
+        pid, _, _ = ready(client, app, spec)
+        path = f"/api/v1/projects/{pid}/exports"
+        pv = client.post(path + ":preview", json={}).json()["data"]
+        assert "TEXT_REQUIRED" in codes(pv)
+        response = client.post(path, json={"data_policy": "include_text", "confirm_include_text": True})
+        assert response.status_code == 202, response.text
+        drain(app)
+        xid = response.json()["data"]["export_id"]
+        result = client.get(f"{path}/{xid}").json()["data"]
+        assert result["status"] == "verified", result["verification"]
+        assert result["manifest"]["cross_model"]["revision"]
+        assert not any(name.startswith("models/") for name in result["manifest"]["files"])
+    finally:
+        plsvc.configure_models(tmp_path / "unused-models")
