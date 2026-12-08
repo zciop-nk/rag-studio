@@ -21,6 +21,7 @@ from ..domain.schemas import (
     Citation,
     ErrorBody,
     Locator,
+    PipelineSpec,
     Run,
     RunKind,
     RunStatus,
@@ -29,7 +30,7 @@ from ..domain.schemas import (
     TokenUsage,
 )
 from ..errors import DomainError, NotFoundError
-from ..runtime import engine, llm
+from ..runtime import engine, filters, llm
 from ..runtime import generate as gen
 from ..runtime.dense import IndexMismatchError
 from ..runtime.execution_cache import ExecutionCache
@@ -57,14 +58,46 @@ def resolve_target(s: Session, pid: str, version_id: str | None) -> tuple[dict[s
 
 
 def _evidence(
-    cands: list[Candidate], art: engine.Artifacts, notes: list[dict[str, Any]], k: int
+    cands: list[Candidate], art: engine.Artifacts, notes: list[dict[str, Any]], k: int, spec: PipelineSpec
 ) -> list[gen.EvidenceItem]:
-    ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
-    out = []
-    for c in cands[:k]:
-        ids = ctx.get(c.chunk_id, [c.chunk_id])
-        out.append(gen.EvidenceItem(c.chunk_id, "\n".join(art.corpus[i].text for i in ids if i in art.corpus)))
-    return out
+    """Keep every cited text tied to its own source span, without changing retrieval ranking."""
+    anchors = [c.chunk_id for c in cands[:k]]
+    answer = next((n for n in spec.nodes if n.type.startswith("answer.")), None)
+    ancestors: set[str] = set()
+    pending = [answer.id] if answer is not None else []
+    while pending:
+        nid = pending.pop()
+        for src, dst in spec.edges:
+            if dst == nid and src not in ancestors:
+                ancestors.add(src)
+                pending.append(src)
+    ctx = {
+        g["chunk_id"]: g["context"]
+        for n in notes
+        if n["kind"] == "expansions" and n["stage"] in ancestors
+        for g in n["groups"]
+    }
+    ids = list(dict.fromkeys(anchors))
+    seen = set(ids)
+    # Conservative intersection of metadata filters on the answer's ancestor paths.
+    # Never reintroduce an untested neighbor from a filtered branch.
+    expressions = [
+        params_of(spec, n.id).expr  # type: ignore[attr-defined]
+        for n in spec.nodes
+        if n.id in ancestors and n.type == "filter.meta"
+    ]
+    for cid in anchors:
+        for other in ctx.get(cid, []):
+            if other in seen or other not in art.corpus:
+                continue
+            source, target = art.corpus[cid].meta, art.corpus[other].meta
+            if not source.get("revision_id") or source.get("revision_id") != target.get("revision_id"):
+                continue
+            if any(not filters.apply([other], {other: target}, expr)[0] for expr in expressions):
+                continue
+            seen.add(other)
+            ids.append(other)
+    return [gen.EvidenceItem(cid, art.corpus[cid].text) for cid in ids]
 
 
 def run_query(
@@ -141,7 +174,7 @@ def run_query(
     if mode == "answer" and answer_node is not None:
         llm.check_deadline(deadline)
         p: Any = params_of(spec, answer_node.id)
-        evidence = _evidence(cands, art, notes, p.evidence_k)
+        evidence = _evidence(cands, art, notes, p.evidence_k, spec)
         g0 = time.perf_counter()
         if answer_node.type == "answer.extractive":
             if execution_cache is not None and art.fingerprint is not None:
