@@ -71,12 +71,54 @@ def _cases(s: Session, did: str, split: str | None) -> list[EvalCaseRow]:
     ]
 
 
+def case_input_hash(case: EvalCaseRow) -> str:
+    payload = [case.id, datasets.case_fingerprint(case), case.split, case.review_status]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+
 def case_digest(cases: list[EvalCaseRow]) -> str:
-    payload = [
-        [c.id, c.seq, c.question, c.answerable, c.gold_locators, c.reference_answer, c.group_id, c.split]
-        for c in cases
-    ]
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    payload = sorted((case.id, case_input_hash(case)) for case in cases)
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+
+def comparison_key(ev: EvaluationRow) -> tuple[Any, ...]:
+    conditions = ev.preflight.get("conditions") or {}
+    extra = {
+        "cases": sorted(ev.case_ids),
+        "case_input_sha256": ev.preflight.get("case_input_sha256"),
+        "dataset_version": conditions.get("dataset_version"),
+        "conversation": ev.preflight.get("conversation", {}),
+        "metrics": sorted(ev.metrics),
+        "limits": ev.limits,
+        "judge": conditions.get("judge"),
+        "cache": bool(conditions.get("execution_cache")),
+        "external": bool(conditions.get("external")),
+    }
+    return (
+        ev.dataset_id,
+        ev.split,
+        ev.snapshot_id,
+        ev.k,
+        ev.metric_def_version,
+        ev.mode,
+        json.dumps(extra, sort_keys=True),
+    )
+
+
+def verify_case_input(ev: EvaluationRow, case: EvalCaseRow | None) -> None:
+    fingerprints = ev.preflight.get("case_input_hashes")
+    if (
+        case is None
+        or case.project_id != ev.project_id
+        or case.dataset_id != ev.dataset_id
+        or (fingerprints is not None and fingerprints.get(case.id) != case_input_hash(case))
+    ):
+        raise DomainError(
+            "EVAL_CASE_CHANGED",
+            "평가 접수 이후 문항 조건이 바뀌었어요. 새 평가로 시작하세요",
+            status_code=409,
+            retryable=False,
+        )
 
 
 def conversation_context(cases: list[EvalCaseRow]) -> dict[str, dict[str, Any]]:
@@ -261,6 +303,7 @@ def preflight(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         },
         "case_ids": [c.id for c in cases],
         "case_input_sha256": case_digest(cases),
+        "case_input_hashes": {case.id: case_input_hash(case) for case in cases},
         "conversation": conversation_context(cases),
         "question_hashes": sorted(final_test.hashes(cases)),
         "eligible_counts": counts,
@@ -385,6 +428,7 @@ def run_case(
     execution_cache: ExecutionCache | None = None,
 ) -> CaseResultRow:
     """문항 하나 실행 → 지표 값·실패 원인. 예외·시간 초과는 실패(0점)로 남긴다."""
+    verify_case_input(ev, case)
     gold = [Locator.model_validate(g) for g in case.gold_locators]
     t0 = llm.monotonic()
     deadline = t0 + ev.limits.get("timeout_s", 30)
@@ -633,9 +677,8 @@ def _run(ctx: jobs.JobContext) -> None:
                 ev = s.get(EvaluationRow, eid)
                 case = s.get(EvalCaseRow, cid)
                 assert ev is not None
-                if case is None:
-                    ctx.item_failed()
-                    continue
+                verify_case_input(ev, case)
+                assert case is not None
                 if cache is None:
                     row = run_case(s, ctx.files, ev, case, ctx.params.get("confirm_cost") is True)
                 else:
@@ -644,7 +687,7 @@ def _run(ctx: jobs.JobContext) -> None:
             if failed:
                 ctx.item_failed()
     except DomainError as e:
-        if e.code not in budget.STOP_CODES:
+        if e.code not in budget.STOP_CODES and e.code != "EVAL_CASE_CHANGED":
             raise
         # 정책 중단은 미실행 문항을 실패 0점으로 채우지 않는다.
         # 현재 미완료 문항의 Run/Case는 롤백되지만 이미 커밋된 비용은 원장에 남는다.
@@ -703,7 +746,7 @@ def diagnostic_priorities(rows: list[CaseResultRow]) -> list[dict[str, Any]]:
     groups: dict[str, list[CaseResultRow]] = {}
     for row in rows:
         cause = _cause(row)
-        if cause in NEXT_CHECKS:
+        if cause is not None and cause in NEXT_CHECKS:
             groups.setdefault(cause, []).append(row)
     out = []
     for cause, cases in groups.items():
@@ -711,7 +754,9 @@ def diagnostic_priorities(rows: list[CaseResultRow]) -> list[dict[str, Any]]:
         losses: dict[str, int] = {}
         for row in cases:
             for stage in {
-                v["lost_at"] for v in row.diagnosis.get("verdicts", []) if v.get("lost_at") and v.get("verdict") == cause
+                v["lost_at"]
+                for v in row.diagnosis.get("verdicts", [])
+                if v.get("lost_at") and v.get("verdict") == cause
             }:
                 losses[stage] = losses.get(stage, 0) + 1
         out.append(
@@ -797,21 +842,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
                     EvaluationRow.id != ev.id,
                 )
             )
-            if e.split == ev.split
-            and e.k == ev.k
-            and e.metric_def_version == ev.metric_def_version
-            and set(e.case_ids) == set(ev.case_ids)
-            and e.preflight.get("case_input_sha256") == ev.preflight.get("case_input_sha256")
-            and e.preflight.get("conversation", {}) == ev.preflight.get("conversation", {})
-            and e.mode == ev.mode
-            and e.snapshot_id == ev.snapshot_id
-            and bool(e.preflight.get("conditions", {}).get("external"))
-            == bool(ev.preflight.get("conditions", {}).get("external"))
-            and set(e.metrics) == set(ev.metrics)
-            and e.limits == ev.limits
-            and bool(e.preflight.get("conditions", {}).get("execution_cache"))
-            == bool(ev.preflight.get("conditions", {}).get("execution_cache"))
-            and e.preflight.get("conditions", {}).get("judge") == ev.preflight.get("conditions", {}).get("judge")
+            if comparison_key(e) == comparison_key(ev)
             and len(results_of(s, e.id)) == len(e.case_ids)
             and len(rows) == len(ev.case_ids)
         ],

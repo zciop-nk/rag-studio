@@ -77,8 +77,15 @@ def advance(db: Database, files: FileStore, jid: str) -> dict[str, Any]:
             _finish(s, job, ev)
             return {"job_id": jid, "status": job.status, "done": len(done), "total": job.progress_total}
         case = s.get(EvalCaseRow, remaining[0])
-        if case is None or case.project_id != job.project_id:
-            raise DomainError("CASE_MISSING", "평가 문항을 확인해 주세요", status_code=409)
+        try:
+            evaluations.verify_case_input(ev, case)
+        except DomainError as exc:
+            ev.ended_at = jobs.now()
+            job.status, job.ended_at = ("partial" if done else "failed"), jobs.now()
+            job.error = {"code": exc.code, "message": exc.message, "retryable": False, "stage": "evaluation"}
+            s.add(JobEvent(job_id=job.id, project_id=job.project_id, type="status", message=job.status))
+            return {"job_id": jid, "status": job.status}
+        assert case is not None
         result = evaluations.run_case(s, files, ev, case, False)
         s.flush()
         done.add(case.id)

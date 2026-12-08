@@ -28,7 +28,7 @@ def metric_catalog() -> dict[str, Any]:
 def preflight(pid: str, s: DB, body: BODY) -> dict[str, Any]:
     get_project(s, pid)
     pf = svc.preflight(s, pid, body)
-    return {"data": {k: v for k, v in pf.items() if k not in ("case_ids", "conversation")}}
+    return {"data": {k: v for k, v in pf.items() if k not in ("case_ids", "conversation", "case_input_hashes")}}
 
 
 @router.post("/projects/{pid}/evaluations", status_code=202)

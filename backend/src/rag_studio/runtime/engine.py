@@ -269,7 +269,7 @@ def run_online(
             results[nid] = cached(
                 "rerank.lexical",
                 [qs[0], p.tokenizer, p.top, [cid for cid, _ in pairs]],
-                lambda: rerank_lexical(qs[0], pairs, p.tokenizer)[: p.top],
+                lambda q=qs[0], pairs=pairs, tok=p.tokenizer, top=p.top: rerank_lexical(q, pairs, tok)[:top],
             )
             stype[nid] = ScoreType.RERANK
         elif node.type == "expand.parent":

@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from sqlalchemy import func, select
@@ -97,29 +96,6 @@ def impact(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _cond(e: EvaluationRow) -> tuple[Any, ...]:
-    conditions = e.preflight.get("conditions") or {}
-    extra = {
-        "cases": sorted(e.case_ids),
-        "case_input_sha256": e.preflight.get("case_input_sha256"),
-        "dataset_version": conditions.get("dataset_version"),
-        "conversation": e.preflight.get("conversation", {}),
-        "metrics": sorted(e.metrics),
-        "limits": e.limits,
-        "judge": conditions.get("judge"),
-        "cache": bool(conditions.get("execution_cache")),
-    }
-    return (
-        e.dataset_id,
-        e.split,
-        e.snapshot_id,
-        e.k,
-        e.metric_def_version,
-        e.mode,
-        json.dumps(extra, sort_keys=True),
-    )
-
-
 def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
     a, b = get_version(s, pid, a_id), get_version(s, pid, b_id)
     changes = spec_changes(a.spec, b.spec)
@@ -138,7 +114,7 @@ def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
     for e in evs:
         if e.preflight.get("conditions", {}).get("external") or len(evaluations.results_of(s, e.id)) != len(e.case_ids):
             continue
-        latest.setdefault(_cond(e), {}).setdefault(e.target, e)  # 조건·버전별 최신 하나
+        latest.setdefault(evaluations.comparison_key(e), {}).setdefault(e.target, e)  # 조건·버전별 최신 하나
     results = []
     for cond, by in latest.items():
         if a.id not in by or b.id not in by:
