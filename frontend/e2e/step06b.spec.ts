@@ -91,6 +91,9 @@ test("P12: 실행 전 점검(분모·차단 사유) → 실행 · P13: 분모가
     await expect.poll(() => splitSelect.evaluate(el => el.matches(":open"))).toBe(true);
     await page.screenshot({ path: `${SHOTS}/P12-open-select.png` });
     await page.keyboard.press("Escape");
+    await expect(drawer).toBeVisible();
+    await expect.poll(() => splitSelect.evaluate(el => el.matches(":open"))).toBe(false);
+    await expect(splitSelect).toBeFocused();
   }
   // test split은 최종 확인 전 실행 차단
   await drawer.getByLabel("split", { exact: true }).selectOption("test");
