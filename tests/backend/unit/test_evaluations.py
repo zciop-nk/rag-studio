@@ -904,15 +904,15 @@ def test_evaluation_input_changes_are_blocked_and_history_preserved(client: Test
 def test_persistent_search_cache_across_jobs_preserves_scores(client: TestClient, app):
     pid, did = setup(client, app, split_cases=False)
     config = {"dataset_id": did, "mode": "retrieve", "k": 5}
-    first = run_eval(client, app, **config, execution_cache=True, execution_cache_persistent=True)
-    second = run_eval(client, app, **config, execution_cache=True, execution_cache_persistent=True)
+    first = run_eval(client, app, pid, **config, execution_cache=True, execution_cache_persistent=True)
+    second = run_eval(client, app, pid, **config, execution_cache=True, execution_cache_persistent=True)
     assert first["metrics"] == second["metrics"]
     assert second["execution"]["persistent_cache"] is True
     assert second["execution"]["cache"]["hits"] > 0
     assert second["execution"]["cache"]["misses"] == 0
     assert app.state.files.exists(pid, "cache/search-v1.json")
     assert first["id"] in second["comparable_with"]
-    normal = run_eval(client, app, **config, execution_cache=True)
+    normal = run_eval(client, app, pid, **config, execution_cache=True)
     assert second["id"] not in normal["comparable_with"]
     assert "CACHE_NOT_ALLOWED" in codes(pf(client, pid, dataset_id=did, execution_cache_persistent=True))
     weighted = client.post(

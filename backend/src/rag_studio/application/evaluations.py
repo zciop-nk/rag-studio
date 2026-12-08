@@ -13,6 +13,8 @@ import hashlib
 import io
 import json
 import math
+import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -696,7 +698,12 @@ def _run(ctx: jobs.JobContext) -> None:
             disk = ctx.files
             try:
                 runtime = Path(__file__).resolve().parents[1] / "runtime"
-                digest = hashlib.sha256()
+                digest = hashlib.sha256(sys.version.encode())
+                for package in ("numpy", "onnxruntime", "tokenizers", "kiwipiepy", "kiwipiepy_model"):
+                    try:
+                        digest.update(f"{package}:{version(package)}".encode())
+                    except PackageNotFoundError:
+                        digest.update(f"{package}:missing".encode())
                 for path in sorted(runtime.glob("*.py")):
                     digest.update(path.name.encode())
                     digest.update(hashlib.sha256(path.read_bytes()).digest())

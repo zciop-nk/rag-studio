@@ -354,7 +354,7 @@ function CompositePanel({pid,eid,metrics}:{pid:string;eid:string;metrics:Record<
   const total=Object.values(selected).reduce((a,b)=>a+b,0);
   const valid=Object.values(weights).every(w=>Number.isFinite(w)&&w>=0&&w<=100)&&Math.abs(total-100)<1e-6;
   const run=useMutation({mutationFn:()=>api.post<CompositeResult>(`/projects/${pid}/evaluations/${eid}/composite-score`,{weights:selected})});
-  return <Card title="프로젝트별 종합 평가 기준" actions={<Button size="sm" onClick={()=>setOpen(!open)}>{open?"접기":"열기"}</Button>}>
+  return <Card title="프로젝트별 종합 평가 기준" actions={<Button size="sm" aria-label={open?"종합 평가 기준 접기":"종합 평가 기준 열기"} onClick={()=>setOpen(!open)}>{open?"접기":"열기"}</Button>}>
     {open&&<><p className="muted">실제 측정된 지표를 원하는 비중으로 조합해요. 0% 지표는 제외하며 합계는 100%여야 해요. 미지원 지표나 미완료 평가를 임의로 보정하지 않아요.</p>
       <div className="grid-cols-2">{options.map(o=><TextField key={o.value} id={`composite-${o.value}`} label={`${o.label} (%)`} type="number" min={0} max={100} step={1} value={weights[o.value]??0} onChange={e=>{setWeights({...weights,[o.value]:Number(e.target.value)});run.reset();}}/>)}</div>
       <div className="row wrap"><span>합계 {total.toFixed(1)}%</span><Button disabled={!valid||run.isPending} onClick={()=>run.mutate()}>종합 점수 계산</Button></div>
