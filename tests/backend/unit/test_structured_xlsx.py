@@ -90,7 +90,9 @@ def test_xlsx_api_provenance_and_isolation(tmp_path: Path, migrated_url: str):
             assert result["sha256"] == hashlib.sha256(raw).hexdigest()
             assert client.get(base, params={"sheet": "수식"}).status_code == 422
             assert client.get(base, params={"sheet": "병합"}).status_code == 422
-            assert client.post(base + ":query", params={"sheet": "병합"}, json={"operation": "count"}).status_code == 422
+            assert (
+                client.post(base + ":query", params={"sheet": "병합"}, json={"operation": "count"}).status_code == 422
+            )
             other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
             assert client.get(f"/api/v1/projects/{other}" + endpoint).status_code == 404
     finally:
