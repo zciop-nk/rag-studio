@@ -22,7 +22,7 @@ from rag_studio.storage.migrate import upgrade
 from rag_studio.storage.models_data import Chunk
 
 
-def run(cache: Path) -> dict[str, Any]:
+def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
     rows, digest = read_rows(cache)
     corpus, cases = inputs(rows[32:48])
     with tempfile.TemporaryDirectory(prefix="rs-guided-audit-") as temp:
@@ -69,7 +69,7 @@ def run(cache: Path) -> dict[str, Any]:
             idea = next(i for i in ideas["ideas"] if i["task"] == "general")
             brief = {"purpose": idea["purpose"], "task": "general", "snapshot_id": snap}
             rec = data("POST", base + "/recommendations", json=brief)
-            request = {**brief, "candidate_id": rec["recommended"]}
+            request = {**brief, "candidate_id": rec["recommended"], "ollama_model": ollama_model}
             data("POST", base + "/first-build", json=request)
             drain()
             version = data("POST", base + "/first-build", json=request | {"phase": "finish"})
@@ -83,7 +83,7 @@ def run(cache: Path) -> dict[str, Any]:
             for qid, case in cases.items():
                 out = data("POST", base + "/query", json={"question": case["question"], "mode": "answer"})
                 result = out["run"]
-                if result["status"] != "succeeded" or result["cost"] not in (None, 0):
+                if result["status"] not in ("succeeded", "partial") or result["cost"] not in (None, 0):
                     raise ValueError("local first answer failed")
                 stages = [s for s in result["stages"] if s["candidates"] and "answer." not in s["name"]]
                 ranked = [doc_of_chunk[c["chunk_id"]] for c in stages[-1]["candidates"][:5]] if stages else []
@@ -101,7 +101,10 @@ def run(cache: Path) -> dict[str, Any]:
                     }
                 )
             return {
-                "scope": "HotpotQA validation offset 32, guided paragraph 800, extractive answer, no gold in selection",
+                "scope": "HotpotQA validation offset 32, guided paragraph 800, no gold in selection",
+                "answer_mode": "ollama" if ollama_model else "extractive",
+                "ollama_model": ollama_model,
+                "answer_errors": sum(d["answer_status"] == "error" for d in details),
                 "sha256": digest,
                 "documents": len(docs),
                 "questions": len(cases),
@@ -117,8 +120,9 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--ollama-model", default=None)
     args = p.parse_args()
-    report = run(args.cache)
+    report = run(args.cache, args.ollama_model)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
     print(json.dumps({k: v for k, v in report.items() if k != "details"}, ensure_ascii=False), flush=True)

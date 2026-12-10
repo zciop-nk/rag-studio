@@ -1,0 +1,60 @@
+name: Studio guided local generation paired audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/api/learning.py'
+      - 'scripts/studio_guided_first_build_audit.py'
+      - '.github/workflows/studio-guided-local-generation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: Start actual local CPU model
+        run: |
+          docker run -d --name rs-ollama -p 127.0.0.1:11434:11434 ollama/ollama:0.40.17
+          for attempt in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:11434/api/version; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:11434/api/version
+          docker exec rs-ollama ollama pull qwen2.5:1.5b
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --out dist/guided-paired/extractive.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --ollama-model qwen2.5:1.5b --out dist/guided-paired/ollama.json
+      - name: Compare same corpus and question IDs
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("dist/guided-paired")
+          a, b = (json.loads((p / f"{mode}.json").read_text()) for mode in ("extractive", "ollama"))
+          for key in ("sha256", "documents", "questions", "selected_candidate"):
+              assert a[key] == b[key], key
+          assert [row["id"] for row in a["details"]] == [row["id"] for row in b["details"]]
+          for key in ("recall5", "hit5"):
+              assert a["metrics"][key] == b["metrics"][key], key
+          summary = {"baseline": a["metrics"], "local": b["metrics"], "answer_errors": b["answer_errors"], "delta": {k: b["metrics"][k] - a["metrics"][k] for k in a["metrics"]}, "automatic_promotion": False}
+          (p / "comparison.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guided-local-generation-paired
+          path: dist/guided-paired/
+          if-no-files-found: warn

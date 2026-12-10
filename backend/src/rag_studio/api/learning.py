@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import parsers
-from ..application import final_test, learning, pipelines, sources
+from ..application import budget, final_test, learning, pipelines, sources
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import topic_advisor
@@ -158,6 +158,7 @@ class FirstBuildInput(RecommendationInput):
     snapshot_id: str
     candidate_id: Literal["fast", "balanced", "quality"]
     phase: Literal["prepare", "finish"] = "prepare"
+    ollama_model: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 @router.post("/projects/{pid}/first-build")
@@ -183,7 +184,20 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     raw = next(item["spec"] for item in rec["candidates"] if item["id"] == body.candidate_id)
     sink = raw["lanes"]["online"][-1]
     question_node = next((n["id"] for n in raw["nodes"] if n["type"] == "query.input"), "q")
-    raw["nodes"].append({"id": "first_answer", "type": "answer.extractive", "params": {}})
+    answer_node: dict[str, Any] = {"id": "first_answer", "type": "answer.extractive", "params": {}}
+    if body.ollama_model is not None:
+        model = body.ollama_model.strip()
+        if not model:
+            raise DomainError("MODEL_REQUIRED", "설치된 로컬 모델 이름을 입력하세요", status_code=422)
+        provider = budget.provider(s, "ollama")
+        if provider.paid:
+            raise DomainError("LOCAL_PROVIDER_REQUIRED", "간편 시작은 로컬 Ollama만 지원해요", status_code=403)
+        budget.gate(s, pid, provider, model, "", 512, False)
+        answer_node.update(
+            type="answer.llm",
+            params={"provider_id": "ollama", "model": model, "prompt_profile": "grounded"},
+        )
+    raw["nodes"].append(answer_node)
     raw["edges"] += [[sink, "first_answer"], [question_node, "first_answer"]]
     raw["lanes"]["online"].append("first_answer")
     spec = pipelines.parse_spec(raw)
@@ -208,7 +222,8 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     if ready is None:
         raise DomainError("INDEX_NOT_READY", "자료 준비가 끝난 후 다시 시도하세요.", status_code=409)
     pipelines.put_draft(s, pid, p.id, raw, p.draft_etag)
-    version = pipelines.freeze(s, pid, p.id, "간편 시작 · 로컬 근거 문장 추출 · 품질 미검증")
+    method = "로컬 모델 생성" if body.ollama_model is not None else "로컬 근거 문장 추출"
+    version = pipelines.freeze(s, pid, p.id, f"간편 시작 · {method} · 품질 미검증")
     pipelines.activate(s, pid, p.id, version.id)
     return {"data": {"status": "active", "version_id": version.id, "index_id": ready.id}}
 
