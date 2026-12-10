@@ -236,7 +236,8 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
           </Notice>}
         </div>;
       })}
-      {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
+      {r.notes.filter((n) => n.kind === "evidence_graph").map((n, i) => <Notice key={i}><strong>근거 관계 검색 · 실험 기능</strong><p>{Array.isArray(n.added) ? n.added.length : 0}개 추가 근거 · 관계는 원문 제목 언급 또는 명시 참조이며 사실 검증된 지식 관계는 아니에요. 아래 검색 과정에서 출처와 위치를 확인하세요.</p></Notice>)}
+      {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : n.kind === "evidence_graph" ? "근거 관계 경로·원문 위치" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
       {run.answer && <p className="answer">{run.answer}</p>}
       {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}
       {run.answer_status === "error" && run.error && (
