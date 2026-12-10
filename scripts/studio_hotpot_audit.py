@@ -44,7 +44,7 @@ def graph(kind: str) -> PipelineSpec:
     return PipelineSpec.model_validate(raw)
 
 
-def read_rows(cache: Path) -> tuple[list[dict], str]:
+def read_rows(cache: Path, sample: int = SAMPLE) -> tuple[list[dict], str]:
     path = Path(hf_hub_download(REPO, FILE, repo_type="dataset", revision=REVISION, cache_dir=cache, token=False))
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -53,7 +53,9 @@ def read_rows(cache: Path) -> tuple[list[dict], str]:
     if len(rows) != 7405 or len({row["id"] for row in rows}) != len(rows):
         raise ValueError("unexpected validation release")
     selected = sorted(rows, key=lambda row: hashlib.sha256(("rs-hotpot-audit-v1:" + row["id"]).encode()).hexdigest())
-    return selected[:SAMPLE], digest
+    if not 1 <= sample <= len(selected):
+        raise ValueError("invalid audit sample size")
+    return selected[:sample], digest
 
 
 def inputs(rows: list[dict]) -> tuple[list[engine.ChunkRecord], dict[str, dict[str, Any]]]:
@@ -107,7 +109,7 @@ def aggregate(details: list[dict]) -> dict[str, Any]:
     }
 
 
-def evaluate_one(spec, art, case: dict[str, Any], qid: str) -> dict[str, Any]:
+def evaluate_one(spec, art, case: dict[str, Any], qid: str, *, include_bridge: bool = False) -> dict[str, Any]:
     question = case["question"]
     start = time.perf_counter()
     hits, _, notes = engine.run_online(spec, art, question, pipelines.embedder_factory)
@@ -124,7 +126,7 @@ def evaluate_one(spec, art, case: dict[str, Any], qid: str) -> dict[str, Any]:
     # This is a literal containment proxy, not exact-match QA accuracy or semantic correctness.
     contains = None if answer in ("yes", "no") or not answer else answer in (result.answer or "").casefold()
     extra = any(len(n.get("steps", [])) > 1 or len(n.get("queries", [])) > 1 for n in notes)
-    return {
+    report = {
         "id": qid,
         "type": case["type"],
         "ranked": ids,
@@ -138,6 +140,9 @@ def evaluate_one(spec, art, case: dict[str, Any], qid: str) -> dict[str, Any]:
         "answer_contains": contains,
         "ms": ms,
     }
+    if include_bridge:
+        report["bridge_decision"] = next((n for n in notes if n["kind"] == "bridge_decision"), None)
+    return report
 
 
 def main() -> None:

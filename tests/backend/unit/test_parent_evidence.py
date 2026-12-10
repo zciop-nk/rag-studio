@@ -46,6 +46,7 @@ def test_context_is_not_misattributed_or_reintroduced_after_filter():
     # The production default stays exactly as before until the candidate passes quality gates.
     assert _evidence(cands, art, notes, 1)[0].chunk_id == "anchor"
     assert parse_llm_answer("답 [3]", evidence).status == "error"
+    assert [e.chunk_id for e in _precise_evidence(cands, art, notes, 1, spec(), max_evidence=1)] == ["anchor"]
     assert [e.chunk_id for e in _precise_evidence(cands, art, [], 1, spec())] == ["anchor"]
     assert [e.chunk_id for e in _precise_evidence(cands, art, [{**notes[0], "stage": "unrelated"}], 1, spec())] == [
         "anchor"

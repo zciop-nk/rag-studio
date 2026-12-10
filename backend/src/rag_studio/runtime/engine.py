@@ -89,6 +89,29 @@ def build_node(spec: PipelineSpec, nid: str, art: Artifacts, embedders: Embedder
         art.sparse[nid] = SparseIndex.build(ids, texts, get_tokenizer(p.tokenizer))
 
 
+def _bridge_target(
+    idx: BM25Index, corpus: dict[str, ChunkRecord], phrase: str, existing: set[str]
+) -> str | None:
+    """Conservative exact-title lookup via a bounded posting list, before scoring another query."""
+    terms = set(get_tokenizer(idx.tokenizer_name)(phrase))
+    if not terms or any(term not in idx.postings for term in terms):
+        return None
+    post = min((idx.postings[term] for term in terms), key=len)
+    # Skip overly broad names rather than scanning the entire corpus.
+    if len(post) > 2048:
+        return None
+    key = phrase.casefold()
+    matches = []
+    for pos in post:
+        cid = idx.doc_ids[pos]
+        title = corpus[cid].text.split("\n", 1)[0].strip().rstrip(".").casefold()
+        if title == key:
+            matches.append(cid)
+            if len(matches) > 1:
+                return None
+    return matches[0] if matches and matches[0] not in existing else None
+
+
 def _producer(spec: PipelineSpec, node_id: str, port: str) -> list[str]:
     return [
         a
@@ -229,6 +252,7 @@ def run_online(
 
             ranked = [multi(qs, bm_search, p.k)]
             bridge_hit: tuple[str, float] | None = None
+            bridge_decision: dict[str, Any] | None = None
             trace: list[dict[str, Any]] = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
                 codes = list(dict.fromkeys(re.findall(r"\b[A-Za-z]{1,12}[-_]\d{1,10}[A-Za-z]?\b", qs[0])))
@@ -259,27 +283,41 @@ def run_online(
                     )
                     if extra_query is None and p.bridge_terms and len(ranked) == 1:
                         tokenizer = get_tokenizer(idx.tokenizer_name)
+                        original_ids = {cid for cid, _ in ranked[0]}
+                        targets: dict[str, str | None] = {}
 
-                        def rarity(phrase: str, idx=idx, tokenizer=tokenizer) -> float:
+                        def rarity(
+                            phrase: str, idx=idx, tokenizer=tokenizer, targets=targets, original_ids=original_ids
+                        ) -> float:
+                            if phrase not in targets:
+                                targets[phrase] = _bridge_target(idx, art.corpus, phrase, original_ids)
+                            if targets[phrase] is None:
+                                return 0.0
                             terms = set(tokenizer(phrase)) & idx.postings.keys()
                             return sum(idx.idf(t) for t in terms) / len(terms) if terms else 0.0
 
-                        bridge = reasoning.bridge_query(
-                            qs[0], [art.corpus[cid].text for cid, _ in ranked[0]], seen_queries, rarity
+                        bridge = (
+                            reasoning.bridge_query(
+                                qs[0], [art.corpus[cid].text for cid, _ in ranked[0]], seen_queries, rarity
+                            )
+                            if p.k >= 2
+                            else None
                         )
-                        if bridge and p.k >= 2:
+                        bridge_decision = {
+                            "kind": "bridge_decision",
+                            "stage": nid,
+                            "considered": len(targets),
+                            "eligible": sum(cid is not None for cid in targets.values()),
+                            "searched": False,
+                            "accepted": False,
+                        }
+                        if bridge:
                             hits = multi([bridge], bm_search, p.k)
-                            original_ids = {cid for cid, _ in ranked[0]}
-                            # Require an exact first-line title match, not a loose body overlap.
-                            matched = [
-                                cid
-                                for cid, _ in hits
-                                if art.corpus[cid].text.split("\n", 1)[0].strip().rstrip(".").casefold()
-                                == bridge.casefold()
-                            ]
-                            if len(matched) == 1 and matched[0] not in original_ids:
+                            target = targets[bridge]
+                            if target is not None and any(cid == target for cid, _ in hits):
                                 # Preserve all but the final baseline rank; replace at most one candidate.
-                                bridge_hit = (matched[0], 0.0)
+                                bridge_hit = (target, 0.0)
+                            bridge_decision.update(searched=True, accepted=bridge_hit is not None)
                             trace.append(
                                 {
                                     "queries": [bridge],
@@ -300,6 +338,8 @@ def run_online(
                 results[nid] = [*results[nid][: p.k - 1], bridge_hit]
             stype[nid] = ScoreType.BM25 if len(ranked) == 1 and len(qs) == 1 else ScoreType.RRF
             notes.append({"kind": "reasoning_steps", "stage": nid, "steps": trace, "experimental": True})
+            if bridge_decision is not None:
+                notes.append(bridge_decision)
         elif node.type == "retrieve.dense":
             src = _producer(spec, nid, "dense_index")[0]
             vi, emb = art.dense[src], embedders(_dense_param(spec, src))

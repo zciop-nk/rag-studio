@@ -87,12 +87,21 @@ def main() -> None:
             result, _, tin, tout = run_model(config, case["question"], evidence, prompt)
             assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
             citations = set(result.citations)
+            # Legacy anchor citations represent the entire merged span, not one sentence.
+            # Expand cited spans only for evaluation; never use gold to choose evidence.
+            cited_spans = (
+                {cid for anchor in citations for cid in ctx.get(anchor, [anchor])}
+                if profile == "legacy"
+                else citations
+            )
             em, f1 = score(result.answer or "", case["answer"])
             metrics = {
                 "em": em,
                 "f1": f1,
                 "citation_precision": len(citations & case["gold"]) / len(citations) if citations else 0.0,
                 "citation_recall": len(citations & case["gold"]) / len(case["gold"]),
+                "span_precision": len(cited_spans & case["gold"]) / len(cited_spans) if cited_spans else 0.0,
+                "span_recall": len(cited_spans & case["gold"]) / len(case["gold"]),
             }
             values[profile][qid] = {
                 m: {"status": "failed" if result.status == "error" else "scored", "value": v}
@@ -112,11 +121,11 @@ def main() -> None:
     summary = {
         profile: {
             m: mean(row[m] for row in details if row["profile"] == profile)
-            for m in ("em", "f1", "citation_precision", "citation_recall", "ms")
+            for m in ("em", "f1", "citation_precision", "citation_recall", "span_precision", "span_recall", "ms")
         }
         for profile in values
     }
-    metrics = ["em", "f1", "citation_precision", "citation_recall"]
+    metrics = ["em", "f1", "span_precision", "span_recall"]
     gates = {
         profile: improvement_guard.compare(values["legacy"], values[profile], list(cases), metrics)
         for profile in ("precise", "grouped", "precise_concise", "precise_structured")
@@ -131,7 +140,8 @@ def main() -> None:
         "offset": args.offset,
         "details": details,
         "production_activation": False,
-        "legacy_citation_scope": "anchor IDs only; legacy merged text does not preserve neighbor attribution",
+        "legacy_citation_scope": "anchor ID metrics retained for history; span metrics expand all cited merged sentences",
+        "comparison_scope": "span metrics compare all source sentences covered by citations, not entailment",
         "scope": "sentence-level HotpotQA public validation; actual local model; not official QA score",
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
