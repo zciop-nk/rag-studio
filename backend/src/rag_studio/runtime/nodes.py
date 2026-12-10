@@ -139,7 +139,9 @@ class CorrectiveP(RetrieveP):
 
 class MultiHopP(RetrieveP):
     max_hops: int = Field(2, ge=1, le=3, title="최대 검색 단계")
-    bridge_terms: bool = Field(False, title="영어 고유명사 연결 검색 (실험)", description="명시 참조가 없을 때만 추가 검색")
+    bridge_terms: bool = Field(
+        False, title="영어 고유명사 연결 검색 (실험)", description="명시 참조가 없을 때만 추가 검색"
+    )
 
 
 class FilterMetaP(_P):

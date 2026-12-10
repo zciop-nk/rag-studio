@@ -281,7 +281,11 @@ def run_online(
                                 # Preserve all but the final baseline rank; replace at most one candidate.
                                 bridge_hit = (matched[0], 0.0)
                             trace.append(
-                                {"queries": [bridge], "ids": [cid for cid, _ in hits], "accepted": bridge_hit is not None}
+                                {
+                                    "queries": [bridge],
+                                    "ids": [cid for cid, _ in hits],
+                                    "accepted": bridge_hit is not None,
+                                }
                             )
                         break
                     if extra_query is None:
