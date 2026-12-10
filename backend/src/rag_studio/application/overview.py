@@ -287,7 +287,7 @@ def overview(s: Session, pid: str) -> Overview:
             key="export",
             label="내보내기",
             status="done" if verified_export else "todo",
-            detail="현재 검색 패키지 검증" if verified_export else ("미검증" if any_export else "아직 없음"),
+            detail="검증된 패키지 있음" if verified_export else ("미검증" if any_export else "아직 없음"),
         ),
     ]
     source_revs = list(
