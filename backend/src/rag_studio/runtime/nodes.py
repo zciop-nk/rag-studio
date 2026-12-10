@@ -128,6 +128,10 @@ class TemporalP(_P):
         return self
 
 
+class TemporalRetrieveP(TemporalP):
+    k: int = Field(20, ge=1, le=200, title="후보 수 (Top-K)")
+
+
 class AdaptiveP(RetrieveP):
     min_hits: int = Field(3, ge=1, le=20, title="추가 검색 기준 후보 수")
     focus_codes: bool = Field(False, title="오류 코드 중심 추가 검색")
@@ -239,6 +243,16 @@ REGISTRY: dict[str, NodeType] = {
             ("query", "bm25_index"),
             "candidates",
             "multi_hop",
+        ),
+        NodeType(
+            "retrieve.temporal",
+            "online",
+            "유효기간 우선 검색 (실험적)",
+            "검수된 유효기간으로 검색 대상부터 제한한 뒤 BM25 후보를 찾아요",
+            TemporalRetrieveP,
+            ("query", "bm25_index"),
+            "candidates",
+            "temporal_reasoning",
         ),
         NodeType(
             "filter.temporal",

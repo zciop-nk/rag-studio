@@ -224,6 +224,41 @@ def run_online(
 
             results[nid] = multi(qs, bm_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+        elif node.type == "retrieve.temporal":
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+            time_question = temporal_questions[qsrc[0]]
+            reference = date.fromisoformat(p.reference_date) if p.reference_date else None
+            period = reasoning.temporal(time_question, reference)
+            unresolved = period is None and reasoning.has_time(time_question)
+            revisions = {cid: str(rec.meta.get("revision_id", "")) for cid, rec in art.corpus.items()}
+            kept, dropped = reasoning.filter_time(list(revisions), revisions, p.validity, period)
+            allowed = set() if unresolved else set(kept)
+            if unresolved:
+                dropped = [{"chunk_id": cid, "reason": "시간 조건 해석 불가"} for cid in revisions]
+
+            def dated_search(q: str) -> list[tuple[str, float]]:
+                return idx.search(q, k=p.k, allowed=allowed)
+
+            results[nid] = multi(qs, dated_search, p.k)
+            stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+            # Inspect all eligible revisions, not just the truncated top-k.
+            overlaps = reasoning.conflicts([revisions[cid] for cid in kept] if not unresolved else [], p.validity, period)
+            notes.append(
+                {
+                    "kind": "temporal",
+                    "stage": nid,
+                    "mode": "prefilter",
+                    "period": [d.isoformat() for d in period] if period else None,
+                    "reference_date": p.reference_date or None,
+                    "warning": "시간 조건 해석 불가 — 후보 제외" if unresolved else None,
+                    "eligible": len(allowed),
+                    "excluded": len(dropped),
+                    "dropped": dropped[:100],
+                    "potential_conflicts": overlaps,
+                    "numeric_conflicts": reasoning.numeric_conflicts(overlaps, p.validity),
+                }
+            )
         elif node.type == "retrieve.corrective":
             src = _producer(spec, nid, "bm25_index")[0]
             idx = art.bm25[src]
