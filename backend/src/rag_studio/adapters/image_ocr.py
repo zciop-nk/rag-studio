@@ -61,6 +61,7 @@ def _blocks(tsv: str, width: int, height: int, psm: int) -> list[ParsedBlock]:
                     "bbox_px": bbox,
                     "image_size": [width, height],
                     "coordinate_origin": "top-left",
+                    "coordinate_space": "exif-oriented-image",
                     "psm": psm,
                     "verified": False,
                 },
@@ -75,7 +76,7 @@ def parse_image(kind: str, data: bytes, *, psm: Any = 11) -> ParseResult:
     if len(data) > MAX_IMAGE_BYTES:
         raise ParseError("FILE_TOO_LARGE", "이미지는 15 MB까지 지원해요")
     try:
-        from PIL import Image, UnidentifiedImageError
+        from PIL import Image, ImageOps, UnidentifiedImageError
     except ImportError as exc:
         raise ParseError("OCR_NOT_INSTALLED", "Pillow 설치 후 다시 읽으세요", retryable=True) from exc
     with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +89,10 @@ def parse_image(kind: str, data: bytes, *, psm: Any = 11) -> ParseResult:
                 width, height = image.size
                 if width * height > MAX_PIXELS:
                     raise ParseError("IMAGE_TOO_LARGE", "이미지 해상도는 2천만 픽셀까지 지원해요")
-                image.convert("RGB").save(target, format="PNG")
+                # Browsers display EXIF-oriented pixels. OCR must use the same coordinate space.
+                oriented = ImageOps.exif_transpose(image)
+                width, height = oriented.size
+                oriented.convert("RGB").save(target, format="PNG")
         except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise ParseError("IMAGE_CORRUPT", "이미지를 읽지 못했어요") from exc
         blocks = _blocks(_recognize(target, psm), width, height, psm)

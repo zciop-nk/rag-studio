@@ -37,3 +37,25 @@ def test_image_validation_and_missing_engine(monkeypatch: pytest.MonkeyPatch):
     with pytest.raises(parsers.ParseError) as error:
         parsers.parse("png", png())
     assert error.value.code == "OCR_NOT_INSTALLED"
+
+
+def test_exif_orientation_matches_displayed_pixels(monkeypatch: pytest.MonkeyPatch):
+    out = io.BytesIO()
+    image = Image.new("RGB", (100, 60), "white")
+    exif = image.getexif()
+    exif[274] = 6
+    image.save(out, format="JPEG", exif=exif)
+    tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t2\t80\t10\t8\t90\t금액\n"
+    )
+
+    def recognize(path, _psm):
+        with Image.open(path) as source:
+            assert source.size == (60, 100)
+        return tsv
+
+    monkeypatch.setattr(image_ocr, "_recognize", recognize)
+    result = parsers.parse("jpg", out.getvalue())
+    assert result.blocks[0].meta["image_size"] == [60, 100]
+    assert result.blocks[0].meta["bbox_px"] == [2, 80, 12, 88]
