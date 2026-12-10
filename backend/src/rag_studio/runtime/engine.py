@@ -259,7 +259,7 @@ def run_online(
                     if extra_query is None and p.bridge_terms:
                         tokenizer = get_tokenizer(idx.tokenizer_name)
 
-                        def rarity(phrase: str) -> float:
+                        def rarity(phrase: str, idx=idx, tokenizer=tokenizer) -> float:
                             terms = set(tokenizer(phrase)) & idx.postings.keys()
                             return sum(idx.idf(t) for t in terms) / len(terms) if terms else 0.0
 
