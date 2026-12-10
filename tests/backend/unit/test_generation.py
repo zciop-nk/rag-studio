@@ -631,15 +631,13 @@ def test_local_citation_recovery(client, app, monkeypatch, first, second, calls_
     pid = ready(
         client,
         app,
-        spec_with(
-            {"type": "answer.llm", "params": {"model": "qwen", "recover_missing_citation": True}}
-        ),
+        spec_with({"type": "answer.llm", "params": {"model": "qwen", "recover_missing_citation": True}}),
     )
     calls = []
 
     def reply(req):
         calls.append(json.loads(req.content))
-        return ollama_reply(first if len(calls) == 1 else second)
+        return ollama_reply(first if len(calls) == 1 else second)(req)
 
     monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(reply))
     out = q(client, pid, "연차는 며칠?").json()["data"]

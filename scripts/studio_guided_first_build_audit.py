@@ -206,8 +206,12 @@ def main() -> None:
     p.add_argument("--runtime-recovery", action="store_true")
     args = p.parse_args()
     report = run(
-        args.cache, args.ollama_model, offset=args.offset, candidate=args.candidate,
-        recovery=args.recovery, runtime_recovery=args.runtime_recovery,
+        args.cache,
+        args.ollama_model,
+        offset=args.offset,
+        candidate=args.candidate,
+        recovery=args.recovery,
+        runtime_recovery=args.runtime_recovery,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)

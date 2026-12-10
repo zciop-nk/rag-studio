@@ -192,7 +192,11 @@ def run_query(
                     and res.error.get("code") == "CITATION_MISSING"
                     and evidence
                 ):
-                    recovery: dict[str, Any] = {"attempted": False, "accepted": False, "original_error": "CITATION_MISSING"}
+                    recovery: dict[str, Any] = {
+                        "attempted": False,
+                        "accepted": False,
+                        "original_error": "CITATION_MISSING",
+                    }
                     try:
                         llm.check_deadline(deadline)
                         recovery["attempted"] = True
@@ -212,7 +216,11 @@ def run_query(
                         retry = gen.parse_llm_answer(retry_reply.text, evidence)
                         recovery["retry_status"] = retry.status
                         recovery["retry_error"] = (retry.error or {}).get("code")
-                        if tokens is not None and retry_reply.tokens_in is not None and retry_reply.tokens_out is not None:
+                        if (
+                            tokens is not None
+                            and retry_reply.tokens_in is not None
+                            and retry_reply.tokens_out is not None
+                        ):
                             tokens = TokenUsage(
                                 tokens_in=tokens.tokens_in + retry_reply.tokens_in,
                                 tokens_out=tokens.tokens_out + retry_reply.tokens_out,
