@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from ..domain.protocols import AdapterMeta
-from .parsers import ParsedBlock, ParseError, ParseResult, _paragraphs, assemble
+from .parsers import ParsedBlock, ParseError, ParseResult, _paragraphs, assemble, parse_pdf
 
 META = AdapterMeta(name="pdf.docling", license="MIT", requires_models=("ds4sd/docling-models",), local_only=True)
 
@@ -32,12 +32,16 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         )
     from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]
 
+    original = parse_pdf(data)
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "in.pdf"
         path.write_bytes(data)
-        doc = DocumentConverter().convert(str(path)).document
+        try:
+            doc = DocumentConverter().convert(str(path)).document
+        except Exception as exc:  # noqa: BLE001 — engine failures remain explicit
+            raise ParseError("OCR_FAILED", "OCR 엔진에서 문서를 처리하지 못했어요", retryable=True) from exc
     blocks: list[ParsedBlock] = []
-    pages: set[int] = set()
+    counts: dict[int, int] = {}
     for item, _level in doc.iterate_items():
         text = getattr(item, "text", None)
         if not text:
@@ -48,11 +52,23 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         prov = getattr(item, "prov", None) or []
         page = prov[0].page_no if prov else None
         if page:
-            pages.add(page)
+            counts[page] = counts.get(page, 0) + len(text.strip())
         label = str(getattr(item, "label", "text"))
         kind = "heading" if "header" in label or "title" in label else "table" if "table" in label else "text"
         for p in _paragraphs(text) if kind != "table" else [text]:
-            blocks.append(ParsedBlock(p, kind=kind, page=page))
+            meta = {"source": "docling", "confidence": None, "verified": False}
+            if prov:
+                bbox = getattr(prov[0], "bbox", None)
+                if bbox is not None and hasattr(bbox, "model_dump"):
+                    meta["bbox"] = bbox.model_dump(mode="json")
+            blocks.append(ParsedBlock(p, kind=kind, page=page, meta=meta))
+    missing = [n for n in range(1, (original.page_count or 0) + 1) if not counts.get(n)]
+    warnings = [
+        {
+            "code": "OCR_UNVERIFIED",
+            "message": "OCR 결과는 원문과 대조 전까지 검증되지 않았어요. 신뢰도는 추정하지 않아요.",
+        }
+    ]
     return assemble(
-        blocks, "pdf.docling", page_count=doc.num_pages() if hasattr(doc, "num_pages") else len(pages) or None
+        blocks, "pdf.docling", page_count=original.page_count, needs_ocr_pages=missing, warnings=warnings
     )

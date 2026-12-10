@@ -294,6 +294,8 @@ def _ingest_one(s: Session, files: FileStore, pid: str, rev: DocumentRevision, c
         if res.needs_ocr_pages
         else None
     )
+    if res.warnings and res.parser == "pdf.docling":
+        rev.parse_error = {**(rev.parse_error or {}), "warnings": res.warnings}
     rev.parser, rev.page_count = res.parser, res.page_count
     rev.char_count, rev.block_count = len(res.text), len(res.blocks)
     s.flush()
