@@ -4,3 +4,5 @@ CER(문자 편집거리/정답 문자 수), 완전일치, 빈 출력 비율을 �
 후속: 실제 공개 자료에서 인쇄체·손글씨·표·숫자·회전·저화질을 별도 평가하고 권리·라이선스를 확인한다. AI Hub 학년별 학생 손글씨 데이터(https://aihub.or.kr/aihubdata/data/view.do?aihubDataSe=data&dataSetSn=71300), 한국어 문서 OCR KoOCR-Bench v2(https://huggingface.co/datasets/schift-io/koocr-bench-v2)를 검토하되 원문 재배포 권리는 항목별로 확인한다. 이미지 업로드, 교정 UI, 실제 HTR 모델, OCR→RAG 평가 연동은 미구현.
 
 STEP 87: WER(공백 분리 단위), 숫자 토큰 편집 오류율 및 참조 수/오삽입 수를 추가한다. 기본 Docling 설정은 유지하고 사용자가 한국어 Tesseract(언어 kor+eng)로 다시 읽는 옵션을 추가한다. Docling 및 로컬 tesseract-ocr/kor/eng 설치가 필요하다. 한국어 관보 공개 이미지(KoOCR-Bench v2, revision 1493187d0a8cfaeb86eb1a51a76b9b1dc2904878)에서 page_text 정답이 있는 gwanbo_table 3페이지를 고정 선택해 이미지 기반 PDF로 감싼 뒤 기본 추출/Docling 기본/한국어 OCR을 동일 파일에서 비교한다. 공개 평가 전용이며 원본·전사·예측 텍스트는 CI 아티팩트에 재배포하지 않는다. 실제 이미지의 PDF 변환에 따른 영향, 3페이지 소표본, 문서 구조/좌표 정확성 미평가를 명시한다. 아동·성인 손글씨는 출처별 허가 검토 후 별도 검증하고 연령을 추정하지 않는다.
+
+리뷰 반영: 공개 관보 3페이지에서 기본 CER 156.65%, 한국어 후보 279.95%, 숫자 오류율 36.39%→44.92%로 품질 승격 실패. 기본 OCR은 유지하고 한국어 선택은 실험임을 명시한다. 엄격 CER/WER는 그대로 보존하며 양쪽의 Markdown 표 파이프·구분 행 제거 및 공백 정규화 후 별도 진단을 기록한다. 이 수치는 표 구조 정확도나 실제 OCR 품질 승격 근거로 사용하지 않는다. 레이아웃 중복/읽기 순서/모델 자체 오류의 분리는 후속.

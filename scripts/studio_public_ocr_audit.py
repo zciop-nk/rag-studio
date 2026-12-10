@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,16 @@ def download(path: str, cache: Path) -> Path:
     if Path(path).is_absolute() or ".." in Path(path).parts:
         raise ValueError("unsafe manifest path")
     return Path(hf_hub_download(REPO, path, repo_type="dataset", revision=REVISION, cache_dir=cache, token=False))
+
+
+def layout_projection(text: str) -> str:
+    """Diagnostic only: remove Markdown table separators and normalize whitespace on BOTH sides."""
+    lines = []
+    for line in text.splitlines():
+        if re.fullmatch(r"\s*\|?[\s:|\-]+\|?\s*", line) and "-" in line and "|" in line:
+            continue
+        lines.append(line.replace("|", " "))
+    return " ".join(" ".join(lines).split())
 
 
 def run(cache: Path) -> dict[str, Any]:
@@ -62,9 +73,7 @@ def run(cache: Path) -> dict[str, Any]:
                 missing = result.needs_ocr_pages
             except ParseError as exc:
                 prediction, error, boxes, missing = "", exc.code, 0, [1]
-            samples[profile].append(
-                {"id": row["id"], "group": "printed", "reference": truth, "prediction": prediction}
-            )
+            samples[profile].append({"id": row["id"], "group": "printed", "reference": truth, "prediction": prediction})
             details.append(
                 {
                     "id": row["id"],
@@ -77,11 +86,20 @@ def run(cache: Path) -> dict[str, Any]:
                     "ms": (time.perf_counter() - start) * 1000,
                 }
             )
+    projected = {
+        profile: [
+            row | {"reference": layout_projection(row["reference"]), "prediction": layout_projection(row["prediction"])}
+            for row in items
+        ]
+        for profile, items in samples.items()
+    }
     return {
         "dataset": REPO,
         "revision": REVISION,
         "scope": "3 official-gazette public page images wrapped in image-only PDF; strict CER/WER/numeric errors",
         "metrics": {profile: evaluate(rows)["all"] for profile, rows in samples.items()},
+        "layout_diagnostic": {profile: evaluate(rows)["all"] for profile, rows in projected.items()},
+        "layout_diagnostic_scope": "Markdown pipe/separator removal and whitespace collapse; not an OCR accuracy replacement",
         "details": details,
         "automatic_promotion": False,
     }
