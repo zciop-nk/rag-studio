@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -14,6 +16,19 @@ from . import structured_csv
 MAX_BYTES = structured_csv.MAX_BYTES
 MAX_COLUMNS = structured_csv.MAX_COLUMNS
 MAX_CELLS = 500000
+
+
+def _reject_merged_cells(data: bytes, worksheet_path: str) -> None:
+    # openpyxl 3.1.5 read-only sheets do not expose merged_cells. Inspect the
+    # selected worksheet XML in the already validated, bounded ZIP instead.
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive, archive.open(worksheet_path) as stream:
+            for _, element in ET.iterparse(stream, events=("end",)):
+                if element.tag.rsplit("}", 1)[-1] == "mergeCell":
+                    raise ValueError("병합 셀이 있는 시트는 직접 계산하지 않아요")
+                element.clear()
+    except (KeyError, ET.ParseError, zipfile.BadZipFile) as exc:
+        raise ValueError("시트 구조를 검증하지 못했어요") from exc
 
 
 def read(data: bytes, sheet_name: str | None) -> tuple[list[str], list[str], list[tuple[int, list[str]]]]:
@@ -30,6 +45,10 @@ def read(data: bytes, sheet_name: str | None) -> tuple[list[str], list[str], lis
         if sheet_name not in visible:
             raise ValueError("표시된 워크시트를 선택하세요")
         sheet = book[sheet_name]
+        worksheet_path = getattr(sheet, "_worksheet_path", None)
+        if not isinstance(worksheet_path, str):
+            raise ValueError("시트 구조를 검증하지 못했어요")
+        _reject_merged_cells(data, worksheet_path)
         if (sheet.max_row or 0) > MAX_ROWS or (sheet.max_column or 0) > MAX_COLUMNS:
             raise ValueError("행 또는 열 한도를 넘었어요")
         sheet.reset_dimensions()

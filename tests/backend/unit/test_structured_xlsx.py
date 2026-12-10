@@ -31,6 +31,11 @@ def workbook() -> bytes:
     formula = book.create_sheet("수식")
     formula.append(["금액"])
     formula.append(["=1+2"])
+    merged = book.create_sheet("병합")
+    merged.append(["품목", "금액"])
+    merged.append(["A", 10])
+    merged.append([None, 20])
+    merged.merge_cells("A2:A3")
     hidden = book.create_sheet("숨김")
     hidden.sheet_state = "hidden"
     hidden.append(["비공개"])
@@ -43,7 +48,7 @@ def workbook() -> bytes:
 def test_xlsx_exact_rows_and_fail_closed():
     raw = workbook()
     sheets, cols, rows = structured_xlsx.read(raw, "매출")
-    assert sheets == ["매출", "다른 시트", "수식"]
+    assert sheets == ["매출", "다른 시트", "수식", "병합"]
     assert cols == ["품목", "금액"] and [row for row, _ in rows] == [2, 4]
     request = structured_csv.Query.model_validate(
         {"operation": "sum", "column": "금액", "filters": [{"column": "품목", "value": "A"}]}
@@ -52,7 +57,7 @@ def test_xlsx_exact_rows_and_fail_closed():
     assert result["value"] == "0.3" and result["value_cells"] == ["B2", "B4"]
     assert result["filter_columns"] == {"품목": "A"}
     assert structured_xlsx.execute(raw, "다른 시트", request)["value"] == "99"
-    for invalid in ("숨김", "수식", "없는 시트"):
+    for invalid in ("숨김", "수식", "병합", "없는 시트"):
         with pytest.raises(ValueError):
             structured_xlsx.read(raw, invalid)
 
@@ -77,13 +82,15 @@ def test_xlsx_api_provenance_and_isolation(tmp_path: Path, migrated_url: str):
         with TestClient(app) as client:
             pid, endpoint = upload(client, app, raw)
             base = f"/api/v1/projects/{pid}" + endpoint
-            assert client.get(base).json()["data"]["sheets"] == ["매출", "다른 시트", "수식"]
+            assert client.get(base).json()["data"]["sheets"] == ["매출", "다른 시트", "수식", "병합"]
             result = client.post(
                 base + ":query", params={"sheet": "매출"}, json={"operation": "sum", "column": "금액"}
             ).json()["data"]
             assert result["value"] == "0.3" and result["value_cells"] == ["B2", "B4"]
             assert result["sha256"] == hashlib.sha256(raw).hexdigest()
             assert client.get(base, params={"sheet": "수식"}).status_code == 422
+            assert client.get(base, params={"sheet": "병합"}).status_code == 422
+            assert client.post(base + ":query", params={"sheet": "병합"}, json={"operation": "count"}).status_code == 422
             other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
             assert client.get(f"/api/v1/projects/{other}" + endpoint).status_code == 404
     finally:

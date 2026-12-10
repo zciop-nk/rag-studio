@@ -338,7 +338,7 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
   const result = run.data;
   return (
     <Card title="표 자료 직접 계산" actions={<Badge tone="neutral">읽기 전용</Badge>}>
-      <p className="muted">{excel ? "원본 Excel의 선택 시트에서 직접 계산해요. 첫 행이 열 제목인 단순 표만 지원하며 수식·오류·복합 표는 검토가 필요해요." : "LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요."}</p>
+      <p className="muted">{excel ? "원본 Excel의 선택 시트에서 직접 계산해요. 첫 행이 열 제목인 단순 표만 지원하며 병합 셀·수식·오류가 있는 시트는 계산하지 않아요. 복합 표는 검토가 필요해요." : "LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요."}</p>
       {excel && (sheets.isLoading ? <Spinner /> : sheets.isError ? <Notice tone="warn">{errorMessage(sheets.error)}</Notice> : <SelectField id="xlsx-sheet" label="계산할 시트" value={sheet} options={[{value:"",label:"시트 선택"},...(sheets.data?.sheets ?? []).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);setOperation("count");setColumn("");setFilterColumn("");setFilterValue("");run.reset();setExpanded(false);}} />)}
       {excel && !sheet ? <p className="muted">시트를 선택하면 사용할 열을 보여 줘요.</p> : schema.isLoading ? <Spinner /> : schema.isError ? <Notice tone="warn">{errorMessage(schema.error)}</Notice> : (
         <>
