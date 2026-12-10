@@ -151,8 +151,15 @@ def overview(s: Session, pid: str) -> Overview:
         except DomainError:
             pass
     last = next(
-        (e for e in evs if active and snapshot and e.target == active.id and e.snapshot_id == snapshot.id
-         and e.config_hash == active.config_hash),
+        (
+            e
+            for e in evs
+            if active
+            and snapshot
+            and e.target == active.id
+            and e.snapshot_id == snapshot.id
+            and e.config_hash == active.config_hash
+        ),
         None,
     )
     last_fail = None
@@ -162,7 +169,7 @@ def overview(s: Session, pid: str) -> Overview:
             for r in s.scalars(
                 select(CaseResultRow).where(CaseResultRow.evaluation_id == last.id).order_by(CaseResultRow.seq)
             )
-            if r.confirmed_cause or r.cause
+            if r.confirmed_cause or r.cause or r.failed or r.answer_status == "error"
         ]
         last_fail = (len(fails), fails[0].id) if fails else None
 
@@ -216,14 +223,14 @@ def overview(s: Session, pid: str) -> Overview:
             reason="검수한 질문으로 첫 기준 평가를 실행하세요",
             href=f"{base}/evaluations?new=1&ds={best_ds.id if best_ds else ''}",
         )
-    elif active_sum and active_sum["partial"]:
+    elif last is not None and active_sum and active_sum["partial"]:
         nxt = NextAction(
             kind="review_partial",
             label="미완료 평가 확인",
             reason="현재 버전 평가가 일부만 실행됐어요. 실행 결과와 실패 원인을 확인하세요.",
             href=f"{base}/evaluations/{last.id}",
         )
-    elif last_fail:
+    elif last is not None and last_fail:
         nxt = NextAction(
             kind="view_failures",
             label=f"실패 {last_fail[0]}건 보기",
@@ -241,8 +248,13 @@ def overview(s: Session, pid: str) -> Overview:
     last_sum = active_sum
     exports = list(s.scalars(select(ExportRow).where(ExportRow.project_id == pid)))
     verified_export = any(
-        x.status == "verified" and active and snapshot and index and x.version_id == active.id
-        and x.snapshot_id == snapshot.id and x.index_id == index.id
+        x.status == "verified"
+        and active
+        and snapshot
+        and index
+        and x.version_id == active.id
+        and x.snapshot_id == snapshot.id
+        and x.index_id == index.id
         for x in exports
     )
     any_export = bool(exports)
@@ -294,8 +306,13 @@ def overview(s: Session, pid: str) -> Overview:
     if active and snapshot and index:
         runs = s.scalars(
             select(RunRow)
-            .where(RunRow.project_id == pid, RunRow.target == active.id, RunRow.config_hash == active.config_hash,
-                   RunRow.kind == "query", RunRow.status == "succeeded")
+            .where(
+                RunRow.project_id == pid,
+                RunRow.target == active.id,
+                RunRow.config_hash == active.config_hash,
+                RunRow.kind == "query",
+                RunRow.status == "succeeded",
+            )
             .order_by(RunRow.created_at.desc())
             .limit(200)
         )
@@ -303,29 +320,63 @@ def overview(s: Session, pid: str) -> Overview:
             r.payload.get("snapshot_id") == snapshot.id and r.payload.get("index_id") == index.id for r in runs
         )
     full_eval = bool(last_sum and not last_sum["partial"] and last_sum["total"] > 0)
-    measured = bool(full_eval and last_sum and any(
-        m.get("value") is not None and m.get("scored", 0) > 0 for m in last_sum["metrics"].values()
-    ))
+    measured = bool(
+        full_eval
+        and last_sum
+        and any(m.get("value") is not None and m.get("scored", 0) > 0 for m in last_sum["metrics"].values())
+    )
     readiness = [
-        ReadinessCheck(key="ingest", label="자료 처리", status="done" if parsed and not pending and not failed else "todo",
-                       detail=f"읽음 {parsed} · 처리 중 {pending} · 확인 필요 {failed}", href=f"{base}/sources"),
-        ReadinessCheck(key="snapshot", label="현재 자료 반영", status="done" if snapshot_current else "todo",
-                       detail=f"스냅샷 {snapshot.seq}" if snapshot_current and snapshot else "자료 변경 또는 스냅샷 확인 필요",
-                       href=f"{base}/sources"),
-        ReadinessCheck(key="index", label="현재 구성 실행 준비", status="done" if index else "todo",
-                       detail="색인 준비 완료" if index else "색인 미확인", href=f"{base}/builder"),
-        ReadinessCheck(key="question", label="첫 실제 질문", status="done" if tested else "todo",
-                       detail="현재 구성·색인 실행 기록 있음" if tested else "현재 구성으로 질문해 보세요",
-                       href=f"{base}/playground"),
-        ReadinessCheck(key="quality", label="현재 구성 평가", status="done" if measured else "todo",
-                       detail="측정 기록 있음 · 품질 통과와는 별개" if measured else "완료된 유효 평가 필요",
-                       href=f"{base}/evaluations/{last.id}" if last else f"{base}/evaluations"),
-        ReadinessCheck(key="improve", label="실패 확인 및 개선", status="todo" if last_fail or not measured else "done",
-                       detail=f"분류된 실패 {last_fail[0]}건" if last_fail else "분류된 실패 없음" if measured else "평가 후 확인",
-                       href=f"{base}/evaluations/{last.id}/cases/{last_fail[1]}" if last and last_fail else f"{base}/experiments"),
-        ReadinessCheck(key="release", label="검색 패키지 검증", status="done" if verified_export else "todo",
-                       detail="현재 구성 검색 동등성 검증" if verified_export else "현재 구성의 내보내기 미검증",
-                       href=f"{base}/export"),
+        ReadinessCheck(
+            key="ingest",
+            label="자료 처리",
+            status="done" if parsed and not pending and not failed else "todo",
+            detail=f"읽음 {parsed} · 처리 중 {pending} · 확인 필요 {failed}",
+            href=f"{base}/sources",
+        ),
+        ReadinessCheck(
+            key="snapshot",
+            label="현재 자료 반영",
+            status="done" if snapshot_current else "todo",
+            detail=f"스냅샷 {snapshot.seq}" if snapshot_current and snapshot else "자료 변경 또는 스냅샷 확인 필요",
+            href=f"{base}/sources",
+        ),
+        ReadinessCheck(
+            key="index",
+            label="현재 구성 실행 준비",
+            status="done" if index else "todo",
+            detail="색인 준비 완료" if index else "색인 미확인",
+            href=f"{base}/builder",
+        ),
+        ReadinessCheck(
+            key="question",
+            label="첫 실제 질문",
+            status="done" if tested else "todo",
+            detail="현재 구성·색인 실행 기록 있음" if tested else "현재 구성으로 질문해 보세요",
+            href=f"{base}/playground",
+        ),
+        ReadinessCheck(
+            key="quality",
+            label="현재 구성 평가",
+            status="done" if measured else "todo",
+            detail="측정 기록 있음 · 품질 통과와는 별개" if measured else "완료된 유효 평가 필요",
+            href=f"{base}/evaluations/{last.id}" if last else f"{base}/evaluations",
+        ),
+        ReadinessCheck(
+            key="improve",
+            label="실패 확인 및 개선",
+            status="todo" if last_fail or not measured else "done",
+            detail=(
+                f"실패·확인 필요 {last_fail[0]}건" if last_fail else "분류된 실패 없음" if measured else "평가 후 확인"
+            ),
+            href=f"{base}/evaluations/{last.id}/cases/{last_fail[1]}" if last and last_fail else f"{base}/experiments",
+        ),
+        ReadinessCheck(
+            key="release",
+            label="검색 패키지 검증",
+            status="done" if verified_export else "todo",
+            detail="현재 구성 검색 동등성 검증" if verified_export else "현재 구성의 내보내기 미검증",
+            href=f"{base}/export",
+        ),
     ]
     jobs = s.scalars(select(Job).where(Job.project_id == pid).order_by(Job.created_at.desc()).limit(5))
     ch = change_summary(s, pid)
