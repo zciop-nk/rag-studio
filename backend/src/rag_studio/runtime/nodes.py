@@ -145,6 +145,12 @@ class MultiHopP(RetrieveP):
     )
 
 
+class GraphRetrieveP(RetrieveP):
+    seed_k: int = Field(2, ge=1, le=5, title="그래프 시작 근거 수")
+    max_depth: int = Field(2, ge=1, le=2, title="최대 관계 단계")
+    additions: int = Field(1, ge=1, le=3, title="추가 근거 최대 수")
+
+
 class FilterMetaP(_P):
     expr: dict[str, Any] = Field(default_factory=dict, title="조건", description='예: {"year": {"gte": 2025}}')
 
@@ -239,6 +245,16 @@ REGISTRY: dict[str, NodeType] = {
             ("query", "bm25_index"),
             "candidates",
             "multi_hop",
+        ),
+        NodeType(
+            "retrieve.graph",
+            "online",
+            "근거 관계 검색 (실험적)",
+            "BM25 시작 근거에서 실제 원문에 나타난 제목·명시 참조 관계만 추적",
+            GraphRetrieveP,
+            ("query", "bm25_index"),
+            "candidates",
+            "evidence_graph",
         ),
         NodeType(
             "filter.temporal",
