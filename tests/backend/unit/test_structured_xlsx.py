@@ -1,0 +1,154 @@
+import hashlib
+import io
+import os
+import zipfile
+from decimal import Decimal, localcontext
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import pytest
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs
+from rag_studio.runtime import structured_csv, structured_xlsx
+from rag_studio.settings import Settings
+
+
+def workbook() -> bytes:
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "매출"
+    sheet.append(["품목", "금액"])
+    sheet.append(["A", 0.1])
+    sheet.append([None, None])
+    sheet.append(["A", 0.2])
+    other = book.create_sheet("다른 시트")
+    other.append(["품목", "금액"])
+    other.append(["A", 99])
+    formula = book.create_sheet("수식")
+    formula.append(["금액"])
+    formula.append(["=1+2"])
+    hidden = book.create_sheet("숨김")
+    hidden.sheet_state = "hidden"
+    hidden.append(["비공개"])
+    output = io.BytesIO()
+    book.save(output)
+    book.close()
+    return output.getvalue()
+
+
+def test_xlsx_exact_rows_and_fail_closed():
+    raw = workbook()
+    sheets, cols, rows = structured_xlsx.read(raw, "매출")
+    assert sheets == ["매출", "다른 시트", "수식"]
+    assert cols == ["품목", "금액"] and [row for row, _ in rows] == [2, 4]
+    request = structured_csv.Query.model_validate(
+        {"operation": "sum", "column": "금액", "filters": [{"column": "품목", "value": "A"}]}
+    )
+    result = structured_xlsx.execute(raw, "매출", request)
+    assert result["value"] == "0.3" and result["value_cells"] == ["B2", "B4"]
+    assert result["filter_columns"] == {"품목": "A"}
+    assert structured_xlsx.execute(raw, "다른 시트", request)["value"] == "99"
+    for invalid in ("숨김", "수식", "없는 시트"):
+        with pytest.raises(ValueError):
+            structured_xlsx.read(raw, invalid)
+
+
+def upload(client: TestClient, app, raw: bytes) -> tuple[str, str]:
+    pid = client.post("/api/v1/projects", json={"name": "Excel table"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(base + "/sources", files=[("files", ("data.xlsx", raw))]).is_success
+    jobs.run_pending(app.state.db, app.state.files)
+    doc = client.get(base + "/sources").json()["data"][0]
+    rev = doc["current_revision"]
+    assert rev["parse_status"] == "parsed"
+    return pid, f"/sources/{doc['id']}/revisions/{rev['id']}/xlsx-table"
+
+
+def test_xlsx_api_provenance_and_isolation(tmp_path: Path, migrated_url: str):
+    raw = workbook()
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+    try:
+        with TestClient(app) as client:
+            pid, endpoint = upload(client, app, raw)
+            base = f"/api/v1/projects/{pid}" + endpoint
+            assert client.get(base).json()["data"]["sheets"] == ["매출", "다른 시트", "수식"]
+            result = client.post(
+                base + ":query", params={"sheet": "매출"}, json={"operation": "sum", "column": "금액"}
+            ).json()["data"]
+            assert result["value"] == "0.3" and result["value_cells"] == ["B2", "B4"]
+            assert result["sha256"] == hashlib.sha256(raw).hexdigest()
+            assert client.get(base, params={"sheet": "수식"}).status_code == 422
+            other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
+            assert client.get(f"/api/v1/projects/{other}" + endpoint).status_code == 404
+    finally:
+        app.state.db.engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("RS_PUBLIC_XLSX"), reason="public workbook audit is opt-in")
+def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
+    raw = Path(os.environ["RS_PUBLIC_XLSX"]).read_bytes()
+    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        shared = ET.fromstring(z.read("xl/sharedStrings.xml"))
+        strings = ["".join(t.text or "" for t in si.findall(".//m:t", ns)) for si in shared]
+        root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
+        expected: list[tuple[int, Decimal, str]] = []
+        for row in root.findall(".//m:row", ns):
+            row_no = int(row.attrib["r"])
+            if row_no == 1:
+                continue
+            cells = {c.attrib["r"]: c for c in row.findall("m:c", ns)}
+            area = cells[f"A{row_no}"].findtext("m:v", namespaces=ns)
+            cls = cells[f"Q{row_no}"].findtext("m:v", namespaces=ns)
+            assert area is not None and cls is not None
+            expected.append((row_no, Decimal(area), strings[int(cls)]))
+    assert len(expected) == 13611
+    groups = sorted({c for _, _, c in expected})
+    assert len(groups) == 7
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+    try:
+        with TestClient(app) as client:
+            pid, endpoint = upload(client, app, raw)
+            base = f"/api/v1/projects/{pid}" + endpoint
+            params = {"sheet": "Dry_Beans_Dataset"}
+            schema = client.get(base, params=params).json()["data"]
+            assert schema["rows"] == len(expected) and "Area" in schema["columns"]
+            assert schema["sha256"] == hashlib.sha256(raw).hexdigest()
+            checks = 0
+            for group in [None, *groups]:
+                rows = [r for r in expected if group is None or r[2] == group]
+                nums = [r[1] for r in rows]
+                for operation in ("count", "sum", "avg", "min", "max"):
+                    request = {
+                        "operation": operation,
+                        "column": None if operation == "count" else "Area",
+                        "filters": [] if group is None else [{"column": "Class", "value": group}],
+                    }
+                    response = client.post(base + ":query", params=params, json=request)
+                    assert response.is_success, response.text
+                    result = response.json()["data"]
+                    with localcontext() as ctx:
+                        ctx.prec = 120
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
+                    assert Decimal(result["value"]) == want
+                    assert result["record_numbers"] == [r[0] for r in rows]
+                    if operation != "count":
+                        assert result["value_cells"] == [f"A{r[0]}" for r in rows]
+                    checks += 1
+            print({"source_rows": len(expected), "groups": len(groups), "query_checks": checks})
+    finally:
+        app.state.db.engine.dispose()
