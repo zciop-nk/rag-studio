@@ -10,7 +10,8 @@
       "param.retrieve.multihop.k",
       "param.retrieve.bm25.k",
       "param.retrieve.dense.k",
-      "param.retrieve.sparse.k"
+      "param.retrieve.sparse.k",
+      "param.retrieve.corrective.k"
     ],
     "term": "후보 수 (Top-K)",
     "short": "검색이 다음 단계로 넘기는 후보 문단 수",
@@ -877,6 +878,44 @@
     ],
     "aliases": [
       "param.rerank.cross.weight"
+    ]
+  },
+  "corrective_retrieval": {
+    "term": "보수적 재검색 (실험적)",
+    "short": "검색 후보가 부족하고 핵심어 커버리지가 낮을 때 한 번 재검색해 기존 순위 뒤에 후보를 보충해요.",
+    "analogy": "검색 결과는 그대로 두고 비어 있는 자리만 채우기",
+    "when_to_change": "후보 수 부족과 핵심어 누락이 함께 발생할 때 동일 DEV에서 비교",
+    "related": [
+      "adaptive_retrieval",
+      "recall"
+    ],
+    "aliases": [
+      "node.retrieve.corrective"
+    ]
+  },
+  "corrective_min_coverage": {
+    "term": "재검색 최소 커버리지",
+    "short": "핵심어가 검색 후보에 포함된 비율 기준. 정답 정확도를 보장하지 않아요.",
+    "analogy": "찾은 문서에 질문의 주요 단어가 있는지 확인",
+    "when_to_change": "불필요한 재검색과 근거 누락을 비교",
+    "related": [
+      "corrective_retrieval"
+    ],
+    "aliases": [
+      "param.retrieve.corrective.min_coverage"
+    ]
+  },
+  "corrective_quality_k": {
+    "term": "커버리지 확인 후보 수",
+    "short": "핵심어 포함 비율을 측정할 상위 후보 개수",
+    "analogy": "상위 결과 중 먼저 확인하는 문서 수",
+    "when_to_change": "후보 수 및 지연과 함께 검증",
+    "related": [
+      "corrective_retrieval",
+      "top_k"
+    ],
+    "aliases": [
+      "param.retrieve.corrective.quality_k"
     ]
   }
 }
