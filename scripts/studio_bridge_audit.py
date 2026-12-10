@@ -17,8 +17,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
-    args = p.parse_args()
     p.add_argument("--fresh", action="store_true", help="fixed new 192:384 cohort, no parameter tuning")
+    args = p.parse_args()
     rows, digest = read_rows(args.cache, sample=384 if args.fresh else 192)
     args.out.mkdir(parents=True, exist_ok=True)
     reports = []
