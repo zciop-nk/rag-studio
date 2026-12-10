@@ -264,9 +264,7 @@ def run_online(
             # Bound pairwise inspection independently of retrieval. Never imply an incomplete check passed.
             eligible_revisions = sorted({revisions[cid] for cid in allowed} & p.validity.keys())
             conflict_skipped = len(eligible_revisions) > 256
-            all_overlaps = (
-                [] if conflict_skipped else reasoning.conflicts(eligible_revisions, p.validity, period)
-            )
+            all_overlaps = [] if conflict_skipped else reasoning.conflicts(eligible_revisions, p.validity, period)
             overlaps = all_overlaps[:100]
             numeric = reasoning.numeric_conflicts(overlaps, p.validity)
             notes.append(
