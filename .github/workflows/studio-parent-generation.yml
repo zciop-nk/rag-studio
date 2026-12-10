@@ -11,7 +11,7 @@ permissions:
 jobs:
   actual:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       PYTHONUTF8: "1"
       PYTHONHASHSEED: "0"
@@ -36,6 +36,7 @@ jobs:
           docker exec rs-ollama ollama pull qwen2.5:1.5b
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 48 --out dist/parent-dev.json
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 92 --out dist/parent-holdout.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 108 --out dist/parent-unseen.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

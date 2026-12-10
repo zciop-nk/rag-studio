@@ -54,7 +54,7 @@ def main() -> None:
     config = llm.ProviderConfig("ollama", BASE, "qwen2.5:1.5b", timeout=120)
     assert not config.paid
     details = []
-    values = {"legacy": {}, "precise": {}, "grouped": {}}
+    values = {"legacy": {}, "precise": {}, "grouped": {}, "precise_concise": {}, "precise_structured": {}}
     for qid, case in cases.items():
         hits, _, notes = engine.run_online(spec, art, case["question"])
         ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
@@ -75,9 +75,16 @@ def main() -> None:
         grouped.extend(item for item in precise if item.chunk_id not in seen)
         assert {item.chunk_id for item in grouped} == set(by_id)
         assert len(grouped) == len(precise)
-        for profile, evidence in (("legacy", legacy), ("precise", precise), ("grouped", grouped)):
+        variants = (
+            ("legacy", legacy, "grounded"),
+            ("precise", precise, "grounded"),
+            ("grouped", grouped, "grounded"),
+            ("precise_concise", precise, "concise"),
+            ("precise_structured", precise, "structured"),
+        )
+        for profile, evidence, prompt in variants:
             start = time.perf_counter()
-            result, _, tin, tout = run_model(config, case["question"], evidence, "grounded")
+            result, _, tin, tout = run_model(config, case["question"], evidence, prompt)
             assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
             citations = set(result.citations)
             em, f1 = score(result.answer or "", case["answer"])
@@ -112,7 +119,7 @@ def main() -> None:
     metrics = ["em", "f1", "citation_precision", "citation_recall"]
     gates = {
         profile: improvement_guard.compare(values["legacy"], values[profile], list(cases), metrics)
-        for profile in ("precise", "grouped")
+        for profile in ("precise", "grouped", "precise_concise", "precise_structured")
     }
     report = {
         "data_sha256": digest,
@@ -124,6 +131,7 @@ def main() -> None:
         "offset": args.offset,
         "details": details,
         "production_activation": False,
+        "legacy_citation_scope": "anchor IDs only; legacy merged text does not preserve neighbor attribution",
         "scope": "sentence-level HotpotQA public validation; actual local model; not official QA score",
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
