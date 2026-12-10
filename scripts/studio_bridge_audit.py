@@ -38,12 +38,8 @@ def main() -> None:
             "documents": len(corpus),
             "baseline": aggregate(old),
             "bridge": aggregate(new),
-            "worsened": {
-                m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics
-            },
-            "improved": {
-                m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics
-            },
+            "worsened": {m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
+            "improved": {m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
             "automatic_promotion": False,
         }
         reports.append(row)
