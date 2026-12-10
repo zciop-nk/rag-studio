@@ -26,7 +26,8 @@ from sqlalchemy.orm import Session
 from .. import secret_patterns
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
-from ..runtime import artifacts, engine
+from ..runtime import answer_evidence, artifacts, engine, generate
+from ..runtime.nodes import params_of
 from ..runtime.cross_encoder import CrossEncoder
 from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import Chunk, EvalCaseRow, ExportRow, IndexRow, PipelineVersion, Snapshot
@@ -73,7 +74,7 @@ def _dep_versions(spec: PipelineSpec) -> list[tuple[str, str, str]]:
         str(n.params.get("tokenizer", "kiwi")) for n in spec.nodes if n.type in ("index.bm25", "index.sparse")
     }
     if "kiwi" in tokenizers or any(
-        n.type in ("query.expand", "retrieve.adaptive")
+        n.type in ("query.expand", "retrieve.adaptive", "answer.extractive")
         or (n.type == "rerank.lexical" and n.params.get("tokenizer", "kiwi") == "kiwi")
         for n in spec.nodes
     ):
@@ -166,7 +167,10 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     checks.append(
         {"key": "secrets", "status": "ok", "message": "API 키는 넣지 않아요 — 생성 후 비밀값 패턴을 검사해요"}
     )
-    if answer_nodes:
+    extractive = any(n.type == "answer.extractive" for n in online) and policy == "include_text"
+    if extractive:
+        checks.append({"key": "answer", "status": "ok", "message": "추출형 /answer 지원 · 답변·인용 ID까지 검증해요"})
+    elif answer_nodes:
         checks.append(
             {
                 "key": "answer",
@@ -357,12 +361,27 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     art = pipelines.load_artifacts(files, row)
     if not include_text:
         art.corpus = {k: engine.ChunkRecord(r.id, "", r.meta) for k, r in art.corpus.items()}
+    answer_node = next((n for n in spec.nodes if n.type == "answer.extractive" and n.id in spec.lanes.online), None)
+    answer_enabled = bool(answer_node and include_text and x.options.get("consented"))
     fixtures = []
     for q in _fixture_questions(s, x.project_id):
-        cands, _st, _n = engine.run_online(
+        cands, _st, notes = engine.run_online(
             spec, art, q, pipelines.embedder_factory, cross_encoder=pipelines.cross_factory if cross else None
         )
-        fixtures.append({"question": q, "ranking": [c.chunk_id for c in cands]})
+        fixture: dict[str, Any] = {"question": q, "ranking": [c.chunk_id for c in cands]}
+        if answer_enabled and answer_node is not None:
+            p: Any = params_of(spec, answer_node.id)
+            rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q)
+            evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
+            result = generate.extractive(
+                rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate
+            )
+            fixture["answer_result"] = {
+                "answer": result.answer,
+                "answer_status": result.status,
+                "citations": result.citations,
+            }
+        fixtures.append(fixture)
     _write(
         root,
         "fixtures/expected.json",
@@ -384,7 +403,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
     _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
-    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text, cross).encode("utf-8"))
+    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled).encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
     hashes = {
@@ -408,6 +427,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         "files": hashes,
         "cross_model": cross_meta,
         "fixture_questions": len(fixtures),
+        "answer_capability": "extractive" if answer_enabled else "none",
     }
     _write(root, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
     return manifest
@@ -567,7 +587,10 @@ def _dockerfile(cross: bool = False) -> str:
     )
 
 
-def _readme(title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool, cross: bool = False) -> str:
+def _readme(
+    title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool, cross: bool = False,
+    answer_enabled: bool = False,
+) -> str:
     return f"""# {title}
 
 RAG Studio에서 평가한 구성(v{seq}, 구성 해시 `{config_hash[:16]}`)을 RAG Studio 없이 실행하는 검색 서버예요.
@@ -607,5 +630,6 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - `fixtures/expected.json`: Studio에서 같은 질문으로 낸 검색 순위(독립 실행 검증의 기준)
 - Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
   원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
-- 답변 생성(LLM·추출형)은 이 패키지에서 실행하지 않아요 — `/query`는 검색 결과까지 돌려줘요.
+- {"추출형 답변: POST /answer (question, history). 답변·기권·인용 청크 ID 검증. 외부 API 호출 없음." if answer_enabled else "이 패키지는 검색 전용이며 /answer는 지원하지 않아요."}
+- LLM 생성, 유료 API, 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요.
 """
