@@ -160,11 +160,15 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                     checks += 1
             for group in groups:
                 selected = [r for r in expected if r[2] == group and Decimal(30000) <= r[1] < Decimal(50000)]
-                request = {"operation": "sum", "column": "Area", "filters": [
-                    {"column": "Class", "value": group},
-                    {"column": "Area", "op": "gte", "value": "30000"},
-                    {"column": "Area", "op": "lt", "value": "50000"},
-                ]}
+                request = {
+                    "operation": "sum",
+                    "column": "Area",
+                    "filters": [
+                        {"column": "Class", "value": group},
+                        {"column": "Area", "op": "gte", "value": "30000"},
+                        {"column": "Area", "op": "lt", "value": "50000"},
+                    ],
+                }
                 response = client.post(base + ":query", params=params, json=request)
                 assert response.is_success, response.text
                 result = response.json()["data"]

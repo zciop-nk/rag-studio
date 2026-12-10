@@ -106,12 +106,17 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
             for quality in ("5", "6", "7"):
                 rows = [(i, row) for i, row in enumerate(expected, 2) if row["quality"] == quality]
                 for lower, upper in (("9", "10"), ("10", "12"), ("12", "15")):
-                    selected = [(i, row) for i, row in rows if Decimal(lower) <= Decimal(row["alcohol"]) < Decimal(upper)]
-                    request = {"operation": "count", "filters": [
-                        {"column": "quality", "value": quality},
-                        {"column": "alcohol", "op": "gte", "value": lower},
-                        {"column": "alcohol", "op": "lt", "value": upper},
-                    ]}
+                    selected = [
+                        (i, row) for i, row in rows if Decimal(lower) <= Decimal(row["alcohol"]) < Decimal(upper)
+                    ]
+                    request = {
+                        "operation": "count",
+                        "filters": [
+                            {"column": "quality", "value": quality},
+                            {"column": "alcohol", "op": "gte", "value": lower},
+                            {"column": "alcohol", "op": "lt", "value": upper},
+                        ],
+                    }
                     response = client.post(endpoint + ":query", json=request)
                     assert response.is_success, response.text
                     result = response.json()["data"]

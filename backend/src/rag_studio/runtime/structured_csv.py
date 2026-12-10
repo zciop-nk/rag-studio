@@ -116,7 +116,9 @@ def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query)
         records = [
             (row[0], row[1])
             for row in candidates
-            if all(_match(raw, rule, threshold) for raw, rule, threshold in zip(row[2:], other, thresholds, strict=True))
+            if all(
+                _match(raw, rule, threshold) for raw, rule, threshold in zip(row[2:], other, thresholds, strict=True)
+            )
         ]
     if query.operation == "count":
         value = str(len(records))
