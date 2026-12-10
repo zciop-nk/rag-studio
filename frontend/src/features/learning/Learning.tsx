@@ -154,6 +154,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const [replace, setReplace] = useState(false);
   const [answerMode, setAnswerMode] = useState("extractive");
   const [ollamaModel, setOllamaModel] = useState("");
+  const [recoverCitation, setRecoverCitation] = useState(false);
   const [buildPreparation, setBuildPreparation] = useState<{ key: string; result: { status: string; job_id: string | null } } | null>(null);
   const draft = useQuery({ queryKey: ["first-build-draft", pid], enabled: open, queryFn: () => api.get<{ etag: number; active_version_id: string | null }>(`/projects/${pid}/pipelines/default/draft`) });
   const [compare, setCompare] = useState(false);
@@ -171,11 +172,11 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const ideaSnapshot = r?.stats.snapshot_id;
   const ideas = useQuery({ queryKey: ["source-ideas", pid, ideaSnapshot], enabled: open && !!ideaSnapshot, queryFn: () => api.get<SourceIdeas>(`/projects/${pid}/source-ideas?snapshot_id=${encodeURIComponent(ideaSnapshot ?? "")}`) });
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
-  const preparationKey = JSON.stringify([pid, selected?.id, r?.stats.snapshot_id, profile, brief, answerMode, ollamaModel.trim()]);
+  const preparationKey = JSON.stringify([pid, selected?.id, r?.stats.snapshot_id, profile, brief, answerMode, ollamaModel.trim(), answerMode === "ollama" && recoverCitation]);
   const prepared = buildPreparation?.key === preparationKey ? buildPreparation.result : null;
   const firstJob = useQuery({ queryKey: ["first-build-job", pid, prepared?.job_id], enabled: !!prepared?.job_id, queryFn: () => api.get<{ status: string }>(`/jobs/${prepared?.job_id}`), refetchInterval: q => q.state.data && !["queued","running"].includes(q.state.data.status) ? false : 800 });
   const firstBuild = useMutation({
-    mutationFn: async (phase: "prepare" | "finish") => ({ key: preparationKey, result: await api.post<{ status: string; job_id: string | null; version_id?: string }>(`/projects/${pid}/first-build`, { phase, snapshot_id: r?.stats.snapshot_id, candidate_id: selected?.id, profile, ...brief, ollama_model: answerMode === "ollama" ? ollamaModel.trim() : null }) }),
+    mutationFn: async (phase: "prepare" | "finish") => ({ key: preparationKey, result: await api.post<{ status: string; job_id: string | null; version_id?: string }>(`/projects/${pid}/first-build`, { phase, snapshot_id: r?.stats.snapshot_id, candidate_id: selected?.id, profile, ...brief, ollama_model: answerMode === "ollama" ? ollamaModel.trim() : null, recover_missing_citation: answerMode === "ollama" && recoverCitation }) }),
     onSuccess: out => { if (out.result.status === "active") { onClose(); nav(`/projects/${pid}/playground`); } else setBuildPreparation(out); },
   });
   const firstReady = prepared?.status === "ready" || firstJob.data?.status === "succeeded";
@@ -273,8 +274,8 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
         {canFirst && <Card emphasis title="첫 RAG 만들기">
           <p>검색 후 답을 만드는 방식을 선택하세요. 두 방식 모두 외부 유료 API를 사용하지 않아요.</p>
-          <SelectField id="first-answer-mode" label="답변 방식" value={answerMode} disabled={firstBuild.isPending} onChange={e => setAnswerMode(e.target.value)} options={[{value:"extractive",label:"설치 없이 원문 문장 찾기 (기본)"},{value:"ollama",label:"내 PC 모델로 답변 작성하기"}]} />
-          {answerMode === "ollama" ? <><label htmlFor="first-ollama-model">설치된 Ollama 모델 이름</label><input id="first-ollama-model" className="input" value={ollamaModel} maxLength={200} disabled={firstBuild.isPending} onChange={e => setOllamaModel(e.target.value)} placeholder="예: qwen2.5:1.5b" /><Notice>앱이 실행되는 PC의 Ollama가 필요해요. 모델은 자동 설치하지 않아요. 자료 준비 및 구성 적용 전에 연결과 설치 여부를 확인해요. 답변 품질은 평가 전이에요.</Notice></> : <Notice>복합 질문이나 요약에는 원문 추출만으로 답하기 어려울 수 있어요. 첫 질문 후 평가를 통해 품질을 확인하세요.</Notice>}
+          <SelectField id="first-answer-mode" label="답변 방식" value={answerMode} disabled={firstBuild.isPending} onChange={e => { setAnswerMode(e.target.value); setRecoverCitation(false); }} options={[{value:"extractive",label:"설치 없이 원문 문장 찾기 (기본)"},{value:"ollama",label:"내 PC 모델로 답변 작성하기"}]} />
+          {answerMode === "ollama" ? <><label htmlFor="first-ollama-model">설치된 Ollama 모델 이름</label><input id="first-ollama-model" className="input" value={ollamaModel} maxLength={200} disabled={firstBuild.isPending} onChange={e => setOllamaModel(e.target.value)} placeholder="예: qwen2.5:1.5b" /><Notice>앱이 실행되는 PC의 Ollama가 필요해요. 모델은 자동 설치하지 않아요. 자료 준비 및 구성 적용 전에 연결과 설치 여부를 확인해요. 답변 품질은 평가 전이에요.</Notice><label className="check-row"><input type="checkbox" checked={recoverCitation} disabled={firstBuild.isPending} onChange={e => setRecoverCitation(e.target.checked)} />인용 누락 시 로컬 모델로 한 번 다시 답변하기 (실험)</label><p className="field__hint">기본값은 꺼짐. 인용을 빠뜨린 답변만 다시 요청하며 응답 시간이 늘어날 수 있어요. 유료 API에는 적용하지 않으며 정답을 보장하지 않아요.</p></> : <Notice>복합 질문이나 요약에는 원문 추출만으로 답하기 어려울 수 있어요. 첫 질문 후 평가를 통해 품질을 확인하세요.</Notice>}
           <Button variant="primary" disabled={!selected || edited || rec.isFetching || firstBuild.isPending || create.isPending || (answerMode === "ollama" && !ollamaModel.trim()) || (!!prepared && !firstReady && !firstFailed)} onClick={() => firstBuild.mutate(firstReady ? "finish" : "prepare")}>{firstReady ? "첫 구성 적용하고 질문하기" : prepared && !firstFailed ? "자료를 준비하고 있어요…" : "자료 준비하기"}</Button>
           {prepared && <p className="muted" role="status">{firstReady ? "준비됐어요. 첫 구성을 적용할 수 있어요." : firstFailed ? "준비 상태를 확인하지 못했어요. 다시 시도하거나 실행 이력을 확인하세요." : "색인을 만드는 중이에요."}</p>}
           {firstJob.isError && <Notice tone="warn">{errorMessage(firstJob.error)} <Button size="sm" onClick={() => void firstJob.refetch()}>상태 다시 확인</Button></Notice>}
