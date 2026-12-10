@@ -27,7 +27,9 @@ def main() -> None:
     groups = {
         "printed": [r for r in available if r["slice"] == "gwanbo_table"],
         "handwritten_unknown": [
-            r for r in available if any(key in r["slice"].casefold() for key in ("handwritten", "handwriting", "손글씨"))
+            r
+            for r in available
+            if any(key in r["slice"].casefold() for key in ("handwritten", "handwriting", "손글씨"))
         ],
     }
     samples: dict[int, list[dict]] = {3: [], 6: [], 11: []}
@@ -61,9 +63,14 @@ def main() -> None:
                 samples[psm].append({"id": row["id"], "group": label, "reference": truth, "prediction": prediction})
                 details.append(
                     {
-                        "id": row["id"], "group": label, "psm": psm, "error": error, "bbox_blocks": boxes,
+                        "id": row["id"],
+                        "group": label,
+                        "psm": psm,
+                        "error": error,
+                        "bbox_blocks": boxes,
                         "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
-                        "png_sha256": hashlib.sha256(data).hexdigest(), "ms": (time.perf_counter() - start) * 1000,
+                        "png_sha256": hashlib.sha256(data).hexdigest(),
+                        "ms": (time.perf_counter() - start) * 1000,
                     }
                 )
     if not all(samples.values()):
