@@ -14,6 +14,7 @@ from studio_hotpot_audit import graph, inputs, read_rows
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs
+from rag_studio.runtime import improvement_guard
 from rag_studio.settings import Settings
 from rag_studio.storage.migrate import upgrade
 
@@ -132,6 +133,24 @@ def run(cache: Path) -> dict[str, Any]:
             assert after["generation_evidence"]["measured"] == len(cases)
             assert before["generation_evidence"]["generation_input_incomplete"] > 0
             assert after["generation_evidence"]["generation_input_incomplete"] == 0
+            metric_ids = list(before["metrics"])
+            gate = improvement_guard.compare(
+                {k: v["values"] for k, v in old.items()},
+                {k: v["values"] for k, v in new.items()},
+                list(old),
+                metric_ids,
+            )
+            # Compare a separate concise candidate with the SAME five input chunks.
+            next(n for n in raw["nodes"] if n["id"] == "ans")["params"]["max_sentences"] = 1
+            data("PUT", base + "/pipelines/default/draft", json=raw)
+            vid3 = data("POST", base + "/pipelines/default/versions", json={})["id"]
+            concise, concise_rows, _ = evaluate(vid3)
+            concise_values = {x["case_id"]: x["values"] for x in concise_rows}
+            assert concise["generation_evidence"] == after["generation_evidence"]
+            assert all(concise_values[k]["recall"] == new[k]["values"]["recall"] for k in new)
+            concise_gate = improvement_guard.compare(
+                {k: v["values"] for k, v in old.items()}, concise_values, list(old), metric_ids
+            )
             preview = client.get(f"/api/v1{base}/evaluations/{eid}/improvement", params={"strategy": "auto"})
             result = {
                 "dataset_sha256": digest,
@@ -141,6 +160,9 @@ def run(cache: Path) -> dict[str, Any]:
                 "after": after["generation_evidence"],
                 "before_metrics": before["metrics"],
                 "after_metrics": after["metrics"],
+                "input_count_gate": gate,
+                "concise_metrics": concise["metrics"],
+                "concise_vs_original_gate": concise_gate,
                 "auto_plan_status": preview.status_code,
                 "auto_plan": preview.json(),
                 "automatic_promotion": False,
