@@ -94,6 +94,7 @@ def run(cache: Path) -> dict[str, Any]:
             drain()
             vid = data("POST", base + "/pipelines/default/versions", json={})["id"]
             data("POST", f"{base}/pipelines/default/versions/{vid}:activate")
+
             def evaluate(version: str) -> tuple[dict, list[dict], str]:
                 pending = data(
                     "POST",
