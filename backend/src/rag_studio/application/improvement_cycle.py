@@ -227,17 +227,33 @@ def _plan(s: Session, root: Job, state: dict[str, Any], current: EvaluationRow) 
             raise
         _finish(root, state, exc.message)
         return
-    if plan["approval"]["paid"] or plan["strategy"] not in ("parameter", "architecture"):
-        raise DomainError("CYCLE_UNSUPPORTED", "이 반복 실행은 로컬 검색 변경만 지원해요")
     candidates = [plan["candidates"][0]]
     seen = set(state["seen"])
-    for candidate in plan["candidates"][1:]:
-        digest = _fingerprint(candidate["spec"], plan["snapshot_id"])
-        if digest not in seen and len(candidates) < remaining:
-            candidates.append(candidate)
-            seen.add(digest)
-    if len(candidates) < 2:
-        _finish(root, state, "새로운 개선 후보가 없어요")
+    tried = {row["strategy"] for row in state["rounds"] if row.get("base_evaluation") == current.id}
+    selected = None
+    for strategy in dict.fromkeys((plan["strategy"], "architecture")):
+        if strategy in tried:
+            continue
+        if strategy != plan["strategy"]:
+            try:
+                plan = learning.improvement_preview(s, root.project_id, current.id, strategy, 0)
+            except DomainError as exc:
+                if exc.code not in ("IMPROVEMENT_UNSUPPORTED", "MODEL_UNAVAILABLE"):
+                    raise
+                continue
+        if plan["approval"]["paid"] or plan["strategy"] not in ("parameter", "architecture"):
+            raise DomainError("CYCLE_UNSUPPORTED", "이 반복 실행은 로컬 검색 변경만 지원해요")
+        candidates = [plan["candidates"][0]]
+        for candidate in plan["candidates"][1:]:
+            digest = _fingerprint(candidate["spec"], plan["snapshot_id"])
+            if digest not in seen and len(candidates) < remaining:
+                candidates.append(candidate)
+                seen.add(digest)
+        if len(candidates) >= 2:
+            selected = strategy
+            break
+    if selected is None:
+        _finish(root, state, "회귀 없는 실측 개선 후보 또는 새로운 검색 구조가 없어요")
         return
     result = learning.prepare_experiment(
         s,
@@ -325,10 +341,18 @@ def _select(s: Session, root: Job, state: dict[str, Any], origin: EvaluationRow,
             if ndcg is not None and recall is not None:
                 ranked.append((ndcg, recall, ev.id, cand.version_id))
     state["rounds"].append(
-        {"experiment_id": state["experiment_id"], "strategy": state["strategy"], "candidates": reports}
+        {
+            "experiment_id": state["experiment_id"],
+            "strategy": state["strategy"],
+            "base_evaluation": current.id,
+            "candidates": reports,
+        }
     )
     if not ranked:
-        _finish(root, state, "회귀 없는 실측 개선 후보 없음")
+        if state["strategy"] == "parameter":
+            _enqueue(s, root, state, "plan")
+        else:
+            _finish(root, state, "회귀 없는 실측 개선 후보 없음")
         return
     _, _, best, version_id = sorted(ranked, key=lambda x: (-x[0], -x[1], x[2]))[0]
     state.update(current=best, recommended_version_id=version_id)

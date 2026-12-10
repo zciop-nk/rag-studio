@@ -83,7 +83,7 @@ def detect_kind(filename: str, data: bytes) -> str:
     if ext not in KINDS:
         raise ParseError(
             "FILE_UNSUPPORTED",
-            f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON·XLSX를 올려 주세요"
+            f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON·XLSX를 올려 주세요",
         )
     is_pdf = data[:5] == b"%PDF-"
     is_zip = data[:4] == b"PK\x03\x04"

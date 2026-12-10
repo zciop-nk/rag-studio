@@ -84,7 +84,9 @@ def parse_xlsx(data: bytes) -> ParseResult:
                         value = (
                             "수식 계산값 미검증"
                             if is_formula
-                            else "Excel 오류값" if is_error else _cell_value(cell.value)
+                            else "Excel 오류값"
+                            if is_error
+                            else _cell_value(cell.value)
                         )
                         if is_formula:
                             formula_count += 1

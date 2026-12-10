@@ -1,0 +1,36 @@
+name: Studio normal baseline cycle audit
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_product_cycle_audit.py'
+      - '.github/workflows/studio-normal-cycle-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        offset: [0, 16]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_product_cycle_audit.py --baseline-k 5 --offset ${{ matrix.offset }} --cache "$RUNNER_TEMP/hf" --out dist/normal-${{ matrix.offset }}.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: normal-cycle-${{ matrix.offset }}
+          path: dist/normal-${{ matrix.offset }}.json
