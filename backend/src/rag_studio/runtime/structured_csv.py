@@ -1,0 +1,106 @@
+"""Bounded read-only CSV query. SQL identifiers and operators are not user-provided."""
+
+from __future__ import annotations
+
+import csv
+import io
+import sqlite3
+from contextlib import closing
+from decimal import Decimal, InvalidOperation, localcontext
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ..adapters.parsers import decode_text
+
+MAX_ROWS = 20000
+MAX_COLUMNS = 100
+MAX_BYTES = 5_000_000
+
+
+class Where(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    column: str
+    value: str = Field(max_length=2000)
+
+
+class Query(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation: Literal["count", "sum", "avg", "min", "max"] = "count"
+    column: str | None = None
+    filters: list[Where] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def valid(self) -> Query:
+        if self.operation != "count" and not self.column:
+            raise ValueError("수치 열을 선택하세요")
+        return self
+
+
+def read(data: bytes, header: bool) -> tuple[list[str], list[tuple[int, list[str]]]]:
+    if len(data) > MAX_BYTES:
+        raise ValueError("구조화 조회는 5MB까지 지원해요")
+    text = decode_text(data)
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    rows = [r for r in csv.reader(io.StringIO(text), dialect) if any(v.strip() for v in r)]
+    if not rows:
+        raise ValueError("빈 CSV")
+    columns = [v.strip() for v in rows[0]] if header else [f"열{i + 1}" for i in range(len(rows[0]))]
+    if len(columns) > MAX_COLUMNS or not all(columns) or len(set(columns)) != len(columns):
+        raise ValueError("비어 있거나 중복된 열 이름 또는 열 수 초과")
+    body = rows[1:] if header else rows
+    if len(body) > MAX_ROWS or any(len(row) != len(columns) for row in body):
+        raise ValueError("행 수 초과 또는 열 개수 불일치")
+    # Same nonempty-record numbering as the existing CSV parser, not physical line numbers.
+    return columns, [(i, [v.strip() for v in row]) for i, row in enumerate(body, 2 if header else 1)]
+
+
+def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query) -> dict[str, Any]:
+    mapping = {name: f"c{i}" for i, name in enumerate(columns)}
+    if any(f.column not in mapping for f in query.filters) or (query.column and query.column not in mapping):
+        raise ValueError("존재하지 않는 열")
+    condition = " AND ".join(f"{mapping[f.column]} = ?" for f in query.filters)
+    suffix = f" WHERE {condition}" if condition else ""
+    selected = mapping[query.column] if query.column else "row_no"
+    with closing(sqlite3.connect(":memory:")) as conn:
+        definitions = ", ".join(f"{name} TEXT NOT NULL" for name in mapping.values())
+        conn.execute(f"CREATE TABLE records (row_no INTEGER PRIMARY KEY, {definitions})")
+        placeholders = ",".join("?" for _ in range(len(columns) + 1))
+        conn.executemany(f"INSERT INTO records VALUES ({placeholders})", [(i, *v) for i, v in rows])
+        conn.execute("PRAGMA query_only = ON")
+        records = conn.execute(
+            f"SELECT row_no, {selected} FROM records{suffix} ORDER BY row_no",
+            [f.value.strip() for f in query.filters],
+        ).fetchall()
+    if query.operation == "count":
+        value = str(len(records))
+    elif not records:
+        value = None
+    else:
+        try:
+            nums = [Decimal(raw) for _, raw in records]
+        except InvalidOperation as exc:
+            raise ValueError("선택한 모든 행에 유효한 수치가 있어야 해요") from exc
+        if any(not n.is_finite() or abs(n.adjusted()) > 50 or len(n.as_tuple().digits) > 50 for n in nums):
+            raise ValueError("지원하지 않는 수치 범위")
+        with localcontext() as ctx:
+            ctx.prec = 120
+            if query.operation == "sum":
+                number = sum(nums, Decimal(0))
+            elif query.operation == "avg":
+                number = sum(nums, Decimal(0)) / len(nums)
+            elif query.operation == "min":
+                number = min(nums)
+            else:
+                number = max(nums)
+            value = str(number)
+    return {
+        "operation": query.operation,
+        "value": value,
+        "matched_rows": len(records),
+        "record_numbers": [row for row, _ in records],
+        "arithmetic": "decimal; avg precision 120",
+    }
