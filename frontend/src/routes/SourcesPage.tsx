@@ -17,7 +17,7 @@ import { formatBytes, PARSE_STATUS } from "../components/status";
 
 type Filter = "all" | "attention" | "pending" | "error";
 const MAX_BYTES = 200 * 1024 * 1024;
-const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.json,.xlsx";
+const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.json,.xlsx,.png,.jpg,.jpeg";
 
 export function SourcesPage() {
   const { pid = "" } = useParams();
@@ -155,7 +155,7 @@ export function SourcesPage() {
           {upload.isPending ? "올리는 중…" : "파일 선택"}
         </Button>
         <input ref={input} type="file" multiple accept={ACCEPT} hidden aria-label="자료 파일 선택" onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
-        <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON·XLSX · 파일당 200 MB까지 · 같은 내용은 자동으로 알려 드려요</p>
+        <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON·XLSX · 파일당 200 MB까지 · PNG/JPG는 15 MB·로컬 OCR 설치 필요 · 같은 내용은 자동으로 알려 드려요</p>
       </div>
 
       {all.some(d => d.status === "parsed") && <Card emphasis title="자료가 준비됐어요. 이제 무엇을 만들까요?">
@@ -291,6 +291,7 @@ export function SourcesPage() {
                     {sel.current_revision?.parse_options.csv_header === false ? "1행을 머리글로" : "1행을 데이터로"}
                   </Button>
                 )}
+                {sel.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <><Notice>이미지 OCR은 글자 추출만 지원해요. 손글씨·숫자·표는 원문과 대조하세요. Tesseract 및 한국어 언어팩, Pillow가 필요해요.</Notice><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:11}})}>이미지 다시 읽기 (흩어진 글자)</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:6}})}>이미지 다시 읽기 (한 블록)</Button></>}
                 {sel.current_revision?.kind === "pdf" && <><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "default" } })}>OCR로 다시 읽기</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "ko-tesseract" } })}>한국어 OCR 실험 (로컬 Tesseract)</Button></>}
               </div>
             </>

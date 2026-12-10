@@ -27,6 +27,7 @@ export function ReviewPage() {
   const detail = useQuery({ queryKey: ["source", pid, doc], queryFn: () => api.get<DocDetail>(`/projects/${pid}/sources/${doc}`) });
   const revId = params.get("rev") ?? detail.data?.current_revision_id ?? "";
   const rev = detail.data?.revisions.find((r) => r.id === revId);
+  const isImage = !!rev && ["png","jpg","jpeg"].includes(rev.kind);
   const pages = rev?.page_count ?? null;
   const page = pages ? Math.min(Math.max(Number(params.get("page") ?? 1), 1), pages) : null;
 
@@ -94,10 +95,10 @@ export function ReviewPage() {
           onChange={setView}
           options={[
             { value: "text", label: "추출 텍스트" },
-            { value: "original", label: rev.kind === "pdf" ? "원본 PDF" : "원본 파일" },
+            { value: "original", label: rev.kind === "pdf" ? "원본 PDF" : isImage ? "원본 이미지" : "원본 파일" },
           ]}
         />
-        {pages && (
+        {pages && !isImage && (
           <span className="row" aria-label="쪽 이동">
             <Button size="sm" disabled={page === 1} onClick={() => goPage((page ?? 1) - 1)}>
               이전 쪽
@@ -112,6 +113,7 @@ export function ReviewPage() {
         )}
       </div>
 
+      {isImage && <Notice tone="warn">이미지에서 인식된 글자는 검증되지 않았어요. 픽셀 위치는 원본 저장 방향 기준이며 인식 정확도를 보장하지 않아요.</Notice>}
       {rev.parse_status === "needs_ocr" && <Notice tone="warn">텍스트 층이 없는 쪽이 있어요 — 자료 화면에서 ‘OCR로 다시 읽기’를 실행하세요.</Notice>}
 
       <div className="split">
@@ -121,6 +123,8 @@ export function ReviewPage() {
               <Suspense fallback={<Spinner label="원본 뷰어를 여는 중" />}>
                 <PdfPage url={`/api/v1/projects/${pid}/sources/${doc}/revisions/${rev.id}/raw`} page={page ?? 1} />
               </Suspense>
+            ) : isImage ? (
+              <img alt="원본 이미지" src={`/api/v1/projects/${pid}/sources/${doc}/revisions/${rev.id}/raw`} style={{maxWidth:"100%",height:"auto"}} />
             ) : (
               <iframe className="raw-frame" title="원본 파일" src={`/api/v1/projects/${pid}/sources/${doc}/revisions/${rev.id}/raw`} sandbox="" />
             )
@@ -214,6 +218,7 @@ function SourceBlock({ block, hl, onPick }: { block: Block; hl: { char_start: nu
       ) : (
         block.text
       )}
+      {block.meta.source === "native-tesseract" && Array.isArray(block.meta.bbox_px) && <span className="muted"> · 픽셀 범위 {block.meta.bbox_px.join(", ")}</span>}
     </p>
   );
 }
