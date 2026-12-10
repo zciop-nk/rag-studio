@@ -31,8 +31,7 @@ def main() -> None:
 
     def values(rows):
         return {
-            qid: {m: {"status": "scored", "value": row[m]} for m in ("recall5", "ndcg5")}
-            for qid, row in rows.items()
+            qid: {m: {"status": "scored", "value": row[m]} for m in ("recall5", "ndcg5")} for qid, row in rows.items()
         }
 
     gate = improvement_guard.compare(values(a), values(b), list(cases), ["recall5", "ndcg5"])

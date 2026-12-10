@@ -704,3 +704,34 @@ def test_semantic_scan_all_pairs_and_stale(client: TestClient, app, monkeypatch)
     assert {out["result"]["candidates"][0]["a"], out["result"]["candidates"][0]["b"]} == set(ids[:2])
     assert client.patch(f"{base}/cases/{ids[0]}", json={"question": "변경된 질문"}).is_success
     assert client.get(f"{path}/semantic-scan").json()["data"]["stale"]
+
+
+def test_bulk_review_requires_confirmation_and_fresh_preview(client: TestClient, app):
+    pid = sample(client, app)
+    did = new_ds(client, pid, "bulk")
+    doc = client.get(f"/api/v1/projects/{pid}/sources").json()["data"][0]
+    text = client.get(
+        f"/api/v1/projects/{pid}/sources/{doc['id']}/revisions/{doc['current_revision']['id']}/text"
+    ).json()["data"]["text"]
+    rows = [
+        {
+            "question": "실습 질문",
+            "reference_answer": "실습 정답",
+            "gold_quotes": [{"doc": doc["name"], "quote": text[:20].strip()}],
+        },
+        {"question": "근거 없음", "answerable": False},
+    ]
+    root = f"/api/v1/projects/{pid}/datasets/{did}"
+    assert client.post(root + ":import", json={"rows": rows}).status_code == 200
+    client.post(f"/api/v1/projects/{pid}/snapshots", json={"chunk_config": {"max_chars": 800}})
+    drain(app)
+    plan = client.post(root + ":bulk-review-preview").json()["data"]
+    assert len(plan["eligible"]) == 1 and len(plan["skipped"]) == 1
+    assert client.post(root + ":bulk-review", json={"token": plan["token"]}).status_code == 409
+    assert client.post(root + ":bulk-review", json={"token": "wrong", "confirmed": True}).status_code == 409
+    assert client.post(root + ":bulk-review", json={"token": plan["token"], "confirmed": True}).json()["data"] == {
+        "approved": 1
+    }
+    assert client.post(root + ":bulk-review", json={"token": plan["token"], "confirmed": True}).status_code == 409
+    cases = client.get(root + "/cases").json()["data"]
+    assert [x["review_status"] for x in cases] == ["reviewed", "draft"]

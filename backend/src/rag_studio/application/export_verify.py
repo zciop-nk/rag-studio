@@ -106,6 +106,8 @@ def install(root: Path) -> str:
         _run([sys.executable, "-m", "venv", str(venv)], root)
         _run([str(venv_python(venv)), "-m", "pip", "install", "-q", "-r", "requirements.txt"], root)
         how = "python -m venv + pip install -r requirements.txt"
+    if (root / "prepare_models.py").is_file():
+        _run([str(venv_python(venv)), "prepare_models.py"], root)
     where = _run([str(venv_python(venv)), "-c", "import rag_studio, sys; print(rag_studio.__file__)"], root).strip()
     if not Path(where).resolve().is_relative_to(root.resolve()):
         raise StepFailed(f"새 venv가 패키지 밖의 rag_studio를 불러왔어요: {where}")

@@ -5,6 +5,9 @@ import "../../design/tokens.css";
 import "./styles/base.css";
 import "./styles/ui.css";
 import { App } from "./App";
+import { installSelectEscapeBoundary } from "./components/selectEscape";
+
+installSelectEscapeBoundary();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root 요소가 없습니다");
