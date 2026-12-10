@@ -97,10 +97,7 @@ def source_ideas(pid: str, s: DB, fs: FS, snapshot_id: str | None = None) -> dic
             .where(DocumentRevision.id.in_(snap.revision_ids))
             .order_by(Document.created_at, Document.id, DocumentRevision.seq)
         ).all()
-        ready = [
-            {"id": doc.id, "name": doc.name, "current_revision": sources.revision_out(rev)}
-            for doc, rev in rows
-        ]
+        ready = [{"id": doc.id, "name": doc.name, "current_revision": sources.revision_out(rev)} for doc, rev in rows]
         excluded = len(snap.excluded)
     else:
         ready = [d for d in docs if d["status"] == "parsed" and d["current_revision"]]
