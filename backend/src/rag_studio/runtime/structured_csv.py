@@ -21,7 +21,8 @@ MAX_BYTES = 5_000_000
 class Where(BaseModel):
     model_config = ConfigDict(extra="forbid")
     column: str
-    value: str = Field(max_length=2000)
+    value: str = Field("", max_length=2000)
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "empty", "not_empty"] = "eq"
 
 
 class Query(BaseModel):
@@ -58,11 +59,47 @@ def read(data: bytes, header: bool) -> tuple[list[str], list[tuple[int, list[str
     return columns, [(i, [v.strip() for v in row]) for i, row in enumerate(body, 2 if header else 1)]
 
 
+def _numeric(raw: str) -> Decimal:
+    try:
+        num = Decimal(raw)
+    except InvalidOperation as exc:
+        raise ValueError("선택한 열에 유효한 수치가 있어야 해요") from exc
+    if not num.is_finite() or abs(num.adjusted()) > 50 or len(num.as_tuple().digits) > 50:
+        raise ValueError("지원하지 않는 수치 범위")
+    return num
+
+
+def _match(raw: str, rule: Where, threshold: Decimal | None) -> bool:
+    if rule.op == "empty":
+        return not raw
+    if rule.op == "not_empty":
+        return bool(raw)
+    if rule.op == "eq":
+        return raw == rule.value.strip()
+    if rule.op == "ne":
+        return raw != rule.value.strip()
+    # Blank values are not numeric. Invalid nonempty values fail rather than silently coerce.
+    if not raw:
+        return False
+    value = _numeric(raw)
+    assert threshold is not None
+    if rule.op == "gt":
+        return value > threshold
+    if rule.op == "gte":
+        return value >= threshold
+    if rule.op == "lt":
+        return value < threshold
+    return value <= threshold
+
+
 def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query) -> dict[str, Any]:
     mapping = {name: f"c{i}" for i, name in enumerate(columns)}
     if any(f.column not in mapping for f in query.filters) or (query.column and query.column not in mapping):
         raise ValueError("존재하지 않는 열")
-    condition = " AND ".join(f"{mapping[f.column]} = ?" for f in query.filters)
+    exact = [f for f in query.filters if f.op == "eq"]
+    other = [f for f in query.filters if f.op != "eq"]
+    thresholds = [_numeric(f.value.strip()) if f.op in ("gt", "gte", "lt", "lte") else None for f in other]
+    condition = " AND ".join(f"{mapping[f.column]} = ?" for f in exact)
     suffix = f" WHERE {condition}" if condition else ""
     selected = mapping[query.column] if query.column else "row_no"
     with closing(sqlite3.connect(":memory:")) as conn:
@@ -71,10 +108,18 @@ def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query)
         placeholders = ",".join("?" for _ in range(len(columns) + 1))
         conn.executemany(f"INSERT INTO records VALUES ({placeholders})", [(i, *v) for i, v in rows])
         conn.execute("PRAGMA query_only = ON")
-        records = conn.execute(
-            f"SELECT row_no, {selected} FROM records{suffix} ORDER BY row_no",
-            [f.value.strip() for f in query.filters],
+        projection = ", ".join([selected, *(mapping[f.column] for f in other)])
+        candidates = conn.execute(
+            f"SELECT row_no, {projection} FROM records{suffix} ORDER BY row_no",
+            [f.value.strip() for f in exact],
         ).fetchall()
+        records = [
+            (row[0], row[1])
+            for row in candidates
+            if all(
+                _match(raw, rule, threshold) for raw, rule, threshold in zip(row[2:], other, thresholds, strict=True)
+            )
+        ]
     if query.operation == "count":
         value = str(len(records))
     elif not records:
@@ -87,11 +132,14 @@ def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query)
         if any(not n.is_finite() or abs(n.adjusted()) > 50 or len(n.as_tuple().digits) > 50 for n in nums):
             raise ValueError("지원하지 않는 수치 범위")
         with localcontext() as ctx:
-            ctx.prec = 120
+            # Exact accumulation across the allowed exponent/digit range and 20,000 rows.
+            ctx.prec = 160
             if query.operation == "sum":
                 number = sum(nums, Decimal(0))
             elif query.operation == "avg":
-                number = sum(nums, Decimal(0)) / len(nums)
+                total = sum(nums, Decimal(0))
+                ctx.prec = 120
+                number = total / len(nums)
             elif query.operation == "min":
                 number = min(nums)
             else:

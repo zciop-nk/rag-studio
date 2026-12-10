@@ -323,48 +323,57 @@ export function SourcesPage() {
 }
 
 type TableOperation = "count" | "sum" | "avg" | "min" | "max";
+type TableFilter = { column: string; op: string; value: string };
+const FILTER_OPTIONS = [{value:"eq",label:"같음"},{value:"ne",label:"다름"},{value:"gt",label:"초과"},{value:"gte",label:"이상"},{value:"lt",label:"미만"},{value:"lte",label:"이하"},{value:"empty",label:"빈 값"},{value:"not_empty",label:"값 있음"}];
 type TableSchema = { columns: string[]; rows: number; revision_id: string; sha256: string; sheets?: string[]; sheet?: string | null };
-type TableResult = { operation: TableOperation; value: string | null; matched_rows: number; record_numbers: number[]; revision_id: string; sha256: string; sheet?: string; value_cells?: string[]; filter_columns?: Record<string,string> };
+type TableResult = { operation: TableOperation; value: string | null; matched_rows: number; record_numbers: number[]; revision_id: string; sha256: string; sheet?: string; header_row?: number; value_cells?: string[]; filter_columns?: Record<string,string> };
 
 function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId: string; revisionId: string; kind: "csv" | "xlsx" }) {
   const excel = kind === "xlsx";
   const [sheet, setSheet] = useState("");
+  const [headerRow, setHeaderRow] = useState(1);
   const endpoint = `/projects/${pid}/sources/${docId}/revisions/${revisionId}/${excel ? "xlsx-table" : "table"}`;
-  const suffix = excel && sheet ? `?sheet=${encodeURIComponent(sheet)}` : "";
+  const suffix = excel && sheet ? `?sheet=${encodeURIComponent(sheet)}&header_row=${headerRow}` : "";
   const sheets = useQuery({ queryKey: ["xlsx-sheets", pid, docId, revisionId], enabled: excel, queryFn: () => api.get<TableSchema>(endpoint) });
   const [operation, setOperation] = useState<TableOperation>("count");
   const [column, setColumn] = useState("");
-  const [filterColumn, setFilterColumn] = useState("");
-  const [filterValue, setFilterValue] = useState("");
+  const [filters, setFilters] = useState<TableFilter[]>([]);
   const [expanded, setExpanded] = useState(false);
-  const schema = useQuery({ queryKey: ["structured-table", pid, docId, revisionId, sheet], enabled: !excel || !!sheet, queryFn: () => api.get<TableSchema>(endpoint + suffix) });
+  const schema = useQuery({ queryKey: ["structured-table", pid, docId, revisionId, sheet, headerRow], enabled: !excel || (!!sheet && Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100), queryFn: () => api.get<TableSchema>(endpoint + suffix) });
   const run = useMutation({ mutationFn: () => api.post<TableResult>(endpoint + ":query" + suffix, {
     operation, column: operation === "count" ? null : column,
-    filters: filterColumn ? [{ column: filterColumn, value: filterValue }] : [],
+    filters,
   }), onSuccess: () => setExpanded(false) });
   const columns = [{ value: "", label: "선택 안 함" }, ...(schema.data?.columns ?? []).map((v) => ({ value: v, label: v }))];
   const result = run.data;
+  const resetTable = () => { setOperation("count"); setColumn(""); setFilters([]); run.reset(); setExpanded(false); };
+  const updateFilter = (index: number, patch: Partial<TableFilter>) => { setFilters(old => old.map((f, i) => i === index ? {...f, ...patch} : f)); run.reset(); };
+  const validHeader = Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100;
   return (
     <Card title="표 자료 직접 계산" actions={<Badge tone="neutral">읽기 전용</Badge>}>
-      <p className="muted">{excel ? "원본 Excel의 선택 시트에서 직접 계산해요. 첫 행이 열 제목인 단순 표만 지원하며 병합 셀·수식·오류가 있는 시트는 계산하지 않아요. 복합 표는 검토가 필요해요." : "LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요."}</p>
-      {excel && (sheets.isLoading ? <Spinner /> : sheets.isError ? <Notice tone="warn">{errorMessage(sheets.error)}</Notice> : <SelectField id="xlsx-sheet" label="계산할 시트" value={sheet} options={[{value:"",label:"시트 선택"},...(sheets.data?.sheets ?? []).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);setOperation("count");setColumn("");setFilterColumn("");setFilterValue("");run.reset();setExpanded(false);}} />)}
-      {excel && !sheet ? <p className="muted">시트를 선택하면 사용할 열을 보여 줘요.</p> : schema.isLoading ? <Spinner /> : schema.isError ? <Notice tone="warn">{errorMessage(schema.error)}</Notice> : (
+      <p className="muted">{excel ? "원본 Excel의 선택 시트에서 직접 계산해요. 선택한 머리글 행을 기준으로 읽어요. 단순 표만 지원하며 병합 셀·수식·오류가 있는 시트는 계산하지 않아요. 복합 표는 검토가 필요해요." : "LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요."}</p>
+      {excel && (sheets.isLoading ? <Spinner /> : sheets.isError ? <Notice tone="warn">{errorMessage(sheets.error)}</Notice> : <SelectField id="xlsx-sheet" label="계산할 시트" value={sheet} options={[{value:"",label:"시트 선택"},...(sheets.data?.sheets ?? []).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);setHeaderRow(1);resetTable();}} />)}
+      {excel && sheet && <TextField id="xlsx-header-row" label="머리글 행 번호 (1~100)" value={String(headerRow || "")} disabled={run.isPending} onChange={e=>{setHeaderRow(Number(e.target.value));resetTable();}} />}
+      {excel && !sheet ? <p className="muted">시트를 선택하면 사용할 열을 보여 줘요.</p> : excel && !validHeader ? <Notice tone="warn">머리글 행 번호를 1~100 사이 정수로 입력하세요.</Notice> : schema.isLoading ? <Spinner /> : schema.isError ? <Notice tone="warn">{errorMessage(schema.error)}</Notice> : (
         <>
           <p className="muted">전체 {schema.data?.rows.toLocaleString("ko-KR")}개 레코드 · {schema.data?.columns.length}개 열</p>
           <div className="grid-2">
             <SelectField id="table-operation" label="계산 방식" value={operation} options={[{value:"count",label:"개수 (COUNT)"},{value:"sum",label:"합계 (SUM)"},{value:"avg",label:"평균 (AVG)"},{value:"min",label:"최솟값 (MIN)"},{value:"max",label:"최댓값 (MAX)"}]} disabled={run.isPending} onChange={(e) => { setOperation(e.target.value as TableOperation); run.reset(); }} />
             <SelectField id="table-column" label="계산할 열" value={column} options={columns} disabled={operation === "count" || run.isPending} onChange={(e) => { setColumn(e.target.value); run.reset(); }} />
-            <SelectField id="table-filter-column" label="조건 열 (선택)" value={filterColumn} options={columns} disabled={run.isPending} onChange={(e) => { setFilterColumn(e.target.value); run.reset(); }} />
-            <TextField id="table-filter-value" label="정확히 일치하는 값" value={filterValue} disabled={!filterColumn || run.isPending} onChange={(e) => { setFilterValue(e.target.value); run.reset(); }} />
           </div>
-          <div className="row"><Button variant="primary" disabled={run.isPending || (operation !== "count" && !column)} onClick={() => run.mutate()}>{run.isPending ? "계산 중…" : "직접 계산"}</Button><span className="muted">외부 모델 호출 없음</span></div>
+          <div className="stack">
+            <p className="muted">조건은 모두 만족하는 행만 계산해요. 숫자 비교는 숫자로 저장된 값에 적용해요.</p>
+            {filters.map((f,i)=><div key={i} className="grid-2"><SelectField id={`table-filter-column-${i}`} label={`조건 ${i+1} 열`} value={f.column} options={columns} disabled={run.isPending} onChange={e=>updateFilter(i,{column:e.target.value})}/><SelectField id={`table-filter-op-${i}`} label="비교 방식" value={f.op} options={FILTER_OPTIONS} disabled={run.isPending} onChange={e=>updateFilter(i,{op:e.target.value,value:""})}/>{!["empty","not_empty"].includes(f.op) && <TextField id={`table-filter-value-${i}`} label="조건 값" value={f.value} disabled={run.isPending} onChange={e=>updateFilter(i,{value:e.target.value})}/>}<Button size="sm" disabled={run.isPending} onClick={()=>{setFilters(old=>old.filter((_,j)=>i!==j));run.reset();}}>조건 {i+1} 삭제</Button></div>)}
+            <Button size="sm" disabled={run.isPending || filters.length>=8} onClick={()=>{setFilters(old=>[...old,{column:"",op:"eq",value:""}]);run.reset();}}>조건 추가 ({filters.length}/8)</Button>
+          </div>
+          <div className="row"><Button variant="primary" disabled={run.isPending || !schema.data || (operation !== "count" && !column) || filters.some(f=>!f.column || (["gt","gte","lt","lte"].includes(f.op) && !f.value.trim()))} onClick={() => run.mutate()}>{run.isPending ? "계산 중…" : "직접 계산"}</Button><span className="muted">외부 모델 호출 없음</span></div>
           {!!run.error && <Notice tone="err">{errorMessage(run.error)}</Notice>}
           {result && <div className="stack" aria-live="polite">
             <dl className="kv"><dt>계산 결과</dt><dd className="mono" style={{overflowWrap:"anywhere"}}>{result.value ?? "해당하는 레코드 없음"}</dd><dt>일치 레코드</dt><dd>{result.matched_rows.toLocaleString("ko-KR")}개</dd><dt>원문 지문</dt><dd className="mono">{result.sha256.slice(0,16)}…</dd></dl>
             {result.operation === "avg" && <p className="muted">평균은 Decimal 120자리 정밀도로 계산돼요.</p>}
             <Button size="sm" onClick={() => setExpanded(v => !v)}>{expanded ? "레코드 번호 닫기" : "근거 레코드 번호 보기"}</Button>
             {expanded && <div className="mono review-preview" style={{overflowWrap:"anywhere"}}>{result.record_numbers.slice(0,200).join(", ") || "없음"}{result.record_numbers.length > 200 && ` … (전체 ${result.record_numbers.length}개 중 200개 표시)`}</div>}
-            {excel ? <><p className="muted">시트: {result.sheet} · 번호는 실제 Excel 행 번호예요.</p>{expanded && <p className="mono review-preview" style={{overflowWrap:"anywhere"}}>계산 셀: {result.value_cells?.slice(0,200).join(", ") || "개수 집계는 행 기준"}{(result.value_cells?.length ?? 0) > 200 && " …"}{result.filter_columns && Object.keys(result.filter_columns).length > 0 && ` · 조건 열: ${Object.entries(result.filter_columns).map(([name,letter])=>`${name} (${letter})`).join(", ")}`}</p>}</> : <p className="muted">번호는 빈 행을 제외한 CSV 레코드 순서이며 물리적인 파일 줄 번호와 다를 수 있어요.</p>}
+            {excel ? <><p className="muted">시트: {result.sheet} · 머리글 {result.header_row ?? 1}행 · 번호는 실제 Excel 행 번호예요.</p>{expanded && <p className="mono review-preview" style={{overflowWrap:"anywhere"}}>계산 셀: {result.value_cells?.slice(0,200).join(", ") || "개수 집계는 행 기준"}{(result.value_cells?.length ?? 0) > 200 && " …"}{result.filter_columns && Object.keys(result.filter_columns).length > 0 && ` · 조건 열: ${Object.entries(result.filter_columns).map(([name,letter])=>`${name} (${letter})`).join(", ")}`}</p>}</> : <p className="muted">번호는 빈 행을 제외한 CSV 레코드 순서이며 물리적인 파일 줄 번호와 다를 수 있어요.</p>}
           </div>}
         </>
       )}
