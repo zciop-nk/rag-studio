@@ -197,7 +197,7 @@ export function ExportPage() {
               actions={cur ? <Badge tone={STATUS[cur.status].tone}>{STATUS[cur.status].label}</Badge> : undefined}
             >
               {!cur ? (
-                <p className="muted">패키지를 만들면 새 폴더 · 새 가상환경 · /health·/query · Studio 순위 비교를 차례로 실행해요. 모든 단계가 통과해야 ‘검증됨’이에요.</p>
+                <p className="muted">패키지를 만들면 새 폴더 · 새 가상환경 · /health·/query · Studio 순위 비교를 차례로 실행해요. 원문 포함 추출형 구성은 /answer의 답변·인용 ID도 비교해요. 모든 단계가 통과해야 ‘검증됨’이에요.</p>
               ) : (
                 <>
                   <ol className="verify-steps">

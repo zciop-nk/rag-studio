@@ -30,7 +30,7 @@ from ..domain.schemas import (
     TokenUsage,
 )
 from ..errors import DomainError, NotFoundError
-from ..runtime import engine, filters, llm
+from ..runtime import answer_evidence, engine, filters, llm
 from ..runtime import generate as gen
 from ..runtime.dense import IndexMismatchError
 from ..runtime.execution_cache import ExecutionCache
@@ -60,12 +60,7 @@ def resolve_target(s: Session, pid: str, version_id: str | None) -> tuple[dict[s
 def _evidence(
     cands: list[Candidate], art: engine.Artifacts, notes: list[dict[str, Any]], k: int
 ) -> list[gen.EvidenceItem]:
-    ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
-    out = []
-    for c in cands[:k]:
-        ids = ctx.get(c.chunk_id, [c.chunk_id])
-        out.append(gen.EvidenceItem(c.chunk_id, "\n".join(art.corpus[i].text for i in ids if i in art.corpus)))
-    return out
+    return answer_evidence.collect(cands, art, notes, k)
 
 
 def _precise_evidence(

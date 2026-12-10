@@ -155,11 +155,24 @@ def serve_and_compare(root: Path, fixtures: list[dict[str, Any]]) -> tuple[str, 
                         "export": got[:5],
                     }
                 )
+        answer_fixtures = [fx for fx in fixtures if "answer_result" in fx]
+        for fx in answer_fixtures:
+            try:
+                got_answer = _http("POST", f"{base}/answer", {"question": fx["question"]})
+            except (urllib.error.URLError, TimeoutError, ValueError):
+                diffs.append({"question": fx["question"], "kind": "answer_endpoint_error"})
+                continue
+            if got_answer != fx["answer_result"]:
+                diffs.append({"question": fx["question"], "kind": "answer_or_citation"})
+        rank_diffs = [d for d in diffs if "first_diff_rank" in d]
+        answer_diffs = len(diffs) - len(rank_diffs)
         compare_msg = (
             f"{len(fixtures)}문항 모두 Studio와 검색 순위 일치"
-            if not diffs
-            else f"{len(fixtures)}문항 중 {len(diffs)}개 순위가 달라요(첫 문항 {diffs[0]['first_diff_rank']}위부터)"
+            if not rank_diffs
+            else f"{len(fixtures)}문항 중 {len(rank_diffs)}개 검색 순위 불일치"
         )
+        if answer_fixtures:
+            compare_msg += f" · 추출형 답변·인용 {len(answer_fixtures)}문항 비교, 불일치·오류 {answer_diffs}개"
         return serve_msg, compare_msg, diffs
     finally:
         proc.terminate()
