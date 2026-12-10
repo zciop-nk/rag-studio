@@ -229,7 +229,7 @@ def run_online(
 
             ranked = [multi(qs, bm_search, p.k)]
             bridge_hit: tuple[str, float] | None = None
-            trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
+            trace: list[dict[str, Any]] = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
                 codes = list(dict.fromkeys(re.findall(r"\b[A-Za-z]{1,12}[-_]\d{1,10}[A-Za-z]?\b", qs[0])))
                 focus = " ".join(codes[:3]) if p.focus_codes else ""
