@@ -12,7 +12,8 @@
       "param.retrieve.dense.k",
       "param.retrieve.sparse.k",
       "param.retrieve.corrective.k",
-      "param.retrieve.graph.k"
+      "param.retrieve.graph.k",
+      "param.retrieve.temporal.k"
     ],
     "term": "후보 수 (Top-K)",
     "short": "검색이 다음 단계로 넘기는 후보 문단 수",
@@ -396,7 +397,10 @@
       "validity"
     ],
     "aliases": [
-      "node.filter.temporal"
+      "node.filter.temporal",
+      "node.retrieve.temporal",
+      "param.retrieve.temporal.reference_date",
+      "param.retrieve.temporal.validity"
     ],
     "term": "시간 추론 (실험적)",
     "short": "유효기간으로 후보 필터 및 겹침 경고. 직접 입력한 동일 항목·단위 수치 차이도 표시하며 내용 모순으로 단정하지 않음",
