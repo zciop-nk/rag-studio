@@ -422,7 +422,9 @@ def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):
     assert client.get(f"/api/v1/projects/{other}/source-ideas", params={"snapshot_id": snap["id"]}).status_code == 404
 
 
-def test_first_build_recovery_requires_explicit_local_selection(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+def test_first_build_recovery_requires_explicit_local_selection(
+    client: TestClient, app, monkeypatch: pytest.MonkeyPatch
+):
     pid = ready(client, app)
     base = f"/api/v1/projects/{pid}"
     snap = client.get(f"{base}/snapshots").json()["data"][0]["id"]
