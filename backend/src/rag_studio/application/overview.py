@@ -162,6 +162,20 @@ def overview(s: Session, pid: str) -> Overview:
         ),
         None,
     )
+    source_revs = list(
+        s.scalars(
+            select(DocumentRevision)
+            .join(Document, Document.current_revision_id == DocumentRevision.id)
+            .where(Document.project_id == pid, Document.deleted_at.is_(None))
+        )
+    )
+    parsed = sum(r.parse_status == "parsed" for r in source_revs)
+    pending = sum(r.parse_status == "pending" for r in source_revs)
+    failed = len(source_revs) - parsed - pending
+    current_ids = {r.id for r in source_revs if r.parse_status == "parsed"}
+    snapshot_current = bool(
+        snapshot and current_ids and not pending and not failed and current_ids == set(snapshot.revision_ids)
+    )
     last_fail = None
     if last:
         fails = [
@@ -194,6 +208,20 @@ def overview(s: Session, pid: str) -> Overview:
             label="파이프라인 구성하기",
             reason="활성 구성 버전이 없어요 — Builder에서 색인을 만들고 버전을 저장·적용하세요",
             href=f"{base}/builder",
+        )
+    elif pending or failed:
+        nxt = NextAction(
+            kind="review_sources",
+            label="자료 처리 상태 확인",
+            reason="아직 읽지 못했거나 처리 중인 자료가 있어요.",
+            href=f"{base}/sources",
+        )
+    elif not snapshot_current:
+        nxt = NextAction(
+            kind="refresh_snapshot",
+            label="현재 자료 반영하기",
+            reason="현재 활성 구성의 스냅샷과 자료가 달라요. 스냅샷을 확인하세요.",
+            href=f"{base}/sources",
         )
     elif snapshot is None or index is None:
         nxt = NextAction(
@@ -290,20 +318,8 @@ def overview(s: Session, pid: str) -> Overview:
             detail="검증된 패키지 있음" if verified_export else ("미검증" if any_export else "아직 없음"),
         ),
     ]
-    source_revs = list(
-        s.scalars(
-            select(DocumentRevision)
-            .join(Document, Document.current_revision_id == DocumentRevision.id)
-            .where(Document.project_id == pid, Document.deleted_at.is_(None))
-        )
-    )
-    parsed = sum(r.parse_status == "parsed" for r in source_revs)
-    pending = sum(r.parse_status == "pending" for r in source_revs)
-    failed = len(source_revs) - parsed - pending
-    current_ids = {r.id for r in source_revs if r.parse_status == "parsed"}
-    snapshot_current = bool(snapshot and current_ids and current_ids == set(snapshot.revision_ids))
     tested = False
-    if active and snapshot and index:
+    if active and snapshot and snapshot_current and index:
         runs = s.scalars(
             select(RunRow)
             .where(
@@ -321,7 +337,9 @@ def overview(s: Session, pid: str) -> Overview:
         )
     full_eval = bool(last_sum and not last_sum["partial"] and last_sum["total"] > 0)
     measured = bool(
-        full_eval
+        snapshot_current
+        and index
+        and full_eval
         and last_sum
         and any(m.get("value") is not None and m.get("scored", 0) > 0 for m in last_sum["metrics"].values())
     )
@@ -343,8 +361,8 @@ def overview(s: Session, pid: str) -> Overview:
         ReadinessCheck(
             key="index",
             label="현재 구성 실행 준비",
-            status="done" if index else "todo",
-            detail="색인 준비 완료" if index else "색인 미확인",
+            status="done" if index and snapshot_current else "todo",
+            detail="색인 준비 완료" if index and snapshot_current else "현재 자료 색인 미확인",
             href=f"{base}/builder",
         ),
         ReadinessCheck(
@@ -373,8 +391,8 @@ def overview(s: Session, pid: str) -> Overview:
         ReadinessCheck(
             key="release",
             label="검색 패키지 검증",
-            status="done" if verified_export else "todo",
-            detail="현재 구성 검색 동등성 검증" if verified_export else "현재 구성의 내보내기 미검증",
+            status="done" if verified_export and snapshot_current else "todo",
+            detail="현재 구성 검색 동등성 검증" if verified_export and snapshot_current else "현재 자료 내보내기 미검증",
             href=f"{base}/export",
         ),
     ]

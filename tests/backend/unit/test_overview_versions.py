@@ -108,6 +108,16 @@ def test_overview_next_action_follows_real_progress(client: TestClient, app):
     run_eval(client, app, pid, did, v2, k=3)
     assert ov(client, pid)["change"]["comparable"] is False
 
+    response = client.post(
+        f"/api/v1/projects/{pid}/sources", files=[("files", ("new.txt", b"New source with fresh facts."))]
+    )
+    assert response.is_success, response.text
+    drain(app)
+    o = ov(client, pid)
+    assert o["next_action"]["kind"] == "refresh_snapshot"
+    checks = {x["key"]: x for x in o["readiness"]}
+    assert all(checks[k]["status"] == "todo" for k in ("snapshot", "index", "question", "quality", "release"))
+
 
 def test_version_diff_and_restore_keeps_history(client: TestClient, app):
     pid = client.post("/api/v1/projects:sample").json()["data"]["id"]
