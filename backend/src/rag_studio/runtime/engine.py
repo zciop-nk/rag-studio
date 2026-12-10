@@ -261,10 +261,14 @@ def run_online(
 
             results[nid] = multi(qs, dated_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
-            # Inspect all eligible revisions, not just the truncated top-k.
-            overlaps = reasoning.conflicts(
-                [revisions[cid] for cid in kept] if not unresolved else [], p.validity, period
+            # Bound pairwise inspection independently of retrieval. Never imply an incomplete check passed.
+            eligible_revisions = sorted({revisions[cid] for cid in allowed} & p.validity.keys())
+            conflict_skipped = len(eligible_revisions) > 256
+            all_overlaps = (
+                [] if conflict_skipped else reasoning.conflicts(eligible_revisions, p.validity, period)
             )
+            overlaps = all_overlaps[:100]
+            numeric = reasoning.numeric_conflicts(overlaps, p.validity)
             notes.append(
                 {
                     "kind": "temporal",
@@ -277,7 +281,10 @@ def run_online(
                     "excluded": len(dropped),
                     "dropped": dropped[:100],
                     "potential_conflicts": overlaps,
-                    "numeric_conflicts": reasoning.numeric_conflicts(overlaps, p.validity),
+                    "numeric_conflicts": numeric[:100],
+                    "conflict_check_skipped": conflict_skipped,
+                    "conflict_output_truncated": len(all_overlaps) > 100 or len(numeric) > 100,
+                    "conflict_eligible_revisions": len(eligible_revisions),
                 }
             )
         elif node.type == "retrieve.corrective":
