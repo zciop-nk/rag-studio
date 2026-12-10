@@ -12,6 +12,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "python-multipart>=0.0.34",
     "pypdf>=5",
+    "openpyxl==3.1.5",
     "kiwipiepy>=0.25",
     "numpy>=2",
     "onnxruntime>=1.20",

@@ -17,7 +17,7 @@ import { formatBytes, PARSE_STATUS } from "../components/status";
 
 type Filter = "all" | "attention" | "pending" | "error";
 const MAX_BYTES = 200 * 1024 * 1024;
-const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.json";
+const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.json,.xlsx";
 
 export function SourcesPage() {
   const { pid = "" } = useParams();
@@ -153,7 +153,7 @@ export function SourcesPage() {
           {upload.isPending ? "올리는 중…" : "파일 선택"}
         </Button>
         <input ref={input} type="file" multiple accept={ACCEPT} hidden aria-label="자료 파일 선택" onChange={(e) => { pick(e.target.files); e.target.value = ""; }} />
-        <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON · 파일당 200 MB까지 · 같은 내용은 자동으로 알려 드려요</p>
+        <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON·XLSX · 파일당 200 MB까지 · 같은 내용은 자동으로 알려 드려요</p>
       </div>
 
       {openIssues.length > 0 && (
