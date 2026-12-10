@@ -13,7 +13,7 @@ from studio_generalization import write
 from studio_generation_diagnostics import BASE, run_model, score
 from studio_hotpot_audit import graph, read_rows
 
-from rag_studio.application.query import _evidence
+from rag_studio.application.query import _precise_evidence as _evidence
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine, generate, improvement_guard, llm
 

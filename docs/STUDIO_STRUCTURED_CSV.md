@@ -3,3 +3,6 @@
 현재 제품 API와 검증 테스트만 추가하며, 자연어 SQL 생성·다중 테이블·Builder 노드·UI·평가 연동은 아직 없다. 외부 DB 연결이나 임의 SQL 실행 없음. 실제 데이터 테스트 필요.
 
 공개 자료 검증: Cortez et al. (2009), Wine Quality, UCI Machine Learning Repository, https://doi.org/10.24432/C56S3T (CC BY 4.0). 실제 red CSV 1599행을 제품에 업로드하여 16개 집계 요청의 결과와 레코드 번호를 독립 csv.DictReader/Decimal 결과와 비교한다. 원본 SHA256을 출력한다. CI 완료 전 성공을 주장하지 않는다.
+
+## 화면 연동 및 평균 검사
+자료 화면에서 파싱된 CSV를 선택하면 집계 및 정확 일치 조건 1개를 지정하고 실제 API를 실행할 수 있다. 원본 리비전이 바뀌면 이전 결과를 제거하고, 조건이 바뀌면 오래된 결과를 표시하지 않는다. API는 최대 8개 조건을 지원하며 UI는 1개만 제공한다. UCI 독립 대조를 평균 포함 20개로 확대. 자연어 SQL과 Builder 연결은 미완료.

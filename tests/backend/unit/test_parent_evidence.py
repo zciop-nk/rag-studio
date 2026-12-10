@@ -1,4 +1,4 @@
-from rag_studio.application.query import _evidence
+from rag_studio.application.query import _evidence, _precise_evidence
 from rag_studio.domain.schemas import Candidate, PipelineSpec, ScoreType
 from rag_studio.runtime.engine import Artifacts, ChunkRecord
 from rag_studio.runtime.generate import parse_llm_answer
@@ -40,9 +40,11 @@ def test_context_is_not_misattributed_or_reintroduced_after_filter():
             "groups": [{"chunk_id": "anchor", "context": ["neighbor", "anchor", "blocked", "other", "neighbor"]}],
         }
     ]
-    evidence = _evidence(cands, art, notes, 1, spec())
+    evidence = _precise_evidence(cands, art, notes, 1, spec())
     assert [(e.chunk_id, e.text) for e in evidence] == [("anchor", "시작 조건"), ("neighbor", "정답 30일")]
     assert parse_llm_answer("30일 [2]", evidence).citations == ["neighbor"]
+    # The production default stays exactly as before until the candidate passes quality gates.
+    assert _evidence(cands, art, notes, 1)[0].chunk_id == "anchor"
     assert parse_llm_answer("답 [3]", evidence).status == "error"
-    assert [e.chunk_id for e in _evidence(cands, art, [], 1, spec())] == ["anchor"]
-    assert [e.chunk_id for e in _evidence(cands, art, [{**notes[0], "stage": "unrelated"}], 1, spec())] == ["anchor"]
+    assert [e.chunk_id for e in _precise_evidence(cands, art, [], 1, spec())] == ["anchor"]
+    assert [e.chunk_id for e in _precise_evidence(cands, art, [{**notes[0], "stage": "unrelated"}], 1, spec())] == ["anchor"]

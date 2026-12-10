@@ -32,8 +32,11 @@ test("STEP11: 추천 구성·도움말·세 후보 실제 비교·리포트 지�
   await page.goto(`/projects/${pid}/sources`);
   await page.getByRole("link", { name: "추천 구성 보기" }).click();
   const modal = page.getByRole("dialog");
-  await expect(modal.getByText(/규칙 기반 출발점/)).toBeVisible();
+  await expect(modal.getByText("이 자료로 만들 수 있는 것", { exact: true })).toBeVisible();
+  await expect(modal.getByText(/추천은 검증 전 가설이에요/)).toBeVisible();
   await expect(modal.getByRole("radio")).toHaveCount(3);
+  await expect(modal.getByLabel("평가 방식", { exact: true })).not.toBeVisible();
+  await modal.getByText("고급 설정 · 공모전 평가 방식", { exact: true }).click();
   await modal.getByLabel("평가 방식", { exact: true }).selectOption("product");
   await modal.getByLabel("주최 측 평가 문항").selectOption("none");
   await modal.getByLabel("공고문·평가 규격 파일 (선택, 5MB)").setInputFiles({

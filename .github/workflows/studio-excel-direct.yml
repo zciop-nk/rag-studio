@@ -1,0 +1,31 @@
+name: Studio public Excel direct calculation audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/runtime/structured_xlsx.py'
+      - 'backend/src/rag_studio/api/sources.py'
+      - 'tests/backend/unit/test_structured_xlsx.py'
+      - '.github/workflows/studio-excel-direct.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - name: UCI Dry Bean original public workbook (CC BY 4.0)
+        run: |
+          curl --fail --location --retry 3 --max-time 90 https://archive.ics.uci.edu/static/public/602/dry+bean+dataset.zip -o "$RUNNER_TEMP/beans.zip"
+          python -c 'import pathlib,zipfile,os; p=pathlib.Path(os.environ["RUNNER_TEMP"]); z=zipfile.ZipFile(p/"beans.zip"); names=[n for n in z.namelist() if n.endswith("Dry_Bean_Dataset.xlsx")]; assert len(names)==1; (p/"beans.xlsx").write_bytes(z.read(names[0]))'
+          sha256sum "$RUNNER_TEMP/beans.xlsx"
+          RS_PUBLIC_XLSX="$RUNNER_TEMP/beans.xlsx" uv run --no-sync pytest tests/backend/unit/test_structured_xlsx.py -k test_public_xlsx_direct_api -v -s

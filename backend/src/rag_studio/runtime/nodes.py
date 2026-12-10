@@ -102,6 +102,7 @@ class AnswerLLMP(_P):
     max_tokens: int = Field(512, ge=16, le=4096, title="최대 출력 토큰")
     temperature: float = Field(0.0, ge=0.0, le=1.0, title="온도")
     prompt_profile: Literal["legacy", "grounded"] = Field("legacy", title="근거 답변 프롬프트")
+    recover_missing_citation: bool = Field(False, title="인용 누락 시 로컬 재시도 (실험)")
 
 
 class ContextP(_P):
@@ -130,6 +131,11 @@ class TemporalP(_P):
 class AdaptiveP(RetrieveP):
     min_hits: int = Field(3, ge=1, le=20, title="추가 검색 기준 후보 수")
     focus_codes: bool = Field(False, title="오류 코드 중심 추가 검색")
+
+
+class CorrectiveP(RetrieveP):
+    min_coverage: float = Field(0.65, ge=0.0, le=1.0, title="핵심어 커버리지 재검색 기준")
+    quality_k: int = Field(3, ge=1, le=10, title="커버리지 확인 후보 수")
 
 
 class MultiHopP(RetrieveP):
@@ -211,6 +217,15 @@ REGISTRY: dict[str, NodeType] = {
             ("query", "bm25_index"),
             "candidates",
             "adaptive_retrieval",
+        ),
+        NodeType(
+            "retrieve.corrective",
+            "online",
+            "Corrective BM25 (실험적)",
+            "후보와 핵심어가 부족하면 한 번 재검색하고 기존 순위를 유지하며 보충",
+            CorrectiveP,
+            ("query", "bm25_index"),
+            "candidates",
         ),
         NodeType(
             "retrieve.multihop",

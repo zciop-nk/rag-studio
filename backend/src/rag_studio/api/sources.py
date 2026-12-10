@@ -17,7 +17,7 @@ from ..application import jobs as job_svc
 from ..application import sources as svc
 from ..application.projects import get_project
 from ..errors import DomainError
-from ..runtime import structured_csv
+from ..runtime import structured_csv, structured_xlsx
 from ..storage.files import FileStore
 from ..storage.models_data import DocumentRevision, Job, JobEvent
 from .deps import db_session, file_store
@@ -136,6 +136,50 @@ def table_query(pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: structu
     return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
 
 
+def _xlsx_raw(pid: str, doc_id: str, rev_id: str, s: Session, fs: FileStore | None) -> tuple[DocumentRevision, bytes]:
+    get_project(s, pid)
+    rev = svc.get_revision(s, pid, doc_id, rev_id)
+    if rev.kind != "xlsx" or rev.parse_status != "parsed" or rev.size > structured_xlsx.MAX_BYTES:
+        raise DomainError("TABLE_UNSUPPORTED", "파싱된 5MB 이하 XLSX를 선택하세요", status_code=422)
+    raw = _need_files(fs).get(pid, rev.storage_key.split("/", 2)[2])
+    if hashlib.sha256(raw).hexdigest() != rev.sha256:
+        raise DomainError("SOURCE_CHANGED", "원본 파일 해시가 달라요", status_code=409)
+    return rev, raw
+
+
+@router.get("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table")
+def xlsx_table_schema(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, sheet: str | None = Query(None, max_length=128)
+) -> dict[str, Any]:
+    rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
+    try:
+        sheets, columns, rows = structured_xlsx.read(raw, sheet)
+    except (ValueError, ParseError) as exc:
+        raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
+    return {
+        "data": {
+            "sheets": sheets,
+            "sheet": sheet,
+            "columns": columns,
+            "rows": len(rows),
+            "revision_id": rev.id,
+            "sha256": rev.sha256,
+        }
+    }
+
+
+@router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table:query")
+def xlsx_table_query(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: structured_csv.Query, sheet: str = Query(max_length=128)
+) -> dict[str, Any]:
+    rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
+    try:
+        result = structured_xlsx.execute(raw, sheet, body)
+    except (ValueError, ParseError) as exc:
+        raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
+    return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
+
+
 @router.post("/projects/{pid}/sources/{doc_id}:reparse", status_code=202)
 def reparse(pid: str, doc_id: str, s: DB, body: Annotated[dict[str, Any], Body()] = {}) -> dict[str, Any]:  # noqa: B006
     get_project(s, pid)
@@ -236,6 +280,7 @@ MEDIA = {
     "csv": "text/csv; charset=utf-8",
     "json": "application/json",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
 
 
