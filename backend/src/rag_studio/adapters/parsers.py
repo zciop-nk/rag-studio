@@ -266,7 +266,10 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
             if options.get("ocr"):
                 from .docling_parser import parse_pdf_docling
 
-                return parse_pdf_docling(data)
+                profile = options.get("ocr_profile", "default")
+                if not isinstance(profile, str) or profile not in ("default", "ko-tesseract"):
+                    raise ParseError("OCR_PROFILE_INVALID", "지원하지 않는 OCR 설정이에요")
+                return parse_pdf_docling(data, profile=profile)
             return parse_pdf(data)
         case "docx":
             return parse_docx(data)

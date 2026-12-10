@@ -23,3 +23,13 @@ def test_ocr_cer_not_clipped_and_nfc():
     assert evaluate([{"id": "b", "group": "mixed", "reference": "가", "prediction": "\u1100\u1161"}])["all"]["cer"] == 0
     with pytest.raises(ValueError):
         evaluate([{"id": "a", "group": "guessed_age", "reference": "a", "prediction": "a"}])
+
+
+def test_ocr_words_and_numeric_tokens():
+    report = evaluate(
+        [{"id": "a", "group": "printed", "reference": "합계 12,500원 3개", "prediction": "합계 12,050원 3개"}]
+    )["all"]
+    assert report["reference_words"] == 3 and report["wer"] == pytest.approx(1 / 3)
+    assert report["reference_numbers"] == 2 and report["numeric_error_rate"] == 0.5
+    no_numbers = evaluate([{"id": "a", "group": "printed", "reference": "한글", "prediction": "한글 42"}])["all"]
+    assert no_numbers["numeric_error_rate"] is None and no_numbers["numeric_edits"] == 1

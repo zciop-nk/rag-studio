@@ -24,7 +24,9 @@ def available() -> bool:
     return True
 
 
-def parse_pdf_docling(data: bytes) -> ParseResult:
+def parse_pdf_docling(data: bytes, *, profile: str = "default") -> ParseResult:
+    if profile not in ("default", "ko-tesseract"):
+        raise ParseError("OCR_PROFILE_INVALID", "지원하지 않는 OCR 설정이에요")
     if not available():
         raise ParseError(
             "OCR_NOT_INSTALLED",
@@ -38,7 +40,19 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         path = Path(d) / "in.pdf"
         path.write_bytes(data)
         try:
-            doc = DocumentConverter().convert(str(path)).document
+            if profile == "ko-tesseract":
+                from docling.datamodel.base_models import InputFormat  # type: ignore[import-not-found]
+                from docling.datamodel.pipeline_options import (  # type: ignore[import-not-found]
+                    PdfPipelineOptions,
+                    TesseractCliOcrOptions,
+                )
+                from docling.document_converter import PdfFormatOption  # type: ignore[import-not-found]
+
+                options = PdfPipelineOptions(ocr_options=TesseractCliOcrOptions(lang=["kor", "eng"]))
+                converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+            else:
+                converter = DocumentConverter()
+            doc = converter.convert(str(path)).document
         except Exception as exc:  # noqa: BLE001 — engine failures remain explicit
             raise ParseError("OCR_FAILED", "OCR 엔진에서 문서를 처리하지 못했어요", retryable=True) from exc
     blocks: list[ParsedBlock] = []
@@ -57,7 +71,7 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         label = str(getattr(item, "label", "text"))
         kind = "heading" if "header" in label or "title" in label else "table" if "table" in label else "text"
         for p in _paragraphs(text) if kind != "table" else [text]:
-            meta: dict[str, Any] = {"source": "docling", "confidence": None, "verified": False}
+            meta: dict[str, Any] = {"source": "docling", "ocr_profile": profile, "confidence": None, "verified": False}
             if prov:
                 bbox = getattr(prov[0], "bbox", None)
                 if bbox is not None and hasattr(bbox, "model_dump"):

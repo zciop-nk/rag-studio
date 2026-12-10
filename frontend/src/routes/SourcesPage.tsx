@@ -174,7 +174,7 @@ export function SourcesPage() {
                     </>
                   )}
                   {i.kind === "ocr_needed" && (
-                    <Button size="sm" onClick={() => reparse.mutate({ doc: i.document_id, options: { ocr: true } })}>OCR로 다시 읽기</Button>
+                    <Button size="sm" onClick={() => reparse.mutate({ doc: i.document_id, options: { ocr: true, ocr_profile: "default" } })}>OCR로 다시 읽기</Button>
                   )}
                   <Button size="sm" variant="ghost" onClick={() => resolve.mutate({ id: i.id, resolution: "ignore" })}>무시</Button>
                 </span>
@@ -283,7 +283,7 @@ export function SourcesPage() {
                     {sel.current_revision?.parse_options.csv_header === false ? "1행을 머리글로" : "1행을 데이터로"}
                   </Button>
                 )}
-                {sel.current_revision?.kind === "pdf" && <Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true } })}>OCR로 다시 읽기</Button>}
+                {sel.current_revision?.kind === "pdf" && <><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "default" } })}>OCR로 다시 읽기</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "ko-tesseract" } })}>한국어 OCR (로컬 Tesseract)</Button></>}
               </div>
             </>
           )}
