@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any
 
 from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
-from . import filters, reasoning
+from . import corrective, filters, reasoning
 from .bm25 import BM25Index
 from .cross_encoder import CrossEncoder, rerank_prefix
 from .dense import Embedder, VectorIndex, get_embedder
@@ -203,6 +203,23 @@ def run_online(
 
             results[nid] = multi(qs, bm_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+        elif node.type == "retrieve.corrective":
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+
+            def corrective_search(q: str, idx=idx, k=p.k, src=src) -> list[tuple[str, float]]:
+                return cached("bm25", [src, q, k], lambda: idx.search(q, k=k))
+
+            initial = multi(qs, corrective_search, p.k)
+            if len(qs) != 1:
+                results[nid], stype[nid] = initial, ScoreType.RRF
+                detail = {"reason": "multiple_queries", "attempted": False, "accepted": False}
+            else:
+                results[nid], detail = corrective.retry(
+                    idx, qs[0], initial, corrective_search, p.k, p.quality_k, p.min_coverage
+                )
+                stype[nid] = ScoreType.RRF if detail["accepted"] else ScoreType.BM25
+            notes.append({"kind": "corrective", "stage": nid, **detail})
         elif node.type in ("retrieve.adaptive", "retrieve.multihop"):
             src = _producer(spec, nid, "bm25_index")[0]
             idx = art.bm25[src]

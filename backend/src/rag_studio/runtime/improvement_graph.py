@@ -46,6 +46,10 @@ def variants(raw: dict[str, Any], k: int) -> list[dict[str, Any]]:
             target = next(v for v in spec["nodes"] if v["id"] == n["id"])
             target["type"] = "retrieve.adaptive"
             offer("적응형 BM25로 교체", spec)
+            correction = copy.deepcopy(raw)
+            target = next(v for v in correction["nodes"] if v["id"] == n["id"])
+            target["type"] = "retrieve.corrective"
+            offer("근거 커버리지 기반 재검색", correction)
             break
 
     # A separate lexical signal is useful only when the graph has an unambiguous BM25 sink.

@@ -110,3 +110,26 @@ test("P18·P18-E: 실행 이력과 부분 성공 상세, 새 실행으로 다시
   await expect(page.getByRole("cell", { name: /재시도/ })).toHaveCount(0);
   await shots(page, "P18");
 });
+
+
+test("CSV 자료 직접 계산과 원문 레코드 추적", async ({ page }) => {
+  const created = await page.request.post("/api/v1/projects", { data: { name: "CSV 직접 계산 E2E" } });
+  expect(created.ok()).toBeTruthy();
+  const pid = (await created.json()).data.id as string;
+  await page.goto(`/projects/${pid}/sources`);
+  await page.getByLabel("자료 파일 선택").setInputFiles({
+    name: "direct-calc.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\na,0.1\na,0.2\nb,99\n"),
+  });
+  await page.getByRole("button", { name: "direct-calc.csv", exact: true }).click();
+  await expect(page.getByText("표 자료 직접 계산", { exact: true })).toBeVisible();
+  await page.getByLabel("계산 방식", { exact: true }).selectOption("sum");
+  await page.getByLabel("계산할 열").selectOption("amount");
+  await page.getByLabel("조건 열 (선택)").selectOption("item");
+  await page.getByLabel("정확히 일치하는 값").fill("a");
+  await page.getByRole("button", { name: "직접 계산", exact: true }).click();
+  await expect(page.getByText("0.3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "근거 레코드 번호 보기" }).click();
+  await expect(page.getByText("2, 3", { exact: true })).toBeVisible();
+  await page.getByLabel("계산 방식", { exact: true }).selectOption("count");
+  await expect(page.getByText("0.3", { exact: true })).toHaveCount(0);
+});

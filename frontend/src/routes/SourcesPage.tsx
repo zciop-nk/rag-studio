@@ -290,6 +290,9 @@ export function SourcesPage() {
         </Card>
       </div>
 
+      {sel?.status === "parsed" && sel.current_revision?.kind === "csv" && (
+        <StructuredTable key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} />
+      )}
       <div className="action-bar" aria-label="자료 스냅샷 설정">
         <span className="muted">
           {snapshots.data?.[0]
@@ -308,5 +311,50 @@ export function SourcesPage() {
         <Link to={`/projects/${pid}/jobs`}>실행 이력</Link>에서 처리 진행과 실패 이유를 볼 수 있어요.
       </p>
     </div>
+  );
+}
+
+type TableOperation = "count" | "sum" | "avg" | "min" | "max";
+type TableSchema = { columns: string[]; rows: number; revision_id: string; sha256: string };
+type TableResult = { operation: TableOperation; value: string | null; matched_rows: number; record_numbers: number[]; revision_id: string; sha256: string };
+
+function StructuredTable({ pid, docId, revisionId }: { pid: string; docId: string; revisionId: string }) {
+  const endpoint = `/projects/${pid}/sources/${docId}/revisions/${revisionId}/table`;
+  const [operation, setOperation] = useState<TableOperation>("count");
+  const [column, setColumn] = useState("");
+  const [filterColumn, setFilterColumn] = useState("");
+  const [filterValue, setFilterValue] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const schema = useQuery({ queryKey: ["structured-table", pid, docId, revisionId], queryFn: () => api.get<TableSchema>(endpoint) });
+  const run = useMutation({ mutationFn: () => api.post<TableResult>(endpoint + ":query", {
+    operation, column: operation === "count" ? null : column,
+    filters: filterColumn ? [{ column: filterColumn, value: filterValue }] : [],
+  }), onSuccess: () => setExpanded(false) });
+  const columns = [{ value: "", label: "선택 안 함" }, ...(schema.data?.columns ?? []).map((v) => ({ value: v, label: v }))];
+  const result = run.data;
+  return (
+    <Card title="표 자료 직접 계산" actions={<Badge tone="neutral">읽기 전용</Badge>}>
+      <p className="muted">LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요.</p>
+      {schema.isLoading ? <Spinner /> : schema.isError ? <Notice tone="warn">{errorMessage(schema.error)}</Notice> : (
+        <>
+          <p className="muted">전체 {schema.data?.rows.toLocaleString("ko-KR")}개 레코드 · {schema.data?.columns.length}개 열</p>
+          <div className="grid-2">
+            <SelectField id="table-operation" label="계산 방식" value={operation} options={[{value:"count",label:"개수 (COUNT)"},{value:"sum",label:"합계 (SUM)"},{value:"avg",label:"평균 (AVG)"},{value:"min",label:"최솟값 (MIN)"},{value:"max",label:"최댓값 (MAX)"}]} disabled={run.isPending} onChange={(e) => { setOperation(e.target.value as TableOperation); run.reset(); }} />
+            <SelectField id="table-column" label="계산할 열" value={column} options={columns} disabled={operation === "count" || run.isPending} onChange={(e) => { setColumn(e.target.value); run.reset(); }} />
+            <SelectField id="table-filter-column" label="조건 열 (선택)" value={filterColumn} options={columns} disabled={run.isPending} onChange={(e) => { setFilterColumn(e.target.value); run.reset(); }} />
+            <TextField id="table-filter-value" label="정확히 일치하는 값" value={filterValue} disabled={!filterColumn || run.isPending} onChange={(e) => { setFilterValue(e.target.value); run.reset(); }} />
+          </div>
+          <div className="row"><Button variant="primary" disabled={run.isPending || (operation !== "count" && !column)} onClick={() => run.mutate()}>{run.isPending ? "계산 중…" : "직접 계산"}</Button><span className="muted">외부 모델 호출 없음</span></div>
+          {!!run.error && <Notice tone="err">{errorMessage(run.error)}</Notice>}
+          {result && <div className="stack" aria-live="polite">
+            <dl className="kv"><dt>계산 결과</dt><dd className="mono" style={{overflowWrap:"anywhere"}}>{result.value ?? "해당하는 레코드 없음"}</dd><dt>일치 레코드</dt><dd>{result.matched_rows.toLocaleString("ko-KR")}개</dd><dt>원문 지문</dt><dd className="mono">{result.sha256.slice(0,16)}…</dd></dl>
+            {result.operation === "avg" && <p className="muted">평균은 Decimal 120자리 정밀도로 계산돼요.</p>}
+            <Button size="sm" onClick={() => setExpanded(v => !v)}>{expanded ? "레코드 번호 닫기" : "근거 레코드 번호 보기"}</Button>
+            {expanded && <div className="mono review-preview" style={{overflowWrap:"anywhere"}}>{result.record_numbers.slice(0,200).join(", ") || "없음"}{result.record_numbers.length > 200 && ` … (전체 ${result.record_numbers.length}개 중 200개 표시)`}</div>}
+            <p className="muted">번호는 빈 행을 제외한 CSV 레코드 순서이며 물리적인 파일 줄 번호와 다를 수 있어요.</p>
+          </div>}
+        </>
+      )}
+    </Card>
   );
 }
