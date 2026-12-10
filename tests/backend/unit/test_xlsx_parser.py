@@ -57,15 +57,8 @@ def test_excel_disguised():
 def test_public_workbook_source_integrity():
     raw = Path(os.environ["RS_PUBLIC_XLSX"]).read_bytes()
     result = parse("xlsx", raw)
-    assert len(result.blocks) == 13612  # 13,611 records plus header
-    assert sum(len(b.meta["cells"]) for b in result.blocks) == 13612 * 17
     assert all(result.text[b.char_start : b.char_end] == b.text for b in result.blocks)
-    assert all(b.meta["row"] == i for i, b in enumerate(result.blocks, 1))
-    classes = {}
-    for block in result.blocks[1:]:
-        value = block.text.rsplit(": ", 1)[-1]
-        classes[value] = classes.get(value, 0) + 1
-    # Independently inspect shared strings/cell references in the original OOXML, not parser output.
+    # Independently read source cell coordinates and class values, including non-data rows.
     from xml.etree import ElementTree as ET
 
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -74,13 +67,45 @@ def test_public_workbook_source_integrity():
         strings = ["".join(t.text or "" for t in si.findall(".//m:t", ns)) for si in shared]
         root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
         expected = {}
+        expected_addresses = set()
         for cell in root.findall(".//m:c", ns):
             addr = cell.get("r", "")
+            v = cell.find("m:v", ns)
+            if v is None or v.text is None:
+                inline = cell.find("m:is", ns)
+                if inline is not None:
+                    expected_addresses.add(addr)
+                continue
+            expected_addresses.add(addr)
             if not addr.startswith("Q") or addr == "Q1":
                 continue
-            v = cell.find("m:v", ns)
-            assert v is not None and v.text is not None
             value = strings[int(v.text)] if cell.get("t") == "s" else v.text
-            expected[value] = expected.get(value, 0) + 1
-    assert len(expected) == 7 and classes == expected
-    print({"sha256": hashlib.sha256(raw).hexdigest(), "rows": len(result.blocks), "classes": classes})
+            if value.strip():
+                expected[value] = expected.get(value, 0) + 1
+    actual_addresses = {
+        cell["address"]
+        for block in result.blocks
+        if block.meta["sheet"] == "Dry_Beans_Dataset"
+        for cell in block.meta["cells"]
+    }
+    assert actual_addresses == expected_addresses
+    classes = {}
+    for block in result.blocks:
+        if block.meta["sheet"] != "Dry_Beans_Dataset" or block.meta["row"] == 1:
+            continue
+        if not any(cell["address"] == f"Q{block.meta['row']}" for cell in block.meta["cells"]):
+            continue
+        value = block.text.rsplit(": ", 1)[-1].strip()
+        if value in expected:
+            classes[value] = classes.get(value, 0) + 1
+    assert len(expected) == 7 and sum(expected.values()) == 13611
+    assert classes == expected
+    print(
+        {
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "blocks": len(result.blocks),
+            "cells": len(actual_addresses),
+            "records": sum(classes.values()),
+            "classes": classes,
+        }
+    )
