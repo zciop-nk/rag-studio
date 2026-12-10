@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 
 SEP = "\n\n"
 MAX_BYTES = 200 * 1024 * 1024
-KINDS = {"pdf", "docx", "txt", "md", "csv", "json"}
+KINDS = {"pdf", "docx", "txt", "md", "csv", "json", "xlsx"}
 OCR_MIN_CHARS_PER_PAGE = 20
 
 
@@ -82,7 +82,8 @@ def detect_kind(filename: str, data: bytes) -> str:
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in KINDS:
         raise ParseError(
-            "FILE_UNSUPPORTED", f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON을 올려 주세요"
+            "FILE_UNSUPPORTED",
+            f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON·XLSX를 올려 주세요",
         )
     is_pdf = data[:5] == b"%PDF-"
     is_zip = data[:4] == b"PK\x03\x04"
@@ -99,6 +100,12 @@ def detect_kind(filename: str, data: bytes) -> str:
                     raise ParseError("FILE_DISGUISED", "ZIP 파일이지만 Word 문서(word/document.xml)가 없어요")
         except zipfile.BadZipFile as e:
             raise ParseError("FILE_CORRUPT", "DOCX 파일이 손상됐어요") from e
+    if ext == "xlsx":
+        if not is_zip:
+            raise ParseError("FILE_DISGUISED", "확장자는 XLSX인데 Excel 통합 문서가 아니에요")
+        from .xlsx_parser import validate_archive
+
+        validate_archive(data)
     if ext in {"txt", "md", "csv", "json"}:
         if is_pdf or is_zip or b"\x00" in data[:4096]:
             raise ParseError("FILE_DISGUISED", f"확장자는 .{ext}인데 내용은 텍스트가 아니에요")
@@ -271,4 +278,8 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
             return parse_csv(data, header=bool(options.get("csv_header", True)))
         case "json":
             return parse_json(data)
+        case "xlsx":
+            from .xlsx_parser import parse_xlsx
+
+            return parse_xlsx(data)
     raise ParseError("FILE_UNSUPPORTED", f"지원하지 않는 형식: {kind}")

@@ -27,14 +27,14 @@ interface FieldProps {
   id: string;
 }
 
-export function TextField({ label, hint, error, warning, id, ...rest }: FieldProps & InputHTMLAttributes<HTMLInputElement>) {
+export function TextField({ label, hint, error, warning, id, className = "", ...rest }: FieldProps & InputHTMLAttributes<HTMLInputElement>) {
   const describedBy = [hint && `${id}-hint`, (error || warning) && `${id}-msg`].filter(Boolean).join(" ") || undefined;
   return (
     <div className="field">
       <label className="field__label" htmlFor={id}>
         {label}
       </label>
-      <input id={id} className={`input ${error ? "input--error" : ""}`} aria-invalid={!!error} aria-describedby={describedBy} {...rest} />
+      <input id={id} className={`input ${error ? "input--error" : ""} ${className}`} aria-invalid={!!error} aria-describedby={describedBy} {...rest} />
       {hint && (
         <p id={`${id}-hint`} className="field__hint">
           {hint}
@@ -54,14 +54,18 @@ export function SelectField({
   id,
   options,
   hint,
+  error,
+  warning,
+  className = "",
   ...rest
 }: FieldProps & SelectHTMLAttributes<HTMLSelectElement> & { options: { value: string; label: string }[] }) {
+  const describedBy = [hint && `${id}-hint`, (error || warning) && `${id}-msg`].filter(Boolean).join(" ") || undefined;
   return (
     <div className="field">
       <label className="field__label" htmlFor={id}>
         {label}
       </label>
-      <select id={id} className="input select" aria-describedby={hint ? `${id}-hint` : undefined} {...rest}>
+      <select id={id} className={`input select ${error ? "input--error" : ""} ${className}`} aria-invalid={!!error} aria-describedby={describedBy} {...rest}>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
@@ -71,6 +75,11 @@ export function SelectField({
       {hint && (
         <p id={`${id}-hint`} className="field__hint">
           {hint}
+        </p>
+      )}
+      {(error || warning) && (
+        <p id={`${id}-msg`} className={error ? "field__error" : "field__warning"} role={error ? "alert" : undefined}>
+          {error || warning}
         </p>
       )}
     </div>
