@@ -140,7 +140,7 @@ def main() -> None:
         "offset": args.offset,
         "details": details,
         "production_activation": False,
-        "legacy_citation_scope": "anchor ID metrics retained for history; span metrics expand all cited merged sentences",
+        "legacy_citation_scope": "anchor ID metrics retained; span metrics expand all cited merged sentences",
         "comparison_scope": "span metrics compare all source sentences covered by citations, not entailment",
         "scope": "sentence-level HotpotQA public validation; actual local model; not official QA score",
     }
