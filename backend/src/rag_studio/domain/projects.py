@@ -115,12 +115,21 @@ class RecentJob(BaseModel):
     created_at: datetime
 
 
+class ReadinessCheck(BaseModel):
+    key: str
+    label: str
+    status: Literal["done", "todo", "unavailable"]
+    detail: str
+    href: str
+
+
 class Overview(BaseModel):
     project: ProjectOut
     next_action: NextAction
     change_summary: str
     change: ChangeSummary
     stages: list[StageStatus]
+    readiness: list[ReadinessCheck] = []
     source_count: int
     active_version: dict[str, Any] | None = None
     recent_jobs: list[RecentJob] = []
