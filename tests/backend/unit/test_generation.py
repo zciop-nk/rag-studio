@@ -598,3 +598,20 @@ def test_actual_ollama_pipeline_prompt_and_question_comparison(client: TestClien
     finally:
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False))
+
+
+def test_installed_ollama_models_only_loopback_and_no_prompt():
+    calls: list[httpx.Request] = []
+
+    def reply(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"models": [{"name": "qwen:latest"}, {"name": "qwen:latest"}]})
+
+    transport = httpx.MockTransport(reply)
+    assert llm.installed_ollama_models("http://127.0.0.1:11434", transport=transport) == ["qwen:latest"]
+    assert len(calls) == 1 and calls[0].method == "GET" and calls[0].url.path == "/api/tags"
+    assert calls[0].content == b""
+    for url in ("https://example.com", "http://127.0.0.1:11434/path", "http://user@127.0.0.1:11434"):
+        with pytest.raises(llm.LLMError):
+            llm.installed_ollama_models(url, transport=transport)
+    assert len(calls) == 1
