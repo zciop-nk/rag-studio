@@ -495,3 +495,24 @@ def test_corrective_does_not_displace_full_candidate_prefix():
     got, notes = corrective.retry(idx, "alpha beta", baseline, search, 2, 2, 1.0)
     assert [cid for cid, _ in got] == ["a", "b"]
     assert notes["accepted"] and len(calls) == 1
+
+
+def test_bridge_terms_opt_in_and_no_cycles():
+    corpus = [
+        engine.ChunkRecord("start", "Orchid expedition origin. It was led by Ada Lovelace."),
+        engine.ChunkRecord("target", "Ada Lovelace. The mathematician was born in London."),
+        engine.ChunkRecord("other", "Orchid expedition general summary."),
+    ]
+    raw = spec("retrieve.multihop").model_dump(mode="json")
+    old = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(old, corpus)
+    _, _, baseline = engine.run_online(old, art, "Orchid expedition origin")
+    assert len(baseline[0]["steps"]) == 1
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["bridge_terms"] = True
+    candidate = PipelineSpec.model_validate(raw)
+    hits, _, notes = engine.run_online(candidate, art, "Orchid expedition origin")
+    assert "target" in {hit.chunk_id for hit in hits}
+    assert len(notes[0]["steps"]) == 2
+    assert notes[0]["steps"][1]["queries"] == ["Ada Lovelace"]
+    assert reasoning.bridge_query("Ada Lovelace", ["Ada Lovelace"], set(), lambda _: 1) is None
+    assert reasoning.bridge_query("Other", ["Ada Lovelace"], {"ada lovelace"}, lambda _: 1) is None

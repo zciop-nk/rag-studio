@@ -256,10 +256,20 @@ def run_online(
                         ),
                         None,
                     )
+                    if extra_query is None and p.bridge_terms:
+                        tokenizer = get_tokenizer(idx.tokenizer_name)
+
+                        def rarity(phrase: str) -> float:
+                            terms = set(tokenizer(phrase)) & idx.postings.keys()
+                            return sum(idx.idf(t) for t in terms) / len(terms) if terms else 0.0
+
+                        extra_query = reasoning.bridge_query(
+                            qs[0], [art.corpus[cid].text for cid, _ in ranked[-1]], seen_queries, rarity
+                        )
                     if extra_query is None:
                         break
                     seen_queries.add(extra_query)
-                    # Only explicitly linked titles are followed; query cycles remain bounded.
+                    # Explicit references take precedence; optional bridge terms are bounded by max_hops.
                     hits = multi([extra_query], bm_search, p.k)
                     ranked.append(hits)
                     trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})

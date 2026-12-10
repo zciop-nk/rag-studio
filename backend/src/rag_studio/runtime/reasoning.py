@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import re
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Any
 
@@ -198,3 +199,30 @@ def numeric_conflicts(overlaps: list[dict[str, Any]], validity: dict[str, Validi
 def linked_query(text: str) -> str | None:
     match = REF.search(text)
     return match.group(1).strip() if match else None
+
+
+BRIDGE_PHRASE = re.compile(r"(?<![\w-])[A-Z][a-zA-Z'’-]{2,}(?:\s+[A-Z][a-zA-Z'’-]{2,}){1,3}(?![\w-])")
+BRIDGE_STOP = {"what", "which", "when", "where", "who", "how", "the", "this", "that"}
+
+
+def bridge_query(question: str, texts: list[str], seen: set[str], rarity: Callable[[str], float]) -> str | None:
+    """Bounded English proper-name heuristic; never reads labels or answer keys."""
+    words = set(re.findall(r"[a-z]+", question.casefold()))
+    existing = {q.casefold() for q in seen}
+    candidates: dict[str, tuple[float, int, str]] = {}
+    for rank, text in enumerate(texts[:2]):
+        for match in list(BRIDGE_PHRASE.finditer(text[:4000]))[:40]:
+            phrase = " ".join(match.group().split())
+            key = phrase.casefold()
+            parts = set(key.split())
+            if key in existing or parts <= words or parts & BRIDGE_STOP or len(phrase) > 80:
+                continue
+            score = rarity(phrase)
+            if score <= 0:
+                continue
+            item = (score, -rank, phrase)
+            if key not in candidates or item > candidates[key]:
+                candidates[key] = item
+    if not candidates:
+        return None
+    return max(candidates.values())[2]
