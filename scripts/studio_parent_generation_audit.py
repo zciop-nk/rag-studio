@@ -55,8 +55,10 @@ def main() -> None:
     config = llm.ProviderConfig("ollama", BASE, "qwen2.5:1.5b", timeout=120)
     assert not config.paid
     details = []
-    profiles = ("legacy", "precise_structured", "precise_focused") if args.focused else (
-        "legacy", "precise", "grouped", "precise_concise", "precise_structured"
+    profiles = (
+        ("legacy", "precise_structured", "precise_focused")
+        if args.focused
+        else ("legacy", "precise", "grouped", "precise_concise", "precise_structured")
     )
     values: dict[str, dict] = {profile: {} for profile in profiles}
     for qid, case in cases.items():
