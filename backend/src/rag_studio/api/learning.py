@@ -13,11 +13,14 @@ from ..adapters import parsers
 from ..application import learning, pipelines, sources
 from ..application.projects import get_project
 from ..errors import DomainError
+from ..runtime import topic_advisor
 from ..runtime.assessment_plan import AssessmentInput, build_plan
-from .deps import db_session
+from ..storage.files import FileStore
+from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["learning"])
 DB = Annotated[Session, Depends(db_session, scope="function")]
+FS = Annotated[FileStore | None, Depends(file_store)]
 
 
 class RecommendationInput(BaseModel):
@@ -73,6 +76,37 @@ def extract_assessment(pid: str, s: DB, file: Annotated[UploadFile, File()]) -> 
             "text": parsed.text[:24000],
             "truncated": len(parsed.text) > 24000,
             "needs_ocr_pages": parsed.needs_ocr_pages,
+        }
+    }
+
+
+@router.get("/projects/{pid}/source-ideas")
+def source_ideas(pid: str, s: DB, fs: FS) -> dict[str, Any]:
+    get_project(s, pid)
+    if fs is None:
+        raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", status_code=503)
+    docs = sources.list_documents(s, pid)
+    ready = [d for d in docs if d["status"] == "parsed" and d["current_revision"]]
+    sampled = []
+    for doc in ready[:20]:
+        rev = doc["current_revision"]
+        if rev["char_count"] is None or rev["char_count"] > 1_000_000:
+            continue
+        text = sources.read_text(fs, pid, rev["id"])[:8000]
+        if text.strip():
+            sampled.append(
+                {"document_id": doc["id"], "revision_id": rev["id"], "name": doc["name"], "text": text}
+            )
+    return {
+        "data": {
+            "ideas": topic_advisor.suggest(sampled),
+            "ready_documents": len(ready),
+            "sampled_documents": len(sampled),
+            "sampled_chars": sum(len(d["text"]) for d in sampled),
+            "table_documents": sum(d["current_revision"]["kind"] in ("csv", "xlsx") for d in ready),
+            "unready_documents": len(docs) - len(ready),
+            "external_calls": 0,
+            "method": "local_keyword_sample_v1",
         }
     }
 

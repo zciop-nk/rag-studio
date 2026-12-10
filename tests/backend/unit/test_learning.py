@@ -319,3 +319,21 @@ def test_saved_brief_and_recommendation_k_contract(client: TestClient, app):
                 assert node["params"]["k"] >= 50
             if node["type"] in ("fuse.rrf", "rerank.lexical"):
                 assert node["params"]["top"] >= 50
+
+
+def test_source_ideas_grounded_and_project_isolated(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "Source ideas"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    other = client.post("/api/v1/projects", json={"name": "Empty project"}).json()["data"]["id"]
+    assert client.get(f"{base}/source-ideas").json()["data"]["ideas"] == []
+    raw = "프린터 매뉴얼. 오류 코드 E42가 발생하면 전원을 확인하세요.".encode()
+    assert client.post(f"{base}/sources", files=[("files", ("manual.txt", raw))]).is_success
+    drain(app)
+    report = client.get(f"{base}/source-ideas").json()["data"]
+    assert report["external_calls"] == 0 and report["sampled_documents"] == 1
+    assert report["ideas"][0]["task"] == "technical"
+    for idea in report["ideas"]:
+        for evidence in idea["evidence"]:
+            assert raw.decode()[evidence["char_start"] : evidence["char_end"]] == evidence["excerpt"]
+    assert client.get(f"/api/v1/projects/{other}/source-ideas").json()["data"]["ideas"] == []
+    assert client.get(f"{base}/source-ideas").json()["data"] == report

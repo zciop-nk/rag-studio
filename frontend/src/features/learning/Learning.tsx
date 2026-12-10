@@ -7,6 +7,8 @@ import { Button, Card, Notice, SelectField, Spinner } from "../../components/ui"
 import { Modal } from "../../components/Modal";
 import type { Spec } from "../builder/types";
 
+interface SourceIdeas { sampled_documents: number; ready_documents: number; unready_documents: number; table_documents: number; ideas: { task: string; title: string; purpose: string; example_question: string; evidence: { revision_id: string; name: string; excerpt: string }[] }[] }
+
 interface Concept {
   key: string;
   term: string;
@@ -127,6 +129,7 @@ interface Recommendation {
 
 export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { pid: string; open: boolean; onClose: () => void; onApply: (spec: Spec) => void; dirty: boolean }) {
   const nav = useNavigate();
+  const ideas = useQuery({ queryKey: ["source-ideas", pid], enabled: open, queryFn: () => api.get<SourceIdeas>(`/projects/${pid}/source-ideas`) });
   const [profile, setProfile] = useState<Profile>("unknown");
   const [purpose, setPurpose] = useState("");
   const [task, setTask] = useState("auto");
@@ -167,11 +170,37 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
     mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile, ...brief }),
     onSuccess: (out) => { onClose(); nav(`/projects/${pid}/experiments/${out.experiment_id}?prepare=${out.job_id}`); },
   });
-  return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="추천 구성" description="규칙 기반 출발점 · 실제 성능은 평가로 확인하세요." footer={<>
+  return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="어떤 RAG를 만들까요?" description="자료를 바탕으로 출발점을 골라요. 실제 품질은 테스트한 뒤 확인할 수 있어요." footer={<>
     <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
     <Button variant="primary" disabled={!selected || edited || extract.isPending || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
   </>}>
     <div className="learning-stack">
+      <Card title="이 자료로 만들 수 있는 것">
+        {ideas.isLoading ? <Spinner label="자료를 살펴보는 중" /> : ideas.isError ? <Notice tone="warn">{errorMessage(ideas.error)} <Button size="sm" onClick={() => void ideas.refetch()}>다시 시도</Button></Notice> : ideas.data && <>
+          <p className="muted">읽은 자료 {ideas.data.sampled_documents}/{ideas.data.ready_documents}개 · 외부 API 호출 없음 · 추천은 검증 전 가설이에요.</p>
+          {ideas.data.unready_documents > 0 && <Notice tone="warn">아직 읽지 못한 자료 {ideas.data.unready_documents}개는 추천에 포함하지 않았어요.</Notice>}
+          {ideas.data.table_documents > 0 && <Notice>표 자료가 있어요. 수치 집계는 직접 계산을 활용하고 검색 답변과 별도로 확인하세요.</Notice>}
+          {ideas.data.ideas.length === 0 && <p>추천할 텍스트가 부족해요. 아래에서 목적을 직접 입력할 수 있어요.</p>}
+          {ideas.data.ideas.map(idea => <Card key={idea.task} title={idea.title}>
+            <p>{idea.purpose}</p><p className="muted">예상 질문: {idea.example_question}</p>
+            <details><summary>추천에 사용한 원문</summary>{idea.evidence.map(e => <p key={e.revision_id}><strong>{e.name}</strong> · {e.excerpt}</p>)}</details>
+            <Button disabled={persist.isPending || create.isPending || extract.isPending || rec.isFetching} onClick={() => { setPurpose(idea.purpose); setTask(idea.task); }}>이 목적 사용하기</Button>
+          </Card>)}
+          <p className="field__hint">자료 일부의 실제 문구를 바탕으로 한 추천이에요. 선택 후 아래에서 목적을 확인하고 분석하세요.</p>
+        </>}
+      </Card>
+      <Card title="프로젝트 목적">
+        <label htmlFor="rag-purpose">공모전·프로그램 목적과 해결할 문제</label>
+        <textarea id="rag-purpose" className="input" rows={4} maxLength={3000} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="예: 프린터 매뉴얼에서 모델별 오류 해결 절차를 찾고 후속 질문에도 근거를 제공한다." />
+        <SelectField id="rag-task" label="주요 과업" value={task} onChange={(e) => setTask(e.target.value)} options={[{value:"auto",label:"목적에서 추정"}, {value:"technical",label:"기술지원·매뉴얼"}, {value:"temporal",label:"규정·시행일·버전 비교"}, {value:"conversation",label:"대화형 검색"}, {value:"complex",label:"복합 질문·근거 연결"}, {value:"semantic",label:"의미 검색·문서 탐색"}, {value:"general",label:"일반 문서 검색"}]} />
+        <SelectField id="rag-priority" label="우선 목표" value={priority} onChange={(e) => setPriority(e.target.value)} options={[{value:"balanced",label:"균형"}, {value:"quality",label:"검색 품질"}, {value:"latency",label:"응답 속도"}]} />
+        <Button disabled={create.isPending || extract.isPending || persist.isPending || rec.isFetching || !edited || !Number.isInteger(assessment.k) || assessment.k < 1 || assessment.k > 100} onClick={() => persist.mutate({purpose, task, priority, assessment})}>목적 분석 및 설계 추천</Button>
+        {saved.data && <Button disabled={persist.isPending || create.isPending} onClick={() => { const b = saved.data!; setPurpose(b.purpose); setTask(b.task); setPriority(b.priority); setAssessment(b.assessment ?? DEFAULT_ASSESSMENT); setBrief({...b, assessment:b.assessment ?? DEFAULT_ASSESSMENT}); setChoice(null); setCompare(false); }}>저장된 프로젝트 목적 불러오기</Button>}
+        {persist.isError && <Notice tone="err">{errorMessage(persist.error)}</Notice>}
+        {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
+      </Card>
+      <details className="report-controls">
+        <summary>고급 설정 · 공모전 평가 방식</summary>
       <Card title="공모전·프로젝트 평가 방식">
         <SelectField id="assessment-mode" label="평가 방식" value={assessment.mode} onChange={(e) => setAssessment({ ...assessment, mode: e.target.value })} options={[{value:"internal",label:"일반 프로젝트·자체 평가"}, {value:"benchmark",label:"정량 평가형 대회"}, {value:"product",label:"자유 주제·서비스 공모전"}, {value:"mixed",label:"정량 평가 + 서비스 심사"}]} />
         <SelectField id="assessment-questions" label="주최 측 평가 문항" value={assessment.question_source} onChange={(e) => setAssessment({ ...assessment, question_source: e.target.value })} options={[{value:"unknown",label:"아직 모름"}, {value:"provided",label:"공개 문항 제공"}, {value:"partial",label:"일부 문항 제공"}, {value:"none",label:"제공되지 않음"}]} />
@@ -189,16 +218,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         <label htmlFor="assessment-k">내부 검색 평가 K (1~100)</label>
         <input id="assessment-k" className="input" type="number" min={1} max={100} value={assessment.k} onChange={(e) => setAssessment({ ...assessment, k: Number(e.target.value) })} />
       </Card>
-      <Card title="프로젝트 목적">
-        <label htmlFor="rag-purpose">공모전·프로그램 목적과 해결할 문제</label>
-        <textarea id="rag-purpose" className="input" rows={4} maxLength={3000} value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder="예: 프린터 매뉴얼에서 모델별 오류 해결 절차를 찾고 후속 질문에도 근거를 제공한다." />
-        <SelectField id="rag-task" label="주요 과업" value={task} onChange={(e) => setTask(e.target.value)} options={[{value:"auto",label:"목적에서 추정"}, {value:"technical",label:"기술지원·매뉴얼"}, {value:"temporal",label:"규정·시행일·버전 비교"}, {value:"conversation",label:"대화형 검색"}, {value:"complex",label:"복합 질문·근거 연결"}, {value:"semantic",label:"의미 검색·문서 탐색"}, {value:"general",label:"일반 문서 검색"}]} />
-        <SelectField id="rag-priority" label="우선 목표" value={priority} onChange={(e) => setPriority(e.target.value)} options={[{value:"balanced",label:"균형"}, {value:"quality",label:"검색 품질"}, {value:"latency",label:"응답 속도"}]} />
-        <Button disabled={create.isPending || extract.isPending || persist.isPending || rec.isFetching || !edited || !Number.isInteger(assessment.k) || assessment.k < 1 || assessment.k > 100} onClick={() => persist.mutate({purpose, task, priority, assessment})}>목적 분석 및 설계 추천</Button>
-        {saved.data && <Button disabled={persist.isPending || create.isPending} onClick={() => { const b = saved.data!; setPurpose(b.purpose); setTask(b.task); setPriority(b.priority); setAssessment(b.assessment ?? DEFAULT_ASSESSMENT); setBrief({...b, assessment:b.assessment ?? DEFAULT_ASSESSMENT}); setChoice(null); setCompare(false); }}>저장된 프로젝트 목적 불러오기</Button>}
-        {persist.isError && <Notice tone="err">{errorMessage(persist.error)}</Notice>}
-        {edited && <p className="field__hint">목적 변경을 반영하려면 다시 분석하세요.</p>}
-      </Card>
+      </details>
       <SelectField id="resource-profile" label="PC 자원 (직접 선택)" value={profile} onChange={(e) => { setProfile(e.target.value as Profile); setChoice(null); }} options={[{ value: "unknown", label: "모름 · 기본 로컬 구성" }, { value: "low", label: "저사양 · 처리 부담 최소화" }, { value: "normal", label: "일반 · 두 검색 방식 비교" }]} />
       {plan.isFetching ? <Spinner label="평가 계획 준비 중" /> : plan.isError ? <Notice tone="err">{errorMessage(plan.error)}</Notice> : null}
         {plan.data && <Card title="평가·제출 준비 계획">
