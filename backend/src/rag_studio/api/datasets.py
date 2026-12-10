@@ -139,6 +139,16 @@ def import_sample(pid: str, did: str, s: DB, fs: FS) -> dict[str, Any]:
     return {"data": svc.import_rows(s, _fs(fs), pid, did, rows)}
 
 
+@router.post("/projects/{pid}/datasets/{did}:bulk-review-preview")
+def bulk_review_preview(pid: str, did: str, s: DB) -> dict[str, Any]:
+    return {"data": svc.bulk_review_preview(s, pid, did)}
+
+
+@router.post("/projects/{pid}/datasets/{did}:bulk-review")
+def bulk_review(pid: str, did: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": svc.bulk_review(s, pid, did, str(body.get("token", "")), body.get("confirmed") is True)}
+
+
 @router.post("/projects/{pid}/datasets/{did}:split")
 def split(pid: str, did: str, s: DB) -> dict[str, Any]:
     d = svc.get_dataset(s, pid, did)

@@ -82,6 +82,19 @@ test("P12: 실행 전 점검(분모·차단 사유) → 실행 · P13: 분모가
   await expect(drawer.getByText("✓ 문항 3 · 정답 근거 있는 문항 2 (검색 지표 분모)")).toBeVisible();
   await expect(drawer.getByText(/답 없음 문항 1개는 검색 지표에서 빠지고/)).toBeVisible();
 
+  // 기본 select semantics 유지: 브라우저 지원 시 열린 picker까지 디자인 적용
+  const splitSelect = drawer.getByLabel("split", { exact: true });
+  await expect(splitSelect).toBeVisible();
+  const customizable = await page.evaluate(() => CSS.supports("appearance", "base-select"));
+  if (customizable) {
+    await splitSelect.click();
+    await expect.poll(() => splitSelect.evaluate(el => el.matches(":open"))).toBe(true);
+    await page.screenshot({ path: `${SHOTS}/P12-open-select.png` });
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeVisible();
+    await expect.poll(() => splitSelect.evaluate(el => el.matches(":open"))).toBe(false);
+    await expect(splitSelect).toBeFocused();
+  }
   // test split은 최종 확인 전 실행 차단
   await drawer.getByLabel("split", { exact: true }).selectOption("test");
   await expect(drawer.getByText(/test split은 최종 평가예요/)).toBeVisible();

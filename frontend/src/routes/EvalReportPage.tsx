@@ -24,11 +24,18 @@ export function denominators(m: MetricResultInfo): string {
   return parts.join(" · ");
 }
 
-type CaseFilter = "failed" | "all" | "answer_review";
+type CaseFilter = "failed" | "all" | "answer_review" | "quality";
+
+export function hasQualityGap(x: CaseResultInfo): boolean {
+  return ["recall", "ndcg", "hit", "abstention_accuracy", "citation_validity"].some((m) => {
+    const v = x.values[m];
+    return v?.status === "scored" && v.value !== null && v.value < 1;
+  });
+}
 
 export function EvalReportPage() {
   const { pid = "", eid = "" } = useParams();
-  const [filter, setFilter] = useState<CaseFilter>("failed");
+  const [filter, setFilter] = useState<CaseFilter>("quality");
   const [cause, setCause] = useState<string | null>(null);
 
   const summary = useQuery({ queryKey: ["evaluation", pid, eid], queryFn: () => api.get<EvaluationSummary>(`/projects/${pid}/evaluations/${eid}`) });
@@ -59,9 +66,17 @@ export function EvalReportPage() {
   const failures = Object.entries(s.failures);
   const failedCases = (cases.data ?? []).filter((x) => x.confirmed_cause ?? x.cause);
   const needsAnswerReview = (x: CaseResultInfo) => x.values.answer_exact_match?.status === "scored" && x.values.answer_exact_match.value === 0;
+  const qualityCases = (cases.data ?? []).filter(hasQualityGap);
   const answerReviewCases = (cases.data ?? []).filter(needsAnswerReview);
-  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : filter === "answer_review" ? needsAnswerReview(x) : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
+  const shown = (cases.data ?? []).filter((x) => (filter === "all" ? true : filter === "answer_review" ? needsAnswerReview(x) : filter === "quality" ? hasQualityGap(x) : !!(x.confirmed_cause ?? x.cause)) && (!cause || (x.confirmed_cause ?? x.cause) === cause));
   const firstFail = failedCases[0];
+  const scoredRecall = s.metrics.recall;
+  const smallDev = c?.split === "dev" && (scoredRecall?.eligible ?? s.total) < 30;
+  const missingDevTypes = ["comparison", "condition", "multi_hop", "cross_document", "exception", "temporal"].filter(t => !s.by_type.some(x => x.type === t));
+  const traceCoverageCases = (cases.data ?? []).filter(x => !x.failed && x.diagnosis.verdicts.length > 0 && x.values.recall?.status === "scored");
+  const traceAllCovered = traceCoverageCases.filter(x => x.diagnosis.verdicts.every(v=>v.final_rank !== null && v.final_rank <= k)).length;
+  const countingMismatch = traceCoverageCases.filter(x=>x.values.recall.value !== null && x.values.recall.value < 1 && x.diagnosis.verdicts.every(v=>v.final_rank !== null && v.final_rank <= k));
+  const ceiling = scoredRecall?.value === 1 && s.metrics.ndcg?.value === 1;
   const tiles = ["ndcg", "recall", "answer_exact_match", "answer_char_f1", "abstention_accuracy", "faithfulness_judge"].filter((m) => s.metrics[m]);
   const base = `/projects/${pid}/evaluations/${eid}`;
 
@@ -106,12 +121,9 @@ export function EvalReportPage() {
         </Card>
       )}
 
-      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
-      {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
-      {!running && !!s.diagnostic_priorities?.length && <Card title="실패 원인별 개선 우선순위"><p className="muted">데이터·실행·필터 문제를 먼저 검토하고, 실제 실패 건수를 기준으로 정렬해요. 자동 판정은 가설이며 원인 확정 및 비용 승인은 별도예요.</p>{s.diagnostic_priorities.map((p) => <div key={p.cause} className="stack"><strong>{p.label} · {p.count}건 (확정 {p.confirmed}건)</strong><p>{p.action}{p.stages.length ? ` · 관련 단계 ${p.stages.join(", ")}` : ""}</p><div className="row wrap">{p.case_result_ids.map((id, i) => <Link key={id} to={`${base}/cases/${id}`}>근거 문항 {i + 1}</Link>)}</div></div>)}</Card>}
-      {!running && s.ended_at && <CompositePanel key={eid} pid={pid} eid={eid} metrics={s.metrics} />}
-      {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
-      {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
+      {!running && smallDev && <Notice tone="warn">DEV 검색 평가 분모가 작아요({scoredRecall?.eligible ?? s.total}문항). 유형별 표와 누락 유형을 확인하고, test를 재분할하거나 탐색에 사용하지 마세요.</Notice>}
+      {!running && c?.split === "dev" && missingDevTypes.length > 0 && <Notice tone="neutral">DEV 미포함 유형: {missingDevTypes.map(t=>QTYPE_LABEL[t]??t).join(", ")}. 프로젝트 목적에 필요한 유형만 새 DEV로 보강하세요.</Notice>}
+      {!running && c?.split === "dev" && ceiling && <Notice tone="warn">현재 DEV Recall·nDCG가 만점이에요. 더 어려운 신규 DEV 문항을 확보하기 전에는 개선 효과를 판단하기 어려워요.</Notice>}
       <div className="report">
         <div className="report__main">
           <Card emphasis>
@@ -156,6 +168,12 @@ export function EvalReportPage() {
             </div>
           </div>
 
+          <div className="quality-summary" aria-label="실행과 품질 구분">
+            <Badge tone={(s.failures.system_error?.count ?? 0) ? "err" : "ok"}>시스템 오류 {s.failures.system_error?.count ?? 0}건</Badge>
+            <Badge tone={qualityCases.length ? "warn" : "neutral"}>검색·근거 품질 검토 {qualityCases.length}건</Badge>
+            {qualityCases.length > 0 && <Button size="sm" onClick={() => { setFilter("quality"); setCause(null); document.getElementById("report-cases")?.scrollIntoView(); }}>품질 검토 문항 보기</Button>}
+          </div>
+          {traceCoverageCases.length > 0 && <Card title="실제 근거 범위 커버리지 (보조 진단)"><p>모든 근거가 상위 {k}개 청크에 포함된 문항 {traceAllCovered} / {traceCoverageCases.length}개</p><p className="field__hint">기존 Recall v1.0은 청크당 새 근거 1개를 인정해요. 여기서는 각 근거가 실제 후보 범위와 겹치는지를 독립 확인해요. 공식 점수·비교 조건은 변경하지 않아요.</p>{countingMismatch.length > 0 && <Notice tone="warn">기존 Recall은 미달이지만 모든 근거가 검색된 문항 {countingMismatch.length}개. 청크/지표 정의 차이부터 검토하세요. {countingMismatch.map(x=><Link key={x.id} to={`${base}/cases/${x.id}`}>Q-{String(x.seq).padStart(3,"0")} </Link>)}</Notice>}</Card>}
           <Card title={`질문 유형별 Recall@${k}`}>
             {s.by_type.length === 0 ? (
               <EmptyState title="아직 결과가 없어요" />
@@ -226,6 +244,7 @@ export function EvalReportPage() {
             </table>
           </Card>
 
+          <div id="report-cases" />
           <Card
             title="문항"
             actions={
@@ -237,7 +256,8 @@ export function EvalReportPage() {
                   setCause(null);
                 }}
                 options={[
-                  { value: "failed", label: `실패 ${failedCases.length}` },
+                  { value: "quality", label: `품질 검토 ${qualityCases.length}` },
+                  { value: "failed", label: `원인 분류 ${failedCases.length}` },
                   { value: "all", label: `전체 ${cases.data?.length ?? 0}` },
                   ...(s.metrics.answer_exact_match ? [{ value: "answer_review" as const, label: `답변 검토 ${answerReviewCases.length}` }] : []),
                 ]}
@@ -273,7 +293,7 @@ export function EvalReportPage() {
                           Q-{String(x.seq).padStart(3, "0")}
                         </Link>
                       </td>
-                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : needsAnswerReview(x) ? <Badge tone="warn">표현 검토</Badge> : s.external ? <Badge tone="neutral">원인 미확정</Badge> : <Badge tone="ok">통과</Badge>}</td>
+                      <td>{x.confirmed_cause ? <Badge tone="err">{s.failures[x.confirmed_cause]?.label ?? x.confirmed_cause} · 확정</Badge> : x.cause_label ? <Badge tone="warn">{x.cause_label}</Badge> : needsAnswerReview(x) ? <Badge tone="warn">표현 검토</Badge> : hasQualityGap(x) ? <Badge tone="warn">품질 검토</Badge> : s.external ? <Badge tone="neutral">원인 미확정</Badge> : <Badge tone="ok">통과</Badge>}</td>
                       <td>{x.values.recall ? (x.values.recall.status === "excluded" ? "제외" : x.values.recall.value?.toFixed(2) ?? "—") : "—"}</td>
                       {s.metrics.answer_exact_match && <td>{x.values.answer_exact_match?.status === "scored" ? (x.values.answer_exact_match.value === 1 ? "일치" : "불일치") : x.values.answer_exact_match?.status === "failed" ? "실행 실패" : "—"}</td>}
                       <td className="muted">{x.answer_status ?? "—"}</td>
@@ -288,7 +308,7 @@ export function EvalReportPage() {
         <aside className="report__side">
           <Card title="실패 원인 분류">
             {failures.length === 0 ? (
-              <p className="muted">분류된 실패가 없어요.</p>
+              <p className="muted">분류된 원인이 없어요. 근거 일부 누락·순위 저하 등 품질 검토는 문항 탭에서 별도로 확인하세요.</p>
             ) : (
               <ul className="cause-list">
                 {failures.map(([key, v]) => (
@@ -332,6 +352,14 @@ export function EvalReportPage() {
           </Card>
         </aside>
       </div>
+      {!running && s.ended_at && <details className="report-controls" open><summary>개선 실험 · 추가 채점 · 회귀 비교</summary>
+      {!running && s.ended_at && !s.external && c?.split === "dev" && <RepeatAndImprove key={eid} pid={pid} eid={eid} target={c.target} mode={c.mode} />}
+      {!running && s.ended_at && s.external && c?.split === "dev" && <Card title="외부 RAG 개선 및 재평가"><p>실패 문항의 실제 응답과 근거를 확인하고 외부 코드에서 수정하세요. 내부 trace가 없는 원인은 가설로만 다뤄요. 기존 문항·K·지표를 유지하여 수정본을 연결할 수 있어요.</p><Link className="btn btn--secondary" to={`/projects/${pid}/connections?repeat=${eid}`}>수정한 외부 RAG 동일 DEV 평가</Link></Card>}
+      {!running && !!s.diagnostic_priorities?.length && <Card title="실패 원인별 개선 우선순위"><p className="muted">데이터·실행·필터 문제를 먼저 검토하고, 실제 실패 건수를 기준으로 정렬해요. 자동 판정은 가설이며 원인 확정 및 비용 승인은 별도예요.</p>{s.diagnostic_priorities.map((p) => <div key={p.cause} className="stack"><strong>{p.label} · {p.count}건 (확정 {p.confirmed}건)</strong><p>{p.action}{p.stages.length ? ` · 관련 단계 ${p.stages.join(", ")}` : ""}</p><div className="row wrap">{p.case_result_ids.map((id, i) => <Link key={id} to={`${base}/cases/${id}`}>근거 문항 {i + 1}</Link>)}</div></div>)}</Card>}
+      {!running && s.ended_at && <CompositePanel key={eid} pid={pid} eid={eid} metrics={s.metrics} />}
+      {!running && s.ended_at && <RubricPanel pid={pid} eid={eid} />}
+      {!running && s.ended_at && <RegressionPanel pid={pid} eid={eid} comparable={s.comparable_with} />}
+      </details>}
     </div>
   );
 }
