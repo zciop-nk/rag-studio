@@ -627,7 +627,7 @@ legend {
 
 .drawer {
   position: fixed;
-  z-index: 101;
+  z-index: var(--layer-dialog);
   top: 0;
   right: 0;
   bottom: 0;
@@ -1033,7 +1033,7 @@ legend {
 .command-item:hover, .command-item.is-active { background: var(--color-accent-soft); border-color: var(--color-line); }
 
 /* STEP15: 키보드 접근, 좁은 데스크톱 작업영역, 다크 그래프. */
-.skip-link { position: fixed; top: var(--space-2); left: var(--space-2); z-index: 130; transform: translateY(-200%); padding: var(--space-2) var(--space-3); background: var(--color-surface); color: var(--color-accent); }
+.skip-link { position: fixed; top: var(--space-2); left: var(--space-2); z-index: var(--layer-skip); transform: translateY(-200%); padding: var(--space-2) var(--space-3); background: var(--color-surface); color: var(--color-accent); }
 .skip-link:focus { transform: none; }
 .nav__item.is-active { border-radius: 0; box-shadow: inset 3px 0 0 var(--color-accent); }
 .table tr.is-selected:hover td { background: var(--color-accent-soft); }
@@ -1058,3 +1058,10 @@ legend {
 
 .ds-summary + .notice { margin-top: var(--space-3); }
 .card__actions .field { margin-bottom: 0; }
+
+/* Prevent arbitrary per-page spacing overrides; preserve existing desktop IA. */
+.grid-2 > *, .grid-3 > *, .grid-cols-2 > *, .split > * { min-width: 0; }
+.page__head > * { min-width: 0; }
+.action-bar > * { min-width: 0; }
+.action-bar .field { flex: 1 1 auto; }
+.row > .field { min-width: 0; }

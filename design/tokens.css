@@ -63,6 +63,14 @@
   --topbar-h: 48px;
   --font-sans: 'Pretendard Variable', 'Pretendard', 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif;
   --font-mono: 'JetBrains Mono', Consolas, monospace;
+  --shadow-popover: 0 8px 24px #15181C26;
+  --control-icon: 16px;
+  --control-choice: 16px;
+  --layer-overlay: 100;
+  --layer-dialog: 101;
+  --layer-menu: 110;
+  --layer-toast: 120;
+  --layer-skip: 130;
   --focus-ring: 0 0 0 3px var(--color-accent-soft);
 }
 html { font-family: var(--font-sans); font-size: var(--fs-body); line-height: var(--lh-body); word-break: keep-all; overflow-wrap: anywhere; font-feature-settings: 'tnum' 1; scrollbar-gutter: stable; }
@@ -73,6 +81,7 @@ button, .chip, [role=tab] { white-space: nowrap; }
 /* STEP15: 동일 역할 토큰, 다크 값. 근거는 낮은 휘도 + 밑줄. */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --shadow-popover: 0 8px 24px #00000066;
   --color-bg: #111318;
   --color-surface: #1B1E25;
   --color-surface-2: #252932;
