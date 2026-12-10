@@ -1,0 +1,52 @@
+"""Fixed public HotpotQA comparison of explicit references and opt-in bridge terms."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from studio_generalization import write
+from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows
+
+from rag_studio.domain.schemas import PipelineSpec
+from rag_studio.runtime import engine
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cache", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+    rows, digest = read_rows(args.cache)
+    args.out.mkdir(parents=True, exist_ok=True)
+    reports = []
+    for offset in (0, 64):
+        corpus, cases = inputs(rows[offset : offset + 64])
+        baseline = graph("multihop")
+        raw = baseline.model_dump(mode="json")
+        next(n for n in raw["nodes"] if n["id"] == "bm")["params"]["bridge_terms"] = True
+        candidate = PipelineSpec.model_validate(raw)
+        art = engine.build_offline(baseline, corpus)
+        old = [evaluate_one(baseline, art, case, qid) for qid, case in cases.items()]
+        new = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        assert [d["id"] for d in old] == [d["id"] for d in new]
+        metrics = ("recall5", "all5", "ndcg5")
+        row = {
+            "offset": offset,
+            "questions": len(cases),
+            "documents": len(corpus),
+            "baseline": aggregate(old),
+            "bridge": aggregate(new),
+            "worsened": {m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
+            "improved": {m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
+            "automatic_promotion": False,
+        }
+        reports.append(row)
+        write(args.out / f"details-{offset}.json", {"baseline": old, "bridge": new})
+        print(json.dumps(row), flush=True)
+    write(args.out / "summary.json", {"sha256": digest, "reports": reports, "automatic_promotion": False})
+
+
+if __name__ == "__main__":
+    main()
