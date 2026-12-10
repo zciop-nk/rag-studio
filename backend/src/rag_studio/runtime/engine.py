@@ -243,7 +243,9 @@ def run_online(
             results[nid] = multi(qs, dated_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
             # Inspect all eligible revisions, not just the truncated top-k.
-            overlaps = reasoning.conflicts([revisions[cid] for cid in kept] if not unresolved else [], p.validity, period)
+            overlaps = reasoning.conflicts(
+                [revisions[cid] for cid in kept] if not unresolved else [], p.validity, period
+            )
             notes.append(
                 {
                     "kind": "temporal",
