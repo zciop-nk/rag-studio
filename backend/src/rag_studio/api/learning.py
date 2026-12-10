@@ -11,13 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import parsers
-from ..application import budget, final_test, learning, pipelines, sources
+from ..application import budget, final_test, learning, pipelines, snapshots, sources
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import topic_advisor
 from ..runtime.assessment_plan import AssessmentInput, build_plan
 from ..storage.files import FileStore
-from ..storage.models_data import IndexRow, PipelineVersion
+from ..storage.models_data import Document, DocumentRevision, IndexRow, PipelineVersion
 from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["learning"])
@@ -83,30 +83,69 @@ def extract_assessment(pid: str, s: DB, file: Annotated[UploadFile, File()]) -> 
 
 
 @router.get("/projects/{pid}/source-ideas")
-def source_ideas(pid: str, s: DB, fs: FS) -> dict[str, Any]:
+def source_ideas(pid: str, s: DB, fs: FS, snapshot_id: str | None = None) -> dict[str, Any]:
     get_project(s, pid)
     if fs is None:
         raise DomainError("STORAGE_NOT_CONFIGURED", "파일 저장소가 연결되지 않았어요", status_code=503)
     docs = sources.list_documents(s, pid)
-    ready = [d for d in docs if d["status"] == "parsed" and d["current_revision"]]
+    if snapshot_id is not None:
+        snap = snapshots.get_snapshot(s, pid, snapshot_id)
+        rows = s.execute(
+            select(Document, DocumentRevision)
+            .join(DocumentRevision, DocumentRevision.document_id == Document.id)
+            .where(Document.project_id == pid, DocumentRevision.project_id == pid)
+            .where(DocumentRevision.id.in_(snap.revision_ids))
+            .order_by(Document.created_at, Document.id, DocumentRevision.seq)
+        ).all()
+        ready = [
+            {"id": doc.id, "name": doc.name, "current_revision": sources.revision_out(rev)}
+            for doc, rev in rows
+        ]
+        excluded = len(snap.excluded)
+    else:
+        ready = [d for d in docs if d["status"] == "parsed" and d["current_revision"]]
+        excluded = len(docs) - len(ready)
     sampled = []
-    for doc in ready[:20]:
+    sampled_revisions: set[str] = set()
+    total_chars = sum(d["current_revision"]["char_count"] or 0 for d in ready)
+    for doc in ready:
+        if len(sampled_revisions) >= 60:
+            break
         rev = doc["current_revision"]
         if rev["char_count"] is None or rev["char_count"] > 1_000_000:
             continue
-        text = sources.read_text(fs, pid, rev["id"])[:8000]
-        if text.strip():
-            sampled.append({"document_id": doc["id"], "revision_id": rev["id"], "name": doc["name"], "text": text})
+        text = sources.read_text(fs, pid, rev["id"])
+        width = 4000
+        offsets = [0] if len(text) <= width * 3 else [0, (len(text) - width) // 2, len(text) - width]
+        if len(text) <= width * 3:
+            width = len(text)
+        for offset in offsets:
+            part = text[offset : offset + width]
+            if part.strip():
+                sampled.append(
+                    {
+                        "document_id": doc["id"],
+                        "revision_id": rev["id"],
+                        "name": doc["name"],
+                        "text": part,
+                        "offset": offset,
+                    }
+                )
+                sampled_revisions.add(rev["id"])
     return {
         "data": {
             "ideas": topic_advisor.suggest(sampled),
-            "ready_documents": len(ready),
-            "sampled_documents": len(sampled),
+            "snapshot_id": snapshot_id,
+            "ready_documents": len({d["id"] for d in ready}),
+            "ready_revisions": len(ready),
+            "sampled_documents": len({d["document_id"] for d in sampled}),
+            "sampled_revisions": len(sampled_revisions),
             "sampled_chars": sum(len(d["text"]) for d in sampled),
-            "table_documents": sum(d["current_revision"]["kind"] in ("csv", "xlsx") for d in ready),
-            "unready_documents": len(docs) - len(ready),
+            "total_chars": total_chars,
+            "table_documents": len({d["id"] for d in ready if d["current_revision"]["kind"] in ("csv", "xlsx")}),
+            "unready_documents": excluded,
             "external_calls": 0,
-            "method": "local_keyword_sample_v1",
+            "method": "local_keyword_sample_v2",
         }
     }
 

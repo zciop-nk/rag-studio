@@ -7,7 +7,7 @@ import { Button, Card, Notice, SelectField, Spinner } from "../../components/ui"
 import { Modal } from "../../components/Modal";
 import type { Spec } from "../builder/types";
 
-interface SourceIdeas { sampled_documents: number; ready_documents: number; unready_documents: number; table_documents: number; ideas: { task: string; title: string; purpose: string; example_question: string; evidence: { revision_id: string; name: string; excerpt: string }[] }[] }
+interface SourceIdeas { snapshot_id: string | null; sampled_chars: number; total_chars: number; sampled_revisions: number; ready_revisions: number; sampled_documents: number; ready_documents: number; unready_documents: number; table_documents: number; ideas: { task: string; title: string; purpose: string; example_question: string; evidence: { revision_id: string; name: string; excerpt: string }[] }[] }
 
 interface Concept {
   key: string;
@@ -129,7 +129,6 @@ interface Recommendation {
 
 export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { pid: string; open: boolean; onClose: () => void; onApply: (spec: Spec) => void; dirty: boolean }) {
   const nav = useNavigate();
-  const ideas = useQuery({ queryKey: ["source-ideas", pid], enabled: open, queryFn: () => api.get<SourceIdeas>(`/projects/${pid}/source-ideas`) });
   const [profile, setProfile] = useState<Profile>("unknown");
   const [purpose, setPurpose] = useState("");
   const [task, setTask] = useState("auto");
@@ -169,6 +168,8 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
     queryFn: () => api.post<AssessmentPlan>(`/projects/${pid}/assessment:plan`, brief.assessment),
   });
   const r = rec.data;
+  const ideaSnapshot = r?.stats.snapshot_id;
+  const ideas = useQuery({ queryKey: ["source-ideas", pid, ideaSnapshot], enabled: open && !!ideaSnapshot, queryFn: () => api.get<SourceIdeas>(`/projects/${pid}/source-ideas?snapshot_id=${encodeURIComponent(ideaSnapshot ?? "")}`) });
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
   const preparationKey = JSON.stringify([pid, selected?.id, r?.stats.snapshot_id, profile, brief, answerMode, ollamaModel.trim()]);
   const prepared = buildPreparation?.key === preparationKey ? buildPreparation.result : null;
@@ -190,17 +191,17 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   </>}>
     <div className="learning-stack">
       <Card title="이 자료로 만들 수 있는 것">
-        {ideas.isLoading ? <Spinner label="자료를 살펴보는 중" /> : ideas.isError ? <Notice tone="warn">{errorMessage(ideas.error)} <Button size="sm" onClick={() => void ideas.refetch()}>다시 시도</Button></Notice> : ideas.data && <>
-          <p className="muted">읽은 자료 {ideas.data.sampled_documents}/{ideas.data.ready_documents}개 · 외부 API 호출 없음 · 추천은 검증 전 가설이에요.</p>
+        {!ideaSnapshot ? <p className="muted">검색에 사용할 자료를 준비하면 추천을 보여 드려요.</p> : ideas.isLoading ? <Spinner label="자료를 살펴보는 중" /> : ideas.isError ? <Notice tone="warn">{errorMessage(ideas.error)} <Button size="sm" onClick={() => void ideas.refetch()}>다시 시도</Button></Notice> : ideas.data && <>
+          <p className="muted">검색에 사용할 자료 {ideas.data.sampled_documents}/{ideas.data.ready_documents}개 · 분석 문자 {ideas.data.sampled_chars.toLocaleString("ko-KR")}/{ideas.data.total_chars.toLocaleString("ko-KR")} · 외부 API 호출 없음 · 추천은 검증 전 가설이에요.</p>
           {ideas.data.unready_documents > 0 && <Notice tone="warn">아직 읽지 못한 자료 {ideas.data.unready_documents}개는 추천에 포함하지 않았어요.</Notice>}
           {ideas.data.table_documents > 0 && <Notice>표 자료가 있어요. 수치 집계는 직접 계산을 활용하고 검색 답변과 별도로 확인하세요.</Notice>}
           {ideas.data.ideas.length === 0 && <p>추천할 텍스트가 부족해요. 아래에서 목적을 직접 입력할 수 있어요.</p>}
           {ideas.data.ideas.map(idea => <Card key={idea.task} title={idea.title}>
             <p>{idea.purpose}</p><p className="muted">예상 질문: {idea.example_question}</p>
             <details><summary>추천에 사용한 원문</summary>{idea.evidence.map(e => <p key={e.revision_id}><strong>{e.name}</strong> · {e.excerpt}</p>)}</details>
-            <Button disabled={persist.isPending || create.isPending || extract.isPending || rec.isFetching} onClick={() => { persist.mutate({ purpose: idea.purpose, task: idea.task, priority, assessment }); }}>이 목적 사용하기</Button>
+            <Button disabled={ideas.data?.snapshot_id !== ideaSnapshot || persist.isPending || create.isPending || extract.isPending || rec.isFetching} onClick={() => { persist.mutate({ purpose: idea.purpose, task: idea.task, priority, assessment }); }}>이 목적 사용하기</Button>
           </Card>)}
-          <p className="field__hint">자료 일부의 실제 문구를 바탕으로 한 추천이에요. 선택하면 목적을 분석하고 구성 추천에 반영해요.</p>
+          <p className="field__hint">선택한 스냅샷의 처음·중간·끝 표본을 분석해요. 최대 60개 리비전, 100만 자 초과 리비전은 제외해요. 전체 내용 분석이나 품질 보장은 아니에요.</p>
         </>}
       </Card>
       <Card title="프로젝트 목적">

@@ -40,7 +40,10 @@ def suggest(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ideas: list[dict[str, Any]] = []
     for task, title, purpose, signals, question in RULES:
         evidence = []
+        seen: set[str] = set()
         for doc in documents:
+            if doc["revision_id"] in seen:
+                continue
             text = doc["text"]
             folded = text.casefold()
             match = next((signal for signal in signals if signal in folded), None)
@@ -51,13 +54,15 @@ def suggest(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if pos < 0:
                 continue
             start, end = max(0, pos - 60), min(len(text), pos + len(match) + 100)
+            offset = doc.get("offset", 0)
+            seen.add(doc["revision_id"])
             evidence.append(
                 {
                     "document_id": doc["document_id"],
                     "revision_id": doc["revision_id"],
                     "name": doc["name"],
-                    "char_start": start,
-                    "char_end": end,
+                    "char_start": offset + start,
+                    "char_end": offset + end,
                     "excerpt": text[start:end],
                     "signal": match,
                 }
@@ -90,8 +95,8 @@ def suggest(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "document_id": doc["document_id"],
                         "revision_id": doc["revision_id"],
                         "name": doc["name"],
-                        "char_start": 0,
-                        "char_end": len(excerpt),
+                        "char_start": doc.get("offset", 0),
+                        "char_end": doc.get("offset", 0) + len(excerpt),
                         "excerpt": excerpt,
                         "signal": None,
                     }
