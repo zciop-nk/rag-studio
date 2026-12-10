@@ -30,13 +30,15 @@ def download(path: str, cache: Path) -> Path:
 def run(cache: Path) -> dict[str, Any]:
     manifest = download("manifest.jsonl", cache)
     rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
-    eligible = [
-        r for r in rows if r["slice"] == "gwanbo_table" and r["truth"].get("type") == "page_text"
-    ]
+    eligible = [r for r in rows if r["slice"] == "gwanbo_table" and r["truth"].get("type") == "page_text"]
     selected = sorted(eligible, key=lambda r: hashlib.sha256(("rs-ocr-v1:" + r["id"]).encode()).hexdigest())[:SAMPLE]
     if len(selected) != SAMPLE:
         raise ValueError("not enough public official-gazette page_text samples")
-    profiles = {"text_layer": {}, "docling_default": {"ocr": True}, "korean": {"ocr": True, "ocr_profile": "ko-tesseract"}}
+    profiles = {
+        "text_layer": {},
+        "docling_default": {"ocr": True},
+        "korean": {"ocr": True, "ocr_profile": "ko-tesseract"},
+    }
     samples: dict[str, list[dict[str, Any]]] = {profile: [] for profile in profiles}
     details = []
     for row in selected:

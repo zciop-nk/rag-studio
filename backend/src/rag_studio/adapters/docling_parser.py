@@ -49,7 +49,9 @@ def parse_pdf_docling(data: bytes, *, profile: str = "default") -> ParseResult:
                 from docling.document_converter import PdfFormatOption  # type: ignore[import-not-found]
 
                 options = PdfPipelineOptions(ocr_options=TesseractCliOcrOptions(lang=["kor", "eng"]))
-                converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+                converter = DocumentConverter(
+                    format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+                )
             else:
                 converter = DocumentConverter()
             doc = converter.convert(str(path)).document
