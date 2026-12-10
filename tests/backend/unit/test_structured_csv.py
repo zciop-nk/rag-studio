@@ -75,7 +75,13 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
             reports = []
             for quality in (None, "5", "6", "8"):
                 rows = [(i, row) for i, row in enumerate(expected, 2) if quality is None or row["quality"] == quality]
-                for op, col in (("count", None), ("sum", "quality"), ("min", "alcohol"), ("max", "alcohol"), ("avg", "alcohol")):
+                for op, col in (
+                    ("count", None),
+                    ("sum", "quality"),
+                    ("min", "alcohol"),
+                    ("max", "alcohol"),
+                    ("avg", "alcohol"),
+                ):
                     filters = [{"column": "quality", "value": quality}] if quality is not None else []
                     request = {"operation": op, "column": col, "filters": filters}
                     response = client.post(endpoint + ":query", json=request)
