@@ -204,7 +204,7 @@ export interface Revision {
   seq: number;
   sha256: string;
   size: number;
-  kind: "pdf" | "docx" | "txt" | "md" | "csv" | "json" | "xlsx";
+  kind: "pdf" | "docx" | "txt" | "md" | "csv" | "json" | "xlsx" | "png" | "jpg" | "jpeg";
   parse_status: ParseStatus;
   parse_error: { code: string; message: string; pages?: number[] } | null;
   parser: string | null;

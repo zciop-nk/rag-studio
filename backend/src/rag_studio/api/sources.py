@@ -275,6 +275,9 @@ async def events(job_id: str, request: Request, after: int = 0, stream: bool = F
 
 MEDIA = {
     "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
     "txt": "text/plain; charset=utf-8",
     "md": "text/markdown; charset=utf-8",
     "csv": "text/csv; charset=utf-8",
