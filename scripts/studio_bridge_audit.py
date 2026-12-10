@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from studio_generalization import write
-from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows
+from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows, validate_gold
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
@@ -24,7 +24,11 @@ def main() -> None:
     reports = []
     offsets = (192, 256, 320) if args.fresh else (0, 64, 128)
     for offset in offsets:
-        corpus, cases = inputs(rows[offset : offset + 64])
+        sampled = rows[offset : offset + 64]
+        eligible, issues = validate_gold(sampled, sentence_level=False)
+        if not eligible:
+            raise ValueError("no valid document judgments in fixed cohort")
+        corpus, cases = inputs(eligible, document_gold_only=True)
         baseline = graph("multihop")
         raw = baseline.model_dump(mode="json")
         next(n for n in raw["nodes"] if n["id"] == "bm")["params"]["bridge_terms"] = True
@@ -38,6 +42,9 @@ def main() -> None:
         row = {
             "offset": offset,
             "questions": len(cases),
+            "sampled_questions": len(sampled),
+            "annotation_issues": issues,
+            "excluded_questions": len(sampled) - len(eligible),
             "documents": len(corpus),
             "baseline": aggregate(old),
             "bridge": aggregate(new),

@@ -11,7 +11,7 @@ from statistics import mean
 
 from studio_generalization import write
 from studio_generation_diagnostics import BASE, run_model, score
-from studio_hotpot_audit import graph, read_rows
+from studio_hotpot_audit import graph, read_rows, validate_gold
 
 from rag_studio.application.query import _precise_evidence as _evidence
 from rag_studio.domain.schemas import PipelineSpec
@@ -30,7 +30,11 @@ def main() -> None:
         raise ValueError("invalid audit slice")
     corpus = {}
     cases = {}
-    for row in rows[args.offset : args.offset + 12]:
+    sampled = rows[args.offset : args.offset + 12]
+    eligible, issues = validate_gold(sampled, sentence_level=True)
+    if not eligible:
+        raise ValueError("no valid sentence judgments in fixed cohort")
+    for row in eligible:
         by_title = {}
         for title, sentences in zip(row["context"]["title"], row["context"]["sentences"], strict=True):
             rev = hashlib.sha256(json.dumps([title, sentences], ensure_ascii=False).encode()).hexdigest()
@@ -142,6 +146,9 @@ def main() -> None:
     report = {
         "data_sha256": digest,
         "questions": len(cases),
+        "sampled_questions": len(sampled),
+        "annotation_issues": issues,
+        "excluded_questions": len(sampled) - len(eligible),
         "chunks": len(corpus),
         "model": config.model,
         "summary": summary,
