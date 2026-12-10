@@ -133,3 +133,21 @@ test("CSV 자료 직접 계산과 원문 레코드 추적", async ({ page }) => 
   await page.getByLabel("계산 방식", { exact: true }).selectOption("count");
   await expect(page.getByText("0.3", { exact: true })).toHaveCount(0);
 });
+
+
+test("공통 자료 입력 컨트롤의 토큰 크기 및 가로 넘침", async ({ page }) => {
+  const response = await page.request.post("/api/v1/projects", { data: { name: "Design foundation audit" } });
+  const id = (await response.json()).data.id;
+  await page.goto(`/projects/${id}/sources`);
+  await expect(page.getByLabel("청킹 방식")).toBeVisible();
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 });
+    const result = await page.getByLabel("청킹 방식").evaluate((el) => ({
+      actual: getComputedStyle(el).height,
+      expected: getComputedStyle(el).getPropertyValue("--control").trim(),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    }));
+    expect(result.actual).toBe(result.expected);
+    expect(result.overflow).toBeLessThanOrEqual(0);
+  }
+});

@@ -67,6 +67,8 @@ def check_revision(s: Session, rev: DocumentRevision, text: str) -> None:
             f"텍스트 층이 없는 쪽이 {len(pages)}개 있어요 — OCR로 다시 읽어야 검색할 수 있어요",
             {"pages": pages},
         )
+    for warning in err.get("warnings", []):
+        _issue(s, rev, "parse_warning", "warn", warning["message"], {"code": warning["code"]})
     if rev.parse_status == "parsed" and len(text.strip()) < 30:
         _issue(s, rev, "too_short", "warn", f"추출된 글자가 {len(text.strip())}자뿐이에요 — 원문을 확인하세요")
     bad = text.count("�")
