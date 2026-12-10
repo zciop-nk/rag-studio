@@ -19,6 +19,7 @@ def main() -> None:
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     rows, digest = read_rows(args.cache)
+    args.out.mkdir(parents=True, exist_ok=True)
     reports = []
     for offset in (0, 64):
         corpus, cases = inputs(rows[offset : offset + 64])
