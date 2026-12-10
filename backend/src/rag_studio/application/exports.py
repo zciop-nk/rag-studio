@@ -27,8 +27,8 @@ from .. import secret_patterns
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime import answer_evidence, artifacts, engine, generate
-from ..runtime.nodes import params_of
 from ..runtime.cross_encoder import CrossEncoder
+from ..runtime.nodes import params_of
 from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import Chunk, EvalCaseRow, ExportRow, IndexRow, PipelineVersion, Snapshot
 from . import final_test, jobs, pipelines
@@ -403,7 +403,8 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
     _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
-    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled).encode("utf-8"))
+    readme = _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled)
+    _write(root, "README.md", readme.encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
     hashes = {
@@ -588,9 +589,19 @@ def _dockerfile(cross: bool = False) -> str:
 
 
 def _readme(
-    title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool, cross: bool = False,
+    title: str,
+    seq: int,
+    config_hash: str,
+    x: ExportRow,
+    include_text: bool,
+    cross: bool = False,
     answer_enabled: bool = False,
 ) -> str:
+    answer_note = (
+        "추출형 답변: POST /answer (question, history). 답변·기권·인용 청크 ID 검증. 외부 API 호출 없음."
+        if answer_enabled
+        else "이 패키지는 검색 전용이며 /answer는 지원하지 않아요."
+    )
     return f"""# {title}
 
 RAG Studio에서 평가한 구성(v{seq}, 구성 해시 `{config_hash[:16]}`)을 RAG Studio 없이 실행하는 검색 서버예요.
@@ -630,6 +641,6 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - `fixtures/expected.json`: Studio에서 같은 질문으로 낸 검색 순위(독립 실행 검증의 기준)
 - Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
   원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
-- {"추출형 답변: POST /answer (question, history). 답변·기권·인용 청크 ID 검증. 외부 API 호출 없음." if answer_enabled else "이 패키지는 검색 전용이며 /answer는 지원하지 않아요."}
+- {answer_note}
 - LLM 생성, 유료 API, 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요.
 """
