@@ -96,3 +96,14 @@ def test_no_time_preserves_original_search():
     before, _, _ = engine.run_online(old, art, "Federal minimum wage")
     after, _, _ = engine.run_online(new, art, "Federal minimum wage")
     assert before == after
+
+
+def test_large_temporal_conflict_check_is_explicitly_skipped():
+    records = [engine.ChunkRecord(f"r{i}", "Federal minimum wage", {"revision_id": f"r{i}"}) for i in range(257)]
+    validity = {r.id: {"effective_from": "2000-01-01", "subject": "federal minimum wage"} for r in records}
+    pipeline = spec("pre", validity)
+    art = engine.build_offline(pipeline, records)
+    hits, _, notes = engine.run_online(pipeline, art, "Federal minimum wage today")
+    note = next(n for n in notes if n["kind"] == "temporal")
+    assert len(hits) == 1 and note["eligible"] == 257
+    assert note["conflict_check_skipped"] is True and note["conflict_eligible_revisions"] == 257
