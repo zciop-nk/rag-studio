@@ -22,11 +22,14 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--offset", type=int, default=48)
     args = p.parse_args()
     rows, digest = read_rows(args.cache)
+    if args.offset < 0 or args.offset + 12 > len(rows):
+        raise ValueError("invalid audit slice")
     corpus = {}
     cases = {}
-    for row in rows[48:60]:
+    for row in rows[args.offset : args.offset + 12]:
         by_title = {}
         for title, sentences in zip(row["context"]["title"], row["context"]["sentences"], strict=True):
             rev = hashlib.sha256(json.dumps([title, sentences], ensure_ascii=False).encode()).hexdigest()
@@ -51,22 +54,28 @@ def main() -> None:
     config = llm.ProviderConfig("ollama", BASE, "qwen2.5:1.5b", timeout=120)
     assert not config.paid
     details = []
-    values = {"legacy": {}, "precise": {}}
+    values = {"legacy": {}, "precise": {}, "grouped": {}}
     for qid, case in cases.items():
         hits, _, notes = engine.run_online(spec, art, case["question"])
         ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
-        legacy = [
-            generate.EvidenceItem(
-                h.chunk_id, "\n".join(art.corpus[c].text for c in ctx.get(h.chunk_id, [h.chunk_id]))
-            )
-            for h in hits[:5]
-        ]
+        legacy = []
+        for hit in hits[:5]:
+            text = "\n".join(art.corpus[c].text for c in ctx.get(hit.chunk_id, [hit.chunk_id]))
+            legacy.append(generate.EvidenceItem(hit.chunk_id, text))
         precise = _evidence(hits, art, notes, 5, spec)
         assert len({e.chunk_id for e in precise}) == len(precise)
         assert all(e.text == art.corpus[e.chunk_id].text for e in precise)
         actual_ids = {c for h in hits[:5] for c in ctx.get(h.chunk_id, [h.chunk_id])}
         assert {e.chunk_id for e in precise} == actual_ids
-        for profile, evidence in (("legacy", legacy), ("precise", precise)):
+        # Only reorder already validated spans. Preserve adjacency without merging source IDs.
+        by_id = {item.chunk_id: item for item in precise}
+        ordered = list(dict.fromkeys(cid for hit in hits[:5] for cid in ctx.get(hit.chunk_id, [hit.chunk_id])))
+        grouped = [by_id[cid] for cid in ordered if cid in by_id]
+        seen = {item.chunk_id for item in grouped}
+        grouped.extend(item for item in precise if item.chunk_id not in seen)
+        assert {item.chunk_id for item in grouped} == set(by_id)
+        assert len(grouped) == len(precise)
+        for profile, evidence in (("legacy", legacy), ("precise", precise), ("grouped", grouped)):
             start = time.perf_counter()
             result, _, tin, tout = run_model(config, case["question"], evidence, "grounded")
             assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
@@ -100,23 +109,26 @@ def main() -> None:
         }
         for profile in values
     }
-    gate = improvement_guard.compare(
-        values["legacy"], values["precise"], list(cases), ["em", "f1", "citation_precision", "citation_recall"]
-    )
+    metrics = ["em", "f1", "citation_precision", "citation_recall"]
+    gates = {
+        profile: improvement_guard.compare(values["legacy"], values[profile], list(cases), metrics)
+        for profile in ("precise", "grouped")
+    }
     report = {
         "data_sha256": digest,
         "questions": len(cases),
         "chunks": len(corpus),
         "model": config.model,
         "summary": summary,
-        "gate": gate,
+        "gates": gates,
+        "offset": args.offset,
         "details": details,
         "production_activation": False,
         "scope": "sentence-level HotpotQA public validation; actual local model; not official QA score",
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
-    print(json.dumps({k: v for k, v in report.items() if k not in ("details", "gate")}), flush=True)
+    print(json.dumps({k: v for k, v in report.items() if k not in ("details", "gates")}), flush=True)
 
 
 if __name__ == "__main__":
