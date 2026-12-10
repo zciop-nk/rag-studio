@@ -319,3 +319,66 @@ def test_saved_brief_and_recommendation_k_contract(client: TestClient, app):
                 assert node["params"]["k"] >= 50
             if node["type"] in ("fuse.rrf", "rerank.lexical"):
                 assert node["params"]["top"] >= 50
+
+
+def test_source_ideas_grounded_and_project_isolated(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "Source ideas"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    other = client.post("/api/v1/projects", json={"name": "Empty project"}).json()["data"]["id"]
+    assert client.get(f"{base}/source-ideas").json()["data"]["ideas"] == []
+    raw = "프린터 매뉴얼. 오류 코드 E42가 발생하면 전원을 확인하세요.".encode()
+    assert client.post(f"{base}/sources", files=[("files", ("manual.txt", raw))]).is_success
+    drain(app)
+    report = client.get(f"{base}/source-ideas").json()["data"]
+    assert report["external_calls"] == 0 and report["sampled_documents"] == 1
+    assert report["ideas"][0]["task"] == "technical"
+    for idea in report["ideas"]:
+        for evidence in idea["evidence"]:
+            assert raw.decode()[evidence["char_start"] : evidence["char_end"]] == evidence["excerpt"]
+    assert client.get(f"/api/v1/projects/{other}/source-ideas").json()["data"]["ideas"] == []
+    assert client.get(f"{base}/source-ideas").json()["data"] == report
+
+
+def test_first_build_requires_ready_index_and_preserves_existing_versions(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    snap = client.get(f"{base}/snapshots").json()["data"][0]["id"]
+    request = {"snapshot_id": snap, "candidate_id": "balanced"}
+    assert client.post(f"{base}/first-build", json=request | {"phase": "finish"}).status_code == 409
+    result = client.post(f"{base}/first-build", json=request).json()["data"]
+    assert result["status"] == "building"
+    assert client.post(f"{base}/first-build", json=request).json()["data"]["job_id"] == result["job_id"]
+    assert client.get(f"{base}/pipelines/default/draft").json()["data"]["active_version_id"] is None
+    drain(app)
+    result = client.post(f"{base}/first-build", json=request | {"phase": "finish"}).json()["data"]
+    assert result["status"] == "active"
+    draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
+    assert draft["active_version_id"] == result["version_id"]
+    assert any(node["type"] == "answer.extractive" for node in draft["spec"]["nodes"])
+    assert client.post(f"{base}/first-build", json=request).status_code == 409
+    query = client.post(f"{base}/query", json={"question": "연차는 며칠인가요?", "mode": "answer"})
+    assert query.is_success, query.text
+
+
+def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "Snapshot ideas"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    raw = ("neutral material " * 850 + "manual error code E42").encode()
+    assert client.post(f"{base}/sources", files=[("files", ("original.txt", raw))]).is_success
+    drain(app)
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    snap = client.get(f"{base}/snapshots").json()["data"][0]
+    assert client.post(f"{base}/sources", files=[("files", ("new.txt", b"policy effective date"))]).is_success
+    drain(app)
+    report = client.get(f"{base}/source-ideas", params={"snapshot_id": snap["id"]}).json()["data"]
+    assert report["snapshot_id"] == snap["id"] and report["ready_documents"] == 1
+    assert report["sampled_chars"] < report["total_chars"]
+    technical = next(i for i in report["ideas"] if i["task"] == "technical")
+    for e in technical["evidence"]:
+        assert e["revision_id"] in snap["revision_ids"]
+        assert raw.decode()[e["char_start"] : e["char_end"]] == e["excerpt"]
+        assert e["char_start"] > 8000
+    assert all(i["task"] != "temporal" for i in report["ideas"])
+    other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{other}/source-ideas", params={"snapshot_id": snap["id"]}).status_code == 404

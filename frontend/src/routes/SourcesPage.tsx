@@ -32,6 +32,7 @@ export function SourcesPage() {
   const [chunkMethod, setChunkMethod] = useState("paragraph");
   const [suggest, setSuggest] = useState(true);
   const [snapshotJob, setSnapshotJob] = useState<string | null>(null);
+  const [guided, setGuided] = useState(false);
 
   const docs = useQuery({
     queryKey: ["sources", pid],
@@ -46,6 +47,7 @@ export function SourcesPage() {
   const snapshots = useQuery({ queryKey: ["snapshots", pid], queryFn: () => api.get<SnapshotInfo[]>(`/projects/${pid}/snapshots`) });
   const snapshotProgress = useQuery({ queryKey: ["snapshot-progress", pid, snapshotJob], enabled: !!snapshotJob, queryFn: () => api.get<{ status: string }>(`/jobs/${snapshotJob}`), refetchInterval: (q) => q.state.data && !["queued", "running"].includes(q.state.data.status) ? false : 800 });
   useEffect(() => { if (snapshotProgress.data?.status === "succeeded") void qc.invalidateQueries({ queryKey: ["snapshots", pid] }); }, [snapshotProgress.data?.status, qc, pid]);
+  useEffect(() => { if (guided && snapshotProgress.data?.status === "succeeded") { void qc.invalidateQueries({queryKey:["snapshots",pid]}); nav(`/projects/${pid}/builder?recommend=1`); } }, [guided, snapshotProgress.data?.status, nav, pid, qc]);
   // 처리 중 개수가 바뀌면(특히 0이 되는 순간) 품질 이슈·개요를 마지막으로 다시 불러온다
   const pendingCount = (docs.data ?? []).filter((d) => d.status === "pending").length;
   useEffect(() => {
@@ -98,7 +100,7 @@ export function SourcesPage() {
     onError: (e) => toast({ tone: "err", message: errorMessage(e) }),
   });
   const snapshot = useMutation({
-    mutationFn: () => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: { max_chars: Number(maxChars), method: chunkMethod } }),
+    mutationFn: (easy: boolean) => api.post<{ job_id: string }>(`/projects/${pid}/snapshots`, { chunk_config: easy ? { max_chars: 800, method: "paragraph" } : { max_chars: Number(maxChars), method: chunkMethod } }),
     onSuccess: (r) => {
       setSnapshotJob(r.job_id);
       toast({ tone: "neutral", message: "스냅샷을 만드는 중이에요 — 끝나면 목록에 나타나요.", action: { label: "실행 이력 보기", onClick: () => nav(`/projects/${pid}/jobs`) } });
@@ -156,6 +158,12 @@ export function SourcesPage() {
         <p className="muted">PDF·DOCX·TXT·MD·CSV·JSON·XLSX · 파일당 200 MB까지 · 같은 내용은 자동으로 알려 드려요</p>
       </div>
 
+      {all.some(d => d.status === "parsed") && <Card emphasis title="자료가 준비됐어요. 이제 무엇을 만들까요?">
+        <p>자료를 분석해 사용할 주제와 검색 구성을 추천해요. 처음이라면 기본 설정으로 시작할 수 있어요.</p>
+        {openIssues.length > 0 && <p className="muted">아래 확인 필요 항목을 먼저 검토하세요. 읽지 못한 자료는 검색에서 제외될 수 있어요.</p>}
+        <Button variant="primary" disabled={pending > 0 || snapshot.isPending || snapshotProgress.data?.status === "running" || snapshotProgress.data?.status === "queued"} onClick={() => { setGuided(true); setSnapshotJob(null); snapshot.mutate(true); }}>추천받고 시작하기</Button>
+        {guided && snapshotJob && snapshotProgress.data?.status !== "succeeded" && <p role="status" className="muted">{["failed","cancelled","partial"].includes(snapshotProgress.data?.status ?? "") ? "자료 준비가 끝나지 않았어요. 실행 이력에서 원인을 확인하고 다시 시도하세요." : "검색에 사용할 자료를 준비하고 있어요."}</p>}
+      </Card>}
       {openIssues.length > 0 && (
         <Card title={`확인 필요 ${openIssues.length}건`}>
           <ul className="issues">
@@ -302,7 +310,7 @@ export function SourcesPage() {
         <span className="row">
           <SelectField id="chunk-method" label="청킹 방식" value={chunkMethod} options={[{value:"paragraph",label:"문단 기준 (기본)"},{value:"fixed",label:"글자 수 기준"},{value:"structure",label:"문서 구조 기준 (제목·표·레코드)"}]} onChange={e=>setChunkMethod(e.target.value)} />
           <TextField id="max-chars" label="청크 최대 글자" hint="검색 단위의 최대 길이. 크기를 바꾸면 새 스냅샷·색인이 필요해요." value={maxChars} onChange={(e) => setMaxChars(e.target.value)} error={maxErr} inputMode="numeric" />
-          <Button variant="primary" disabled={all.length === 0 || pending > 0 || !!maxErr || snapshot.isPending} onClick={() => snapshot.mutate()} title={pending > 0 ? "처리 중인 자료가 끝나면 만들 수 있어요" : undefined}>
+          <Button variant="primary" disabled={all.length === 0 || pending > 0 || !!maxErr || snapshot.isPending} onClick={() => { setGuided(false); snapshot.mutate(false); }} title={pending > 0 ? "처리 중인 자료가 끝나면 만들 수 있어요" : undefined}>
             스냅샷 {nextSeq} 만들기
           </Button>
         </span>
