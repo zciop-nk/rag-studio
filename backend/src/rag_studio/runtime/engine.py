@@ -228,6 +228,7 @@ def run_online(
                 return cached("bm25", [src, q, k], lambda: idx.search(q, k=k))
 
             ranked = [multi(qs, bm_search, p.k)]
+            bridge_hit: tuple[str, float] | None = None
             trace = [{"queries": qs, "ids": [cid for cid, _ in ranked[0]]}]
             if node.type == "retrieve.adaptive":
                 codes = list(dict.fromkeys(re.findall(r"\b[A-Za-z]{1,12}[-_]\d{1,10}[A-Za-z]?\b", qs[0])))
@@ -256,16 +257,33 @@ def run_online(
                         ),
                         None,
                     )
-                    if extra_query is None and p.bridge_terms:
+                    if extra_query is None and p.bridge_terms and len(ranked) == 1:
                         tokenizer = get_tokenizer(idx.tokenizer_name)
 
                         def rarity(phrase: str, idx=idx, tokenizer=tokenizer) -> float:
                             terms = set(tokenizer(phrase)) & idx.postings.keys()
                             return sum(idx.idf(t) for t in terms) / len(terms) if terms else 0.0
 
-                        extra_query = reasoning.bridge_query(
-                            qs[0], [art.corpus[cid].text for cid, _ in ranked[-1]], seen_queries, rarity
+                        bridge = reasoning.bridge_query(
+                            qs[0], [art.corpus[cid].text for cid, _ in ranked[0]], seen_queries, rarity
                         )
+                        if bridge and p.k >= 2:
+                            hits = multi([bridge], bm_search, p.k)
+                            original_ids = {cid for cid, _ in ranked[0]}
+                            # Require an exact first-line title match, not a loose body overlap.
+                            matched = [
+                                cid
+                                for cid, _ in hits
+                                if art.corpus[cid].text.split("\n", 1)[0].strip().rstrip(".").casefold()
+                                == bridge.casefold()
+                            ]
+                            if len(matched) == 1 and matched[0] not in original_ids:
+                                # Preserve all but the final baseline rank; replace at most one candidate.
+                                bridge_hit = (matched[0], 0.0)
+                            trace.append(
+                                {"queries": [bridge], "ids": [cid for cid, _ in hits], "accepted": bridge_hit is not None}
+                            )
+                        break
                     if extra_query is None:
                         break
                     seen_queries.add(extra_query)
@@ -274,6 +292,8 @@ def run_online(
                     ranked.append(hits)
                     trace.append({"queries": [extra_query], "ids": [cid for cid, _ in hits]})
             results[nid] = ranked[0] if len(ranked) == 1 else rrf([[cid for cid, _ in hits] for hits in ranked])[: p.k]
+            if bridge_hit is not None:
+                results[nid] = [*results[nid][: p.k - 1], bridge_hit]
             stype[nid] = ScoreType.BM25 if len(ranked) == 1 and len(qs) == 1 else ScoreType.RRF
             notes.append({"kind": "reasoning_steps", "stage": nid, "steps": trace, "experimental": True})
         elif node.type == "retrieve.dense":

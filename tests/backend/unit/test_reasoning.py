@@ -500,7 +500,7 @@ def test_corrective_does_not_displace_full_candidate_prefix():
 def test_bridge_terms_opt_in_and_no_cycles():
     corpus = [
         engine.ChunkRecord("start", "Orchid expedition origin. It was led by Ada Lovelace."),
-        engine.ChunkRecord("target", "Ada Lovelace. The mathematician was born in London."),
+        engine.ChunkRecord("target", "Ada Lovelace\nThe mathematician was born in London."),
         engine.ChunkRecord("other", "Orchid expedition general summary."),
     ]
     raw = spec("retrieve.multihop").model_dump(mode="json")
@@ -516,3 +516,21 @@ def test_bridge_terms_opt_in_and_no_cycles():
     assert notes[0]["steps"][1]["queries"] == ["Ada Lovelace"]
     assert reasoning.bridge_query("Ada Lovelace", ["Ada Lovelace"], set(), lambda _: 1) is None
     assert reasoning.bridge_query("Other", ["Ada Lovelace"], {"ada lovelace"}, lambda _: 1) is None
+
+
+def test_bridge_preserves_all_but_last_rank_and_requires_title():
+    corpus = [
+        engine.ChunkRecord("a", "Orchid expedition origin. It was led by Ada Lovelace."),
+        engine.ChunkRecord("b", "Orchid expedition origin notes."),
+        engine.ChunkRecord("c", "Orchid expedition other summary."),
+        engine.ChunkRecord("target", "Ada Lovelace\nMathematician."),
+        engine.ChunkRecord("loose", "A biography of Ada Lovelace."),
+    ]
+    raw = spec("retrieve.multihop").model_dump(mode="json")
+    baseline = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(baseline, corpus)
+    before, _, _ = engine.run_online(baseline, art, "Orchid expedition origin")
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["bridge_terms"] = True
+    after, _, notes = engine.run_online(PipelineSpec.model_validate(raw), art, "Orchid expedition origin")
+    assert [h.chunk_id for h in before[:2]] == [h.chunk_id for h in after[:2]]
+    assert after[-1].chunk_id == "target" and notes[0]["steps"][-1]["accepted"]
