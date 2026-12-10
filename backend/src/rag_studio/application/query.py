@@ -184,6 +184,62 @@ def run_query(
                 res = gen.parse_llm_answer(reply.text, evidence)
                 if reply.tokens_in is not None and reply.tokens_out is not None:
                     tokens = TokenUsage(tokens_in=reply.tokens_in, tokens_out=reply.tokens_out)
+                if (
+                    p.recover_missing_citation
+                    and prov.kind == "ollama"
+                    and not prov.paid
+                    and res.error
+                    and res.error.get("code") == "CITATION_MISSING"
+                    and evidence
+                ):
+                    recovery: dict[str, Any] = {
+                        "attempted": False,
+                        "accepted": False,
+                        "original_error": "CITATION_MISSING",
+                    }
+                    try:
+                        llm.check_deadline(deadline)
+                        recovery["attempted"] = True
+                        retry_reply, _, _ = budget.call(
+                            s,
+                            pid,
+                            prov,
+                            p.model,
+                            gen.recovery_messages(rewritten, evidence),
+                            min(p.max_tokens, 192),
+                            False,
+                            temperature=0.0,
+                            transport=TRANSPORT,
+                            evaluation_id=group_id if kind == "eval_case" else None,
+                            deadline=deadline,
+                        )
+                        retry = gen.parse_llm_answer(retry_reply.text, evidence)
+                        recovery["retry_status"] = retry.status
+                        recovery["retry_error"] = (retry.error or {}).get("code")
+                        if (
+                            tokens is not None
+                            and retry_reply.tokens_in is not None
+                            and retry_reply.tokens_out is not None
+                        ):
+                            tokens = TokenUsage(
+                                tokens_in=tokens.tokens_in + retry_reply.tokens_in,
+                                tokens_out=tokens.tokens_out + retry_reply.tokens_out,
+                            )
+                        else:
+                            tokens = None
+                        if (
+                            retry.status == "answered"
+                            and retry.answer
+                            and retry.citations
+                            and not gen.verify_citations(retry.citations, [e.chunk_id for e in evidence])
+                        ):
+                            res = retry
+                            recovery["accepted"] = True
+                    except llm.LLMError as exc:
+                        recovery["retry_error"] = exc.code
+                        if recovery["attempted"]:
+                            tokens = None
+                    gen_notes["citation_recovery"] = recovery
                 if prov.paid and cost is None:
                     gen_notes["cost_note"] = "사용량 미확인 — 예약 유지, 추가 유료 호출 차단"
             except llm.LLMError as e:

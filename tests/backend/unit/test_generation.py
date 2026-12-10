@@ -598,3 +598,54 @@ def test_actual_ollama_pipeline_prompt_and_question_comparison(client: TestClien
     finally:
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False))
+
+
+def test_installed_ollama_models_only_loopback_and_no_prompt():
+    calls: list[httpx.Request] = []
+
+    def reply(req: httpx.Request) -> httpx.Response:
+        calls.append(req)
+        return httpx.Response(200, json={"models": [{"name": "qwen:latest"}, {"name": "qwen:latest"}]})
+
+    transport = httpx.MockTransport(reply)
+    assert llm.installed_ollama_models("http://127.0.0.1:11434", transport=transport) == ["qwen:latest"]
+    assert len(calls) == 1 and calls[0].method == "GET" and calls[0].url.path == "/api/tags"
+    assert calls[0].content == b""
+    for url in ("https://example.com", "http://127.0.0.1:11434/path", "http://user@127.0.0.1:11434"):
+        with pytest.raises(llm.LLMError):
+            llm.installed_ollama_models(url, transport=transport)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "calls_expected", "status"),
+    [
+        ("15일 [1]", "unused", 1, "answered"),
+        ("15일", "15일 [1]", 2, "answered"),
+        ("15일", "15일 [99]", 2, "error"),
+        ("15일 [99]", "15일 [1]", 1, "error"),
+        ("근거 부족", "15일 [1]", 1, "abstained"),
+    ],
+)
+def test_local_citation_recovery(client, app, monkeypatch, first, second, calls_expected, status):
+    pid = ready(
+        client,
+        app,
+        spec_with({"type": "answer.llm", "params": {"model": "qwen", "recover_missing_citation": True}}),
+    )
+    calls = []
+
+    def reply(req):
+        calls.append(json.loads(req.content))
+        return ollama_reply(first if len(calls) == 1 else second)(req)
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(reply))
+    out = q(client, pid, "연차는 며칠?").json()["data"]
+    assert len(calls) == calls_expected
+    assert out["run"]["answer_status"] == status
+    if calls_expected == 2:
+        assert calls[0]["messages"][1] == calls[1]["messages"][1]
+        assert out["run"]["tokens"]["tokens_in"] == 100
+        assert out["generation"]["citation_recovery"]["accepted"] == (status == "answered")
+    else:
+        assert "citation_recovery" not in out["generation"]

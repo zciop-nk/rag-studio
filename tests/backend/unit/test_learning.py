@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
 from rag_studio.application import evaluations, jobs, learning, pipelines
+from rag_studio.runtime import llm
 from rag_studio.runtime.nodes import REGISTRY, validate_spec
 from rag_studio.settings import Settings
 from rag_studio.storage.models_data import Job
@@ -358,6 +359,42 @@ def test_first_build_requires_ready_index_and_preserves_existing_versions(client
     assert client.post(f"{base}/first-build", json=request).status_code == 409
     query = client.post(f"{base}/query", json={"question": "연차는 며칠인가요?", "mode": "answer"})
     assert query.is_success, query.text
+
+
+def test_first_build_local_model_is_opt_in_and_blocks_external_provider(
+    client: TestClient, app, monkeypatch: pytest.MonkeyPatch
+):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    snap = client.get(f"{base}/snapshots").json()["data"][0]["id"]
+    request = {"snapshot_id": snap, "candidate_id": "balanced", "ollama_model": "qwen2.5:1.5b"}
+    assert client.post(f"{base}/first-build", json=request | {"ollama_model": " "}).status_code == 422
+    settings = "/api/v1/settings/providers"
+    assert client.patch(
+        settings,
+        json={"items": [{"id": "ollama", "kind": "openai_compat", "base_url": "https://api.example.com"}]},
+    ).is_success
+    blocked = client.post(f"{base}/first-build", json=request)
+    assert blocked.status_code == 403 and blocked.json()["error"]["code"] == "LOCAL_PROVIDER_REQUIRED"
+    assert client.patch(
+        settings,
+        json={"items": [{"id": "ollama", "kind": "ollama", "base_url": "http://127.0.0.1:11434"}]},
+    ).is_success
+    monkeypatch.setattr(llm, "installed_ollama_models", lambda _url: [])
+    missing = client.post(f"{base}/first-build", json=request)
+    assert missing.status_code == 422 and missing.json()["error"]["code"] == "OLLAMA_MODEL_NOT_INSTALLED"
+    monkeypatch.setattr(llm, "installed_ollama_models", lambda _url: ["qwen2.5:1.5b"])
+    assert client.post(f"{base}/first-build", json=request).is_success
+    drain(app)
+    monkeypatch.setattr(llm, "installed_ollama_models", lambda _url: [])
+    assert client.post(f"{base}/first-build", json=request | {"phase": "finish"}).status_code == 422
+    assert client.get(f"{base}/pipelines/default/draft").json()["data"]["active_version_id"] is None
+    monkeypatch.setattr(llm, "installed_ollama_models", lambda _url: ["qwen2.5:1.5b"])
+    assert client.post(f"{base}/first-build", json=request | {"phase": "finish"}).is_success
+    draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
+    answer = next(n for n in draft["spec"]["nodes"] if n["type"] == "answer.llm")
+    assert answer["params"]["model"] == "qwen2.5:1.5b"
+    assert answer["params"]["prompt_profile"] == "grounded"
 
 
 def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):

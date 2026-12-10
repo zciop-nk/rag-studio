@@ -12,6 +12,7 @@ import os
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -66,6 +67,27 @@ class ProviderConfig:
                 retryable=False,
             )
         return val
+
+
+def installed_ollama_models(base_url: str, *, transport: httpx.BaseTransport | None = None) -> list[str]:
+    """Read local model names only: no prompt, download, external transfer or proxy."""
+    url = urlsplit(base_url)
+    if url.scheme not in ("http", "https") or url.hostname not in ("127.0.0.1", "::1") or url.username or url.password:
+        raise LLMError("LOCAL_PROVIDER_REQUIRED", "로컬 Ollama 주소만 확인할 수 있어요", retryable=False)
+    if url.path not in ("", "/") or url.query or url.fragment:
+        raise LLMError("LOCAL_PROVIDER_REQUIRED", "Ollama 서버 기본 주소를 입력하세요", retryable=False)
+    try:
+        with httpx.Client(timeout=5.0, transport=transport, follow_redirects=False, trust_env=False) as client:
+            response = client.get(base_url.rstrip("/") + "/api/tags")
+            if response.status_code != 200:
+                raise LLMError("OLLAMA_CHECK_FAILED", "로컬 모델 목록을 읽지 못했어요")
+            models = response.json().get("models")
+            if not isinstance(models, list):
+                raise LLMError("OLLAMA_CHECK_FAILED", "로컬 모델 목록 형식이 올바르지 않아요")
+            names = [m.get("name") for m in models if isinstance(m, dict)]
+            return sorted({name for name in names if isinstance(name, str) and name})
+    except (httpx.HTTPError, ValueError, AttributeError) as exc:
+        raise LLMError("OLLAMA_CHECK_FAILED", "Ollama 연결과 모델 설치를 확인하세요") from exc
 
 
 def chat(
