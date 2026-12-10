@@ -16,9 +16,9 @@ from pydantic import BaseModel, Field
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import answer_evidence, artifacts, engine, generate
-from rag_studio.runtime.nodes import params_of
 from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from rag_studio.runtime.dense import Embedder, get_embedder
+from rag_studio.runtime.nodes import params_of
 
 ROOT = Path(__file__).resolve().parent
 INDEX = ROOT / "index"
@@ -77,7 +77,9 @@ class Query(BaseModel):
 def health() -> dict[str, Any]:
     spec, art, manifest = _load()
     return {
-        "ok": True, "config_hash": manifest["spec"]["config_hash"], "chunks": len(art.corpus),
+        "ok": True,
+        "config_hash": manifest["spec"]["config_hash"],
+        "chunks": len(art.corpus),
         "answer_capability": manifest.get("answer_capability", "none"),
     }
 
