@@ -64,7 +64,7 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0) -> dict[str, Any]:
             maximum = max(800, max(loc["char_end"] for loc in locators.values()))
             data("POST", base + "/snapshots", json={"chunk_config": {"max_chars": maximum, "overlap_chars": 0}})
             drain()
-            did = data("POST", base + "/datasets", json={"name": f"Public validation DEV k={baseline_k} offset={offset}"})["id"]
+            did = data("POST", base + "/datasets", json={"name": f"DEV k={baseline_k} offset={offset}"})["id"]
             original = "\n".join(
                 json.dumps({"external_id": qid, "question": case["question"], "source_split": "dev"})
                 for qid, case in cases.items()
