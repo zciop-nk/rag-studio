@@ -392,7 +392,7 @@ def overview(s: Session, pid: str) -> Overview:
             key="release",
             label="검색 패키지 검증",
             status="done" if verified_export and snapshot_current else "todo",
-            detail="현재 구성 검색 동등성 검증" if verified_export and snapshot_current else "현재 자료 내보내기 미검증",
+            detail="검색 동등성 검증" if verified_export and snapshot_current else "현재 자료 내보내기 미검증",
             href=f"{base}/export",
         ),
     ]
