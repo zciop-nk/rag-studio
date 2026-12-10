@@ -102,6 +102,7 @@ class AnswerLLMP(_P):
     max_tokens: int = Field(512, ge=16, le=4096, title="최대 출력 토큰")
     temperature: float = Field(0.0, ge=0.0, le=1.0, title="온도")
     prompt_profile: Literal["legacy", "grounded"] = Field("legacy", title="근거 답변 프롬프트")
+    recover_missing_citation: bool = Field(False, title="인용 누락 시 로컬 재시도 (실험)")
 
 
 class ContextP(_P):

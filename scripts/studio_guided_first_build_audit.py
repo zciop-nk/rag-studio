@@ -31,11 +31,12 @@ def run(
     offset: int = 32,
     candidate: str | None = None,
     recovery: bool = False,
+    runtime_recovery: bool = False,
 ) -> dict[str, Any]:
     rows, digest = read_rows(cache)
     if offset < 0 or offset + 16 > len(rows):
         raise ValueError("invalid audit slice")
-    if recovery and not ollama_model:
+    if (recovery or runtime_recovery) and not ollama_model:
         raise ValueError("recovery requires actual local model")
     corpus, cases = inputs(rows[offset : offset + 16])
     with tempfile.TemporaryDirectory(prefix="rs-guided-audit-") as temp:
@@ -86,7 +87,12 @@ def run(
             brief = {"purpose": idea["purpose"], "task": "general", "snapshot_id": snap}
             rec = data("POST", base + "/recommendations", json=brief)
             selected = candidate or rec["recommended"]
-            request = {**brief, "candidate_id": selected, "ollama_model": ollama_model}
+            request = {
+                **brief,
+                "candidate_id": selected,
+                "ollama_model": ollama_model,
+                "recover_missing_citation": runtime_recovery,
+            }
             data("POST", base + "/first-build", json=request)
             drain()
             version = data("POST", base + "/first-build", json=request | {"phase": "finish"})
@@ -149,6 +155,7 @@ def run(
                         "latency_ms": result["latency_ms"],
                         "answer_status": result["answer_status"],
                         "answer_error": error,
+                        "runtime_recovery": out.get("generation", {}).get("citation_recovery"),
                         "ranked": ranked,
                         "retry_attempted": attempted,
                         "retry_accepted": accepted,
@@ -165,6 +172,9 @@ def run(
                 "scope": "HotpotQA guided paragraph 800, no gold in selection",
                 "offset": offset,
                 "recovery_experimental": recovery,
+                "runtime_recovery": runtime_recovery,
+                "runtime_attempts": sum(bool((d["runtime_recovery"] or {}).get("attempted")) for d in details),
+                "runtime_accepted": sum(bool((d["runtime_recovery"] or {}).get("accepted")) for d in details),
                 "recovery_attempts": sum(d["retry_attempted"] for d in details),
                 "recovery_accepted": sum(d["retry_accepted"] for d in details),
                 "recovery_errors": sum(d["recovery_status"] == "error" for d in details),
@@ -193,8 +203,12 @@ def main() -> None:
     p.add_argument("--offset", type=int, default=32)
     p.add_argument("--candidate", choices=("fast", "balanced", "quality"))
     p.add_argument("--recovery", action="store_true")
+    p.add_argument("--runtime-recovery", action="store_true")
     args = p.parse_args()
-    report = run(args.cache, args.ollama_model, offset=args.offset, candidate=args.candidate, recovery=args.recovery)
+    report = run(
+        args.cache, args.ollama_model, offset=args.offset, candidate=args.candidate,
+        recovery=args.recovery, runtime_recovery=args.runtime_recovery,
+    )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
     print(json.dumps({k: v for k, v in report.items() if k != "details"}, ensure_ascii=False), flush=True)

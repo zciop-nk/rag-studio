@@ -44,6 +44,11 @@ jobs:
             done
           done
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --offset 64 --ollama-model qwen2.5:1.5b --recovery --out dist/guided-paired/ollama-64.json
+      - name: Run actual API with opt-in recovery on both cohorts
+        run: |
+          for offset in 32 64; do
+            uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --offset "$offset" --ollama-model qwen2.5:1.5b --runtime-recovery --out "dist/guided-paired/runtime-$offset.json"
+          done
       - name: Compare same corpus and question IDs
         run: |
           python - <<'PY'

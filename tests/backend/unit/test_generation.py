@@ -615,3 +615,39 @@ def test_installed_ollama_models_only_loopback_and_no_prompt():
         with pytest.raises(llm.LLMError):
             llm.installed_ollama_models(url, transport=transport)
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "calls_expected", "status"),
+    [
+        ("15일 [1]", "unused", 1, "answered"),
+        ("15일", "15일 [1]", 2, "answered"),
+        ("15일", "15일 [99]", 2, "error"),
+        ("15일 [99]", "15일 [1]", 1, "error"),
+        ("근거 부족", "15일 [1]", 1, "abstained"),
+    ],
+)
+def test_local_citation_recovery(client, app, monkeypatch, first, second, calls_expected, status):
+    pid = ready(
+        client,
+        app,
+        spec_with(
+            {"type": "answer.llm", "params": {"model": "qwen", "recover_missing_citation": True}}
+        ),
+    )
+    calls = []
+
+    def reply(req):
+        calls.append(json.loads(req.content))
+        return ollama_reply(first if len(calls) == 1 else second)
+
+    monkeypatch.setattr(qsvc, "TRANSPORT", httpx.MockTransport(reply))
+    out = q(client, pid, "연차는 며칠?").json()["data"]
+    assert len(calls) == calls_expected
+    assert out["run"]["answer_status"] == status
+    if calls_expected == 2:
+        assert calls[0]["messages"][1] == calls[1]["messages"][1]
+        assert out["run"]["tokens"]["tokens_in"] == 100
+        assert out["generation"]["citation_recovery"]["accepted"] == (status == "answered")
+    else:
+        assert "citation_recovery" not in out["generation"]

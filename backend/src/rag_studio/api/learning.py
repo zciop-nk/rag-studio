@@ -194,6 +194,7 @@ class FirstBuildInput(RecommendationInput):
     candidate_id: Literal["fast", "balanced", "quality"]
     phase: Literal["prepare", "finish"] = "prepare"
     ollama_model: str | None = Field(default=None, min_length=1, max_length=200)
+    recover_missing_citation: bool = False
 
 
 @router.post("/projects/{pid}/first-build")
@@ -223,6 +224,8 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     sink = raw["lanes"]["online"][-1]
     question_node = next((n["id"] for n in raw["nodes"] if n["type"] == "query.input"), "q")
     answer_node: dict[str, Any] = {"id": "first_answer", "type": "answer.extractive", "params": {}}
+    if body.recover_missing_citation and body.ollama_model is None:
+        raise DomainError("LOCAL_PROVIDER_REQUIRED", "로컬 모델을 선택해야 재시도할 수 있어요", status_code=422)
     if body.ollama_model is not None:
         model = body.ollama_model.strip()
         if not model:
@@ -243,7 +246,12 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
                 raise DomainError("OLLAMA_MODEL_NOT_INSTALLED", "설치된 모델 이름을 확인하세요", status_code=422)
         answer_node.update(
             type="answer.llm",
-            params={"provider_id": "ollama", "model": model, "prompt_profile": "grounded"},
+            params={
+                "provider_id": "ollama",
+                "model": model,
+                "prompt_profile": "grounded",
+                "recover_missing_citation": body.recover_missing_citation,
+            },
         )
     raw["nodes"].append(answer_node)
     raw["edges"] += [[sink, "first_answer"], [question_node, "first_answer"]]
