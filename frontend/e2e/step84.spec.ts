@@ -16,4 +16,8 @@ test("자료 업로드부터 주제 추천 및 첫 로컬 RAG 만들기", async 
   await page.getByRole("button", {name:"자료 준비하기", exact:true}).click();
   await page.getByRole("button", {name:"첫 구성 적용하고 질문하기"}).click({timeout:30000});
   await expect(page).toHaveURL(new RegExp(`/projects/${pid}/playground`));
+  await page.getByRole("textbox", {name:"질문", exact:true}).fill("오류 E42가 발생하면 무엇을 확인해야 하나요?");
+  await page.getByRole("button", {name:"실행", exact:true}).click();
+  await expect(page.locator(".answer")).toContainText("전원", {timeout:30000});
+  await expect(page.getByLabel("인용", {exact:true})).toBeVisible();
 });

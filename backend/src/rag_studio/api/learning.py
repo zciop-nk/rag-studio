@@ -96,9 +96,7 @@ def source_ideas(pid: str, s: DB, fs: FS) -> dict[str, Any]:
             continue
         text = sources.read_text(fs, pid, rev["id"])[:8000]
         if text.strip():
-            sampled.append(
-                {"document_id": doc["id"], "revision_id": rev["id"], "name": doc["name"], "text": text}
-            )
+            sampled.append({"document_id": doc["id"], "revision_id": rev["id"], "name": doc["name"], "text": text})
     return {
         "data": {
             "ideas": topic_advisor.suggest(sampled),

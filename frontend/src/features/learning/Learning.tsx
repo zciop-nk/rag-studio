@@ -168,7 +168,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   });
   const r = rec.data;
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
-  const preparationKey = JSON.stringify([selected?.id, r?.stats.snapshot_id, profile, brief]);
+  const preparationKey = JSON.stringify([pid, selected?.id, r?.stats.snapshot_id, profile, brief]);
   const prepared = buildPreparation?.key === preparationKey ? buildPreparation.result : null;
   const firstJob = useQuery({ queryKey: ["first-build-job", pid, prepared?.job_id], enabled: !!prepared?.job_id, queryFn: () => api.get<{ status: string }>(`/jobs/${prepared?.job_id}`), refetchInterval: q => q.state.data && !["queued","running"].includes(q.state.data.status) ? false : 800 });
   const firstBuild = useMutation({
@@ -176,6 +176,7 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
     onSuccess: out => { if (out.result.status === "active") { onClose(); nav(`/projects/${pid}/playground`); } else setBuildPreparation(out); },
   });
   const firstReady = prepared?.status === "ready" || firstJob.data?.status === "succeeded";
+  const firstFailed = firstJob.isError || ["failed","cancelled","partial"].includes(firstJob.data?.status ?? "");
   const canFirst = draft.data?.etag === 1 && !draft.data?.active_version_id && !dirty;
   const create = useMutation({
     mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile, ...brief }),
@@ -269,8 +270,10 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
         {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
         {canFirst && <Card emphasis title="첫 RAG 만들기">
           <p>선택한 구성으로 자료를 검색하고 원문 문장을 답으로 보여 줘요. 외부 모델 비용은 0원이고 품질은 아직 평가 전이에요.</p>
-          <Button variant="primary" disabled={!selected || edited || rec.isFetching || firstBuild.isPending || create.isPending || (!!prepared && !firstReady && !["failed","cancelled","partial"].includes(firstJob.data?.status ?? ""))} onClick={() => firstBuild.mutate(firstReady ? "finish" : "prepare")}>{firstReady ? "첫 구성 적용하고 질문하기" : prepared && !["failed","cancelled","partial"].includes(firstJob.data?.status ?? "") ? "자료를 준비하고 있어요…" : "자료 준비하기"}</Button>
-          {prepared && <p className="muted" role="status">{firstReady ? "준비됐어요. 첫 구성을 적용할 수 있어요." : ["failed","cancelled","partial"].includes(firstJob.data?.status ?? "") ? "준비하지 못했어요. 다시 시도하거나 실행 이력을 확인하세요." : "색인을 만드는 중이에요."}</p>}
+          <Notice>복합 질문이나 요약에는 원문 추출만으로 답하기 어려울 수 있어요. 첫 질문 후 평가를 통해 품질을 확인하세요.</Notice>
+          <Button variant="primary" disabled={!selected || edited || rec.isFetching || firstBuild.isPending || create.isPending || (!!prepared && !firstReady && !firstFailed)} onClick={() => firstBuild.mutate(firstReady ? "finish" : "prepare")}>{firstReady ? "첫 구성 적용하고 질문하기" : prepared && !firstFailed ? "자료를 준비하고 있어요…" : "자료 준비하기"}</Button>
+          {prepared && <p className="muted" role="status">{firstReady ? "준비됐어요. 첫 구성을 적용할 수 있어요." : firstFailed ? "준비 상태를 확인하지 못했어요. 다시 시도하거나 실행 이력을 확인하세요." : "색인을 만드는 중이에요."}</p>}
+          {firstJob.isError && <Notice tone="warn">{errorMessage(firstJob.error)} <Button size="sm" onClick={() => void firstJob.refetch()}>상태 다시 확인</Button></Notice>}
           {firstBuild.isError && <Notice tone="err">{errorMessage(firstBuild.error)}</Notice>}
           {prepared && <Button size="sm" onClick={() => setBuildPreparation(null)}>다른 구성으로 준비</Button>}
         </Card>}

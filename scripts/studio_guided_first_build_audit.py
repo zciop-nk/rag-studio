@@ -108,9 +108,7 @@ def run(cache: Path) -> dict[str, Any]:
                 "topic_evidence_checks": evidence_count,
                 "selected_candidate": rec["recommended"],
                 "external_model_calls": 0,
-                "metrics": {
-                    key: mean(d[key] for d in details) for key in ("recall5", "hit5", "em", "f1", "latency_ms")
-                },
+                "metrics": {key: mean(d[key] for d in details) for key in ("recall5", "hit5", "em", "f1", "latency_ms")},
                 "details": details,
             }
 
