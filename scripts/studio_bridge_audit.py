@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from studio_generalization import write
-from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows
+from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows, validate_gold
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
@@ -17,12 +17,18 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--fresh", action="store_true", help="fixed new 192:384 cohort, no parameter tuning")
     args = p.parse_args()
-    rows, digest = read_rows(args.cache, sample=192)
+    rows, digest = read_rows(args.cache, sample=384 if args.fresh else 192)
     args.out.mkdir(parents=True, exist_ok=True)
     reports = []
-    for offset in (0, 64, 128):
-        corpus, cases = inputs(rows[offset : offset + 64])
+    offsets = (192, 256, 320) if args.fresh else (0, 64, 128)
+    for offset in offsets:
+        sampled = rows[offset : offset + 64]
+        eligible, issues = validate_gold(sampled, sentence_level=False)
+        if not eligible:
+            raise ValueError("no valid document judgments in fixed cohort")
+        corpus, cases = inputs(eligible, document_gold_only=True)
         baseline = graph("multihop")
         raw = baseline.model_dump(mode="json")
         next(n for n in raw["nodes"] if n["id"] == "bm")["params"]["bridge_terms"] = True
@@ -36,10 +42,13 @@ def main() -> None:
         row = {
             "offset": offset,
             "questions": len(cases),
+            "sampled_questions": len(sampled),
+            "annotation_issues": issues,
+            "excluded_questions": len(sampled) - len(eligible),
             "documents": len(corpus),
             "baseline": aggregate(old),
             "bridge": aggregate(new),
-            "scope": "previously observed" if offset < 128 else "new to bridge audit (not blind final)",
+            "scope": "fixed new cohort" if args.fresh else "previously observed bridge development cohort",
             "bridge_decisions": {
                 "evaluated": len(decisions),
                 "considered": sum(d["considered"] for d in decisions),
@@ -49,6 +58,7 @@ def main() -> None:
             },
             "worsened": {m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
             "improved": {m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
+            "sample_ids": list(cases),
             "automatic_promotion": False,
         }
         reports.append(row)

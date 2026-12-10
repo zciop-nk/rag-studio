@@ -1,0 +1,32 @@
+name: Studio source-backed graph real audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/runtime/evidence_graph.py'
+      - 'scripts/studio_evidence_graph_audit.py'
+      - '.github/workflows/studio-evidence-graph.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+      PYTHONHASHSEED: "0"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_evidence_graph_audit.py --cache "$RUNNER_TEMP/hf" --out dist/evidence-graph
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-graph
+          path: dist/evidence-graph/

@@ -4,6 +4,7 @@ on:
     paths:
       - 'backend/src/rag_studio/application/query.py'
       - 'scripts/studio_parent_generation_audit.py'
+      - 'scripts/studio_generation_diagnostics.py'
       - '.github/workflows/studio-parent-generation.yml'
   workflow_dispatch:
 permissions:
@@ -34,9 +35,9 @@ jobs:
           done
           curl -fsS http://127.0.0.1:11434/api/version
           docker exec rs-ollama ollama pull qwen2.5:1.5b
-      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 48 --out dist/parent-dev.json
-      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 92 --out dist/parent-holdout.json
-      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --cache "$RUNNER_TEMP/hf" --offset 108 --out dist/parent-unseen.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --focused --cache "$RUNNER_TEMP/hf" --offset 48 --out dist/parent-dev.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --focused --cache "$RUNNER_TEMP/hf" --offset 384 --out dist/parent-new-a.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_parent_generation_audit.py --focused --cache "$RUNNER_TEMP/hf" --offset 396 --out dist/parent-new-b.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

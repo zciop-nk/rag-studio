@@ -12,6 +12,7 @@
       "param.retrieve.dense.k",
       "param.retrieve.sparse.k",
       "param.retrieve.corrective.k",
+      "param.retrieve.graph.k",
       "param.retrieve.temporal.k"
     ],
     "term": "후보 수 (Top-K)",
@@ -945,6 +946,22 @@
     ],
     "aliases": [
       "param.retrieve.corrective.quality_k"
+    ]
+  },
+  "evidence_graph": {
+    "term": "근거 관계 검색",
+    "short": "실제 제목·명시 참조를 따라 추가 원문 근거를 찾는 실험 검색이에요.",
+    "analogy": "매뉴얼에서 다른 문서 참조를 따라가며 원문 확인",
+    "when_to_change": "복합 질문의 전체 근거 회수율과 기존 상위 검색 결과 회귀를 함께 비교할 때만 사용해요.",
+    "related": [
+      "multi_hop",
+      "top_k"
+    ],
+    "aliases": [
+      "node.retrieve.graph",
+      "param.retrieve.graph.seed_k",
+      "param.retrieve.graph.max_depth",
+      "param.retrieve.graph.additions"
     ]
   }
 }
