@@ -1,6 +1,7 @@
 """Historical public facts curated from the US DOL chart, not an independent blind benchmark."""
 
 from datetime import date, timedelta
+from typing import Any
 
 import pytest
 
@@ -36,8 +37,8 @@ def fixture():
 
 
 def spec(kind: str, validity: dict) -> PipelineSpec:
-    params = {"k": 1}
-    nodes = [
+    params: dict[str, Any] = {"k": 1}
+    nodes: list[dict[str, Any]] = [
         {"id": "s", "type": "source.snapshot", "params": {}},
         {"id": "i", "type": "index.bm25", "params": {"tokenizer": "char_bigram"}},
         {"id": "q", "type": "query.input", "params": {}},
