@@ -33,6 +33,7 @@ def main() -> None:
         upgrade(url)
         app = create_app(Settings(data_dir=root / "data", database_url=url, static_dir=root, run_worker=False))
         with TestClient(app) as client:
+
             def data(method: str, path: str, **kwargs: Any) -> Any:
                 response = client.request(method, "/api/v1" + path, **kwargs)
                 assert response.is_success, response.text
@@ -43,9 +44,11 @@ def main() -> None:
 
             pid = data("POST", "/projects", json={"name": "Public answer export", "language": "en"})["id"]
             base = f"/projects/{pid}"
-            data("POST", base + "/sources", files=[
-                ("files", (f"doc-{i}.txt", d.text.encode())) for i, d in enumerate(corpus)
-            ])
+            data(
+                "POST",
+                base + "/sources",
+                files=[("files", (f"doc-{i}.txt", d.text.encode())) for i, d in enumerate(corpus)],
+            )
             drain()
             data("POST", base + "/snapshots", json={"chunk_config": {"max_chars": 800, "method": "paragraph"}})
             drain()
@@ -62,13 +65,22 @@ def main() -> None:
             expected = []
             for q in questions:
                 run = data("POST", base + "/query", json=q | {"mode": "answer"})["run"]
-                expected.append({
-                    "answer": run["answer"], "answer_status": run["answer_status"],
-                    "citations": [c["chunk_id"] for c in run["citations"]],
-                })
-            x = data("POST", base + "/exports", json={
-                "data_policy": "include_text", "confirm_include_text": True, "verify": True,
-            })
+                expected.append(
+                    {
+                        "answer": run["answer"],
+                        "answer_status": run["answer_status"],
+                        "citations": [c["chunk_id"] for c in run["citations"]],
+                    }
+                )
+            x = data(
+                "POST",
+                base + "/exports",
+                json={
+                    "data_policy": "include_text",
+                    "confirm_include_text": True,
+                    "verify": True,
+                },
+            )
             drain()
             result = data("GET", base + f"/exports/{x['export_id']}")
             assert result["status"] == "verified", result["verification"]
@@ -85,13 +97,21 @@ def main() -> None:
             )
             completed = subprocess.run(
                 [str(export_verify.venv_python(portable / ".venv")), "-c", code],
-                cwd=portable, input=json.dumps(questions), capture_output=True, text=True, encoding="utf-8",
-                timeout=180, check=True,
+                cwd=portable,
+                input=json.dumps(questions),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=180,
+                check=True,
             )
             actual = json.loads(completed.stdout.strip().splitlines()[-1])
             assert actual == expected
             report = {
-                "data_sha256": digest, "offset": 64, "documents": len(corpus), "questions": len(questions),
+                "data_sha256": digest,
+                "offset": 64,
+                "documents": len(corpus),
+                "questions": len(questions),
                 "exact_answer_status_citation_id_matches": len(actual),
                 "answered": sum(a["answer_status"] == "answered" for a in actual),
                 "abstained": sum(a["answer_status"] == "abstained" for a in actual),

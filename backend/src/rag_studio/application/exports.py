@@ -37,7 +37,7 @@ from .projects import get_project
 PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
 TEMPLATE = PKG_ROOT / "export_template"
 RUNTIME_FILES = sorted(p.name for p in (PKG_ROOT / "runtime").glob("*.py"))
-NEEDS_TEXT = ("rerank.", "expand.parent", "retrieve.multihop")
+NEEDS_TEXT = ("rerank.", "expand.parent", "retrieve.multihop", "retrieve.graph")
 BASE_DEPS = ("fastapi", "uvicorn", "pydantic", "numpy", "httpx")
 KIWI_DEPS = ("kiwipiepy", "kiwipiepy_model")
 ONNX_DEPS = ("onnxruntime", "tokenizers", "huggingface_hub")
@@ -373,9 +373,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
             p: Any = params_of(spec, answer_node.id)
             rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q)
             evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
-            result = generate.extractive(
-                rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate
-            )
+            result = generate.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
             fixture["answer_result"] = {
                 "answer": result.answer,
                 "answer_status": result.status,

@@ -309,7 +309,12 @@ def test_extractive_export_matches_studio_answer_and_search_only_is_blocked(clie
     for policy in ("index_only", "include_text"):
         response = client.post(
             f"{base}/exports",
-            json={"version_id": vid, "data_policy": policy, "confirm_include_text": policy == "include_text", "verify": False},
+            json={
+                "version_id": vid,
+                "data_policy": policy,
+                "confirm_include_text": policy == "include_text",
+                "verify": False,
+            },
         )
         assert response.is_success, response.text
         drain(app)
@@ -324,8 +329,12 @@ def test_extractive_export_matches_studio_answer_and_search_only_is_blocked(clie
             "print(json.dumps({'status': r.status_code, 'data': r.json()}))\n"
         )
         out = subprocess.run(
-            [sys.executable, "-c", code, json.dumps(body)], cwd=root, capture_output=True,
-            text=True, encoding="utf-8", timeout=300,
+            [sys.executable, "-c", code, json.dumps(body)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
         )
         assert out.returncode == 0, out.stderr[-2000:]
         got = json.loads(out.stdout.strip().splitlines()[-1])

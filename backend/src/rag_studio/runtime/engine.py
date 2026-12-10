@@ -14,7 +14,7 @@ from datetime import date
 from typing import Any
 
 from ..domain.schemas import Candidate, PipelineSpec, ScoreType, Stage
-from . import corrective, filters, reasoning
+from . import corrective, evidence_graph, filters, reasoning
 from .bm25 import BM25Index
 from .cross_encoder import CrossEncoder, rerank_prefix
 from .dense import Embedder, VectorIndex, get_embedder
@@ -224,6 +224,25 @@ def run_online(
 
             results[nid] = multi(qs, bm_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+        elif node.type == "retrieve.graph":
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+
+            def graph_search(q: str, idx=idx, k=p.k, src=src) -> list[tuple[str, float]]:
+                return cached("bm25", [src, q, k], lambda: idx.search(q, k=k))
+
+            initial = multi(qs, graph_search, p.k)
+            ids = [cid for cid, _ in initial]
+            expanded, detail = evidence_graph.expand(
+                art.corpus, ids, p.k, p.seed_k, p.max_depth, p.additions, checkpoint
+            )
+            if expanded == ids:
+                results[nid] = initial
+                stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+            else:
+                results[nid] = [(cid, 1 / rank) for rank, cid in enumerate(expanded, 1)]
+                stype[nid] = ScoreType.RERANK
+            notes.append({"kind": "evidence_graph", "stage": nid, "experimental": True, **detail})
         elif node.type == "retrieve.corrective":
             src = _producer(spec, nid, "bm25_index")[0]
             idx = art.bm25[src]
