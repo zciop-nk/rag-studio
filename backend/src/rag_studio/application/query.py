@@ -69,9 +69,17 @@ def _evidence(
 
 
 def _precise_evidence(
-    cands: list[Candidate], art: engine.Artifacts, notes: list[dict[str, Any]], k: int, spec: PipelineSpec
+    cands: list[Candidate],
+    art: engine.Artifacts,
+    notes: list[dict[str, Any]],
+    k: int,
+    spec: PipelineSpec,
+    *,
+    max_evidence: int = 40,
 ) -> list[gen.EvidenceItem]:
-    """Keep every cited text tied to its own source span, without changing retrieval ranking."""
+    """Audit-only bounded evidence; retain every anchor and cite each original source span."""
+    if not 1 <= k <= max_evidence <= 100:
+        raise ValueError("invalid evidence limit")
     anchors = [c.chunk_id for c in cands[:k]]
     answer = next((n for n in spec.nodes if n.type.startswith("answer.")), None)
     ancestors: set[str] = set()
@@ -99,6 +107,8 @@ def _precise_evidence(
     ]
     for cid in anchors:
         for other in ctx.get(cid, []):
+            if len(ids) >= max_evidence:
+                break
             if other in seen or other not in art.corpus:
                 continue
             source, target = art.corpus[cid].meta, art.corpus[other].meta

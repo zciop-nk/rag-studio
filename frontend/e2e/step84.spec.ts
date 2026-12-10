@@ -31,3 +31,41 @@ test("자료 업로드부터 주제 추천 및 첫 로컬 RAG 만들기", async 
   await expect(page.locator(".answer")).toContainText("전원", {timeout:30000});
   await expect(page.getByLabel("인용", {exact:true})).toBeVisible();
 });
+
+
+test("로컬 인용 복구의 요청 계약과 준비 상태", async ({ page }) => {
+  const res = await page.request.post("/api/v1/projects", { data: { name: "로컬 복구 요청 E2E" } });
+  expect(res.ok()).toBeTruthy();
+  const pid = (await res.json()).data.id;
+  await page.goto(`/projects/${pid}/sources`);
+  await page.getByLabel("자료 파일 선택").setInputFiles({
+    name: "manual.txt", mimeType: "text/plain",
+    buffer: Buffer.from("프린터 매뉴얼. 오류 E42가 발생하면 전원을 확인하세요."),
+  });
+  await page.getByRole("button", {name:"추천받고 시작하기"}).click();
+  await expect(page.getByText("이 자료로 만들 수 있는 것")).toBeVisible({timeout:30000});
+  await page.getByRole("button", {name:"이 목적 사용하기"}).first().click();
+  // This browser test checks the request contract, not real model installation.
+  // The backend first-build API and actual Ollama are tested separately.
+  const requests: Array<{phase: string; ollama_model: string; recover_missing_citation: boolean}> = [];
+  await page.route(`**/api/v1/projects/${pid}/first-build`, async route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    await route.fulfill({json: {data: {status: body.phase === "finish" ? "active" : "ready", job_id: null}}});
+  });
+  await page.getByLabel("답변 방식").selectOption("ollama");
+  await page.getByLabel("설치된 Ollama 모델 이름").fill("qwen2.5:1.5b");
+  const recovery = page.getByRole("checkbox", {name:"인용 누락 시 로컬 모델로 한 번 다시 답변하기 (실험)"});
+  await expect(recovery).toHaveAccessibleDescription(/기본값은 꺼짐/);
+  await page.getByRole("button", {name:"자료 준비하기", exact:true}).click();
+  await expect(page.getByRole("button", {name:"첫 구성 적용하고 질문하기"})).toBeEnabled();
+  expect(requests[0]).toMatchObject({phase:"prepare", ollama_model:"qwen2.5:1.5b", recover_missing_citation:false});
+  await recovery.check();
+  await expect(page.getByRole("button", {name:"첫 구성 적용하고 질문하기"})).toHaveCount(0);
+  await page.getByRole("button", {name:"자료 준비하기", exact:true}).click();
+  await expect(page.getByRole("button", {name:"첫 구성 적용하고 질문하기"})).toBeEnabled();
+  expect(requests[1]).toMatchObject({phase:"prepare", ollama_model:"qwen2.5:1.5b", recover_missing_citation:true});
+  await page.getByRole("button", {name:"첫 구성 적용하고 질문하기"}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${pid}/playground`));
+  expect(requests[2]).toMatchObject({phase:"finish", ollama_model:"qwen2.5:1.5b", recover_missing_citation:true});
+});

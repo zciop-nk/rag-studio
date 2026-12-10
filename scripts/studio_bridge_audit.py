@@ -18,10 +18,10 @@ def main() -> None:
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    rows, digest = read_rows(args.cache)
+    rows, digest = read_rows(args.cache, sample=192)
     args.out.mkdir(parents=True, exist_ok=True)
     reports = []
-    for offset in (0, 64):
+    for offset in (0, 64, 128):
         corpus, cases = inputs(rows[offset : offset + 64])
         baseline = graph("multihop")
         raw = baseline.model_dump(mode="json")
@@ -29,15 +29,24 @@ def main() -> None:
         candidate = PipelineSpec.model_validate(raw)
         art = engine.build_offline(baseline, corpus)
         old = [evaluate_one(baseline, art, case, qid) for qid, case in cases.items()]
-        new = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        new = [evaluate_one(candidate, art, case, qid, include_bridge=True) for qid, case in cases.items()]
         assert [d["id"] for d in old] == [d["id"] for d in new]
         metrics = ("recall5", "all5", "ndcg5")
+        decisions = [d["bridge_decision"] for d in new if d["bridge_decision"] is not None]
         row = {
             "offset": offset,
             "questions": len(cases),
             "documents": len(corpus),
             "baseline": aggregate(old),
             "bridge": aggregate(new),
+            "scope": "previously observed" if offset < 128 else "new to bridge audit (not blind final)",
+            "bridge_decisions": {
+                "evaluated": len(decisions),
+                "considered": sum(d["considered"] for d in decisions),
+                "eligible": sum(d["eligible"] for d in decisions),
+                "searched": sum(d["searched"] for d in decisions),
+                "accepted": sum(d["accepted"] for d in decisions),
+            },
             "worsened": {m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
             "improved": {m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
             "automatic_promotion": False,

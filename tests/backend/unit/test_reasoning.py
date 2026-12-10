@@ -534,3 +534,30 @@ def test_bridge_preserves_all_but_last_rank_and_requires_title():
     after, _, notes = engine.run_online(PipelineSpec.model_validate(raw), art, "Orchid expedition origin")
     assert [h.chunk_id for h in before[:2]] == [h.chunk_id for h in after[:2]]
     assert after[-1].chunk_id == "target" and notes[0]["steps"][-1]["accepted"]
+
+
+def test_bridge_skips_missing_duplicate_and_already_ranked_titles():
+    corpus = [
+        engine.ChunkRecord("a", "Orchid expedition origin. It was led by Ada Lovelace."),
+        engine.ChunkRecord("b", "Orchid expedition origin notes."),
+        engine.ChunkRecord("c", "Orchid expedition summary."),
+        engine.ChunkRecord("loose", "Biography of Ada Lovelace."),
+    ]
+    raw = spec("retrieve.multihop").model_dump(mode="json")
+    baseline = PipelineSpec.model_validate(raw)
+    next(n for n in raw["nodes"] if n["id"] == "r")["params"]["bridge_terms"] = True
+    candidate = PipelineSpec.model_validate(raw)
+    for extra in (
+        [],
+        [
+            engine.ChunkRecord("title1", "Ada Lovelace\nOne."),
+            engine.ChunkRecord("title2", "Ada Lovelace\nTwo."),
+        ],
+        [engine.ChunkRecord("title", "Ada Lovelace\nOrchid expedition origin Orchid expedition origin.")],
+    ):
+        art = engine.build_offline(baseline, [*corpus, *extra])
+        before, _, _ = engine.run_online(baseline, art, "Orchid expedition origin")
+        after, _, notes = engine.run_online(candidate, art, "Orchid expedition origin")
+        assert [h.chunk_id for h in before] == [h.chunk_id for h in after]
+        assert len(notes[0]["steps"]) == 1
+        assert notes[1]["kind"] == "bridge_decision" and not notes[1]["searched"]
