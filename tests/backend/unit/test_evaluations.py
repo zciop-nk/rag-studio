@@ -964,3 +964,26 @@ def test_cycle_requires_full_locked_dev_and_never_activates(client: TestClient, 
     assert result["source_version"] == original["conditions"]["target"]
     with app.state.db.session() as s:
         assert plsvc.get_pipeline(s, pid).active_version_id == original["conditions"]["target"]
+
+
+def test_cycle_falls_back_to_architecture_without_regression(client: TestClient, app):
+    pid, did = setup(client, app, answer=False)
+    base = f"/api/v1/projects/{pid}"
+    assert client.post(f"{base}/datasets/{did}:freeze").is_success
+    original = run_eval(client, app, pid, dataset_id=did, split="dev", k=3)
+    path = f"{base}/evaluations/{original['id']}/improvement-cycle"
+    response = client.post(path, json={"confirmed": True, "max_rounds": 3, "max_evaluations": 12})
+    assert response.status_code == 202, response.text
+    drain(app)
+    result = client.get(path).json()["data"]
+    assert result["status"] == "completed", result
+    assert result["used_evaluations"] <= 12
+    assert len(result["rounds"]) <= 3
+    tried = [(row["base_evaluation"], row["strategy"]) for row in result["rounds"]]
+    assert len(tried) == len(set(tried))
+    for row in result["rounds"]:
+        for candidate in row["candidates"]:
+            if candidate["accepted"]:
+                assert candidate["gate"]["passed"] and candidate["origin_gate"]["passed"]
+    with app.state.db.session() as session:
+        assert plsvc.get_pipeline(session, pid).active_version_id == original["conditions"]["target"]

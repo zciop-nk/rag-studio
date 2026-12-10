@@ -48,6 +48,38 @@ def variants(raw: dict[str, Any], k: int) -> list[dict[str, Any]]:
             offer("적응형 BM25로 교체", spec)
             break
 
+    # A separate lexical signal is useful only when the graph has an unambiguous BM25 sink.
+    # Do not change existing hybrid or filtered paths or silently replace an embedding model.
+    if types <= {"source.snapshot", "index.bm25", "query.input", "retrieve.bm25", "answer.llm", "answer.extractive"}:
+        bm = next((n for n in raw["nodes"] if n["type"] == "retrieve.bm25"), None)
+        index = next((n for n in raw["nodes"] if n["type"] == "index.bm25"), None)
+        source = next((n for n in raw["nodes"] if n["type"] == "source.snapshot"), None)
+        if bm and index and source:
+            spec = copy.deepcopy(raw)
+            sparse_index, sparse_retrieve, fuse = (identifier(x) for x in ("sparse_index", "sparse_retrieve", "rrf"))
+            pool = min(100, max(2 * k, 10))
+            next(n for n in spec["nodes"] if n["id"] == bm["id"])["params"]["k"] = pool
+            spec["nodes"] += [
+                {
+                    "id": sparse_index,
+                    "type": "index.sparse",
+                    "params": {"tokenizer": index["params"].get("tokenizer", "kiwi")},
+                },
+                {"id": sparse_retrieve, "type": "retrieve.sparse", "params": {"k": pool}},
+                {"id": fuse, "type": "fuse.rrf", "params": {"top": k}},
+            ]
+            spec["edges"] = [[fuse if a == bm["id"] else a, b] for a, b in spec["edges"]]
+            spec["edges"] += [
+                [source["id"], sparse_index],
+                [sparse_index, sparse_retrieve],
+                [query, sparse_retrieve],
+                [bm["id"], fuse],
+                [sparse_retrieve, fuse],
+            ]
+            spec["lanes"]["offline"].append(sparse_index)
+            spec["lanes"]["online"] += [sparse_retrieve, fuse]
+            offer("BM25 + TF-IDF 하이브리드", spec)
+
     answer = next((n for n in raw["nodes"] if n["type"].startswith("answer.")), None)
     candidates = {n["id"] for n in raw["nodes"] if REGISTRY[n["type"]].output == "candidates"}
     if answer:
