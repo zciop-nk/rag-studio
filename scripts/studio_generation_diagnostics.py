@@ -58,6 +58,15 @@ def run_model(cfg, question, evidence, profile):
         ' If insufficient, return {"status":"abstained","answer":"","citations":[]}.'
         " Cite only supporting document numbers that exist."
     )
+    format_schema = structured_answer.schema(len(evidence))
+    if profile == "structured_focused":
+        messages[0]["content"] += (
+            " Cite the smallest sufficient set: at most three distinct sentence numbers. "
+            "Each cited sentence must support the answer or an essential intermediate fact. "
+            "Do not cite neighboring or merely related text."
+        )
+        format_schema["properties"]["citations"]["maxItems"] = 3
+        format_schema["properties"]["citations"]["uniqueItems"] = True
     response = (
         httpx.post(
             BASE + "/api/chat",
@@ -65,7 +74,7 @@ def run_model(cfg, question, evidence, profile):
                 "model": cfg.model,
                 "messages": messages,
                 "stream": False,
-                "format": structured_answer.schema(len(evidence)),
+                "format": format_schema,
                 "options": {"temperature": 0, "num_predict": 192},
             },
             timeout=cfg.timeout,
@@ -76,6 +85,10 @@ def run_model(cfg, question, evidence, profile):
     )
     raw = response["message"]["content"]
     result = structured_answer.parse(raw, evidence)
+    if profile == "structured_focused" and result.status == "answered":
+        citations = json.loads(raw)["citations"]
+        if len(citations) > 3 or len(citations) != len(set(citations)):
+            result = generate.GenResult(None, [], "error", error={"code": "CITATION_LIMIT", "retryable": True})
     return result, raw, response.get("prompt_eval_count"), response.get("eval_count")
 
 

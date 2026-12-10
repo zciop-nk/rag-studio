@@ -28,6 +28,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_bridge_audit.py --cache "$RUNNER_TEMP/hf" --out dist/bridge-audit
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_bridge_audit.py --fresh --cache "$RUNNER_TEMP/hf" --out dist/bridge-audit/fresh
       - uses: actions/upload-artifact@v4
         if: always()
         with:

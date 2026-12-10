@@ -18,10 +18,12 @@ def main() -> None:
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    rows, digest = read_rows(args.cache, sample=192)
+    p.add_argument("--fresh", action="store_true", help="fixed new 192:384 cohort, no parameter tuning")
+    rows, digest = read_rows(args.cache, sample=384 if args.fresh else 192)
     args.out.mkdir(parents=True, exist_ok=True)
     reports = []
-    for offset in (0, 64, 128):
+    offsets = (192, 256, 320) if args.fresh else (0, 64, 128)
+    for offset in offsets:
         corpus, cases = inputs(rows[offset : offset + 64])
         baseline = graph("multihop")
         raw = baseline.model_dump(mode="json")
@@ -39,7 +41,7 @@ def main() -> None:
             "documents": len(corpus),
             "baseline": aggregate(old),
             "bridge": aggregate(new),
-            "scope": "previously observed" if offset < 128 else "new to bridge audit (not blind final)",
+            "scope": "fixed new cohort" if args.fresh else "previously observed bridge development cohort",
             "bridge_decisions": {
                 "evaluated": len(decisions),
                 "considered": sum(d["considered"] for d in decisions),
@@ -49,6 +51,7 @@ def main() -> None:
             },
             "worsened": {m: sum(b[m] < a[m] - 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
             "improved": {m: sum(b[m] > a[m] + 1e-12 for a, b in zip(old, new, strict=True)) for m in metrics},
+            "sample_ids": list(cases),
             "automatic_promotion": False,
         }
         reports.append(row)
