@@ -89,6 +89,10 @@ def cross_available() -> bool:
     return _model_root is not None and installed_cross(_model_root, verify=True) is not None
 
 
+def cross_export_metadata() -> dict[str, Any] | None:
+    return installed_cross(_model_root, verify=True) if _model_root is not None else None
+
+
 def cross_factory() -> CrossEncoder:
     try:
         if _model_root is None:

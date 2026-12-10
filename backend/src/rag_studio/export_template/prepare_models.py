@@ -1,0 +1,54 @@
+"""Explicit public model download. No model weights are redistributed with the export."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import tempfile
+from pathlib import Path
+
+from huggingface_hub import hf_hub_download
+
+from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross
+
+ROOT = Path(__file__).resolve().parent
+
+
+def main() -> None:
+    expected = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8")).get("cross_model")
+    if expected is None:
+        return
+    if expected["revision"] != CrossEncoder.REVISION or set(expected["files"]) != set(CrossEncoder.FILES):
+        raise ValueError("model manifest mismatch")
+    model_root = ROOT / "models"
+    model_root.mkdir(exist_ok=True)
+    current = installed_cross(model_root)
+    if current == expected:
+        return
+    destination = model_root / CrossEncoder.MODEL
+    if destination.exists():
+        raise ValueError("existing model differs; move it aside and retry")
+    with tempfile.TemporaryDirectory(dir=model_root) as temp:
+        stage = Path(temp) / "artifact"
+        stage.mkdir()
+        for name in CrossEncoder.FILES:
+            source = Path(hf_hub_download(CrossEncoder.REPO, name, revision=CrossEncoder.REVISION, token=False))
+            item = expected["files"][name]
+            with source.open("rb") as stream:
+                if (
+                    source.stat().st_size != item["size"]
+                    or hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]
+                ):
+                    raise ValueError("downloaded model digest mismatch")
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        (stage / "manifest.json").write_text(json.dumps(expected), encoding="utf-8")
+        stage.rename(destination)
+    if installed_cross(model_root) != expected:
+        raise ValueError("model verification failed")
+
+
+if __name__ == "__main__":
+    main()

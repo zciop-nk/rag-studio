@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import artifacts, engine
+from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from rag_studio.runtime.dense import Embedder, get_embedder
 
 ROOT = Path(__file__).resolve().parent
@@ -36,10 +37,18 @@ def _embedder(name: str) -> Embedder:
     return get_embedder(name)
 
 
+@lru_cache(maxsize=1)
+def _cross() -> CrossEncoder:
+    _, _, manifest = _load()
+    if installed_cross(ROOT / "models") != manifest.get("cross_model"):
+        raise ValueError("Cross-Encoder model does not match export manifest")
+    return load_cross(ROOT / "models")
+
+
 def search(question: str, history: list[str] | None = None) -> list[dict[str, Any]]:
     """질문 → 최종 검색 후보(순위대로). 원문을 포함한 패키지면 청크 글도 돌려준다."""
     spec, art, _ = _load()
-    cands, _stages, _notes = engine.run_online(spec, art, question, _embedder, history=history)
+    cands, _stages, _notes = engine.run_online(spec, art, question, _embedder, history=history, cross_encoder=_cross)
     out = []
     for c in cands:
         rec = art.corpus.get(c.chunk_id)
