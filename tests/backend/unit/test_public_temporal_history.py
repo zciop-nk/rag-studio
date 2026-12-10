@@ -8,7 +8,6 @@ import pytest
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
 
-
 # https://www.dol.gov/agencies/whd/minimum-wage/history/chart
 # General federal rates for covered nonexempt workers, historical excerpt 1978–2009.
 FACTS = [
