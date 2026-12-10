@@ -35,7 +35,15 @@ jobs:
           curl -fsS http://127.0.0.1:11434/api/version
           docker exec rs-ollama ollama pull qwen2.5:1.5b
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --out dist/guided-paired/extractive.json
-      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --ollama-model qwen2.5:1.5b --out dist/guided-paired/ollama.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --ollama-model qwen2.5:1.5b --recovery --out dist/guided-paired/ollama.json
+      - name: Compare retrieval configurations on fixed cohorts
+        run: |
+          for offset in 32 64; do
+            for mode in fast balanced quality; do
+              uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --offset "$offset" --candidate "$mode" --out "dist/guided-paired/retrieval-$offset-$mode.json"
+            done
+          done
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_guided_first_build_audit.py --cache "$RUNNER_TEMP/hf" --offset 64 --ollama-model qwen2.5:1.5b --recovery --out dist/guided-paired/ollama-64.json
       - name: Compare same corpus and question IDs
         run: |
           python - <<'PY'
@@ -51,6 +59,14 @@ jobs:
           summary = {"baseline": a["metrics"], "local": b["metrics"], "answer_errors": b["answer_errors"], "delta": {k: b["metrics"][k] - a["metrics"][k] for k in a["metrics"]}, "automatic_promotion": False}
           (p / "comparison.json").write_text(json.dumps(summary, indent=2))
           print(json.dumps(summary))
+          for offset, local in ((32, b), (64, json.loads((p / "ollama-64.json").read_text()))):
+              rows = local["details"]
+              assert all(row["recovery_f1"] == row["f1"] and row["recovery_status"] == row["answer_status"] for row in rows if not row["retry_attempted"])
+              print(json.dumps({"offset": offset, "original_errors": local["answer_errors"], "recovery_errors": local["recovery_errors"], "attempts": local["recovery_attempts"], "accepted": local["recovery_accepted"], "original": local["metrics"], "recovery": local["recovery_metrics"], "recovery_latency_ms": local["recovery_latency_ms"], "automatic_promotion": False}))
+              variants = {mode: json.loads((p / f"retrieval-{offset}-{mode}.json").read_text()) for mode in ("fast", "balanced", "quality")}
+              assert len({item["sha256"] for item in variants.values()}) == 1
+              assert all([row["id"] for row in item["details"]] == [row["id"] for row in rows] for item in variants.values())
+              print(json.dumps({"offset": offset, "retrieval_variants": {mode: item["metrics"] for mode, item in variants.items()}, "automatic_promotion": False}))
           PY
       - uses: actions/upload-artifact@v4
         if: always()

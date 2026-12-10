@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import tempfile
+import time
 from pathlib import Path
 from statistics import mean
 from typing import Any
@@ -12,19 +13,31 @@ from typing import Any
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from studio_generalization import write
-from studio_generation_diagnostics import score
+from studio_generation_diagnostics import BASE, run_model, score
 from studio_hotpot_audit import inputs, read_rows
 
 from rag_studio.app import create_app
 from rag_studio.application import jobs
+from rag_studio.runtime import generate, llm
 from rag_studio.settings import Settings
 from rag_studio.storage.migrate import upgrade
 from rag_studio.storage.models_data import Chunk
 
 
-def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
+def run(
+    cache: Path,
+    ollama_model: str | None = None,
+    *,
+    offset: int = 32,
+    candidate: str | None = None,
+    recovery: bool = False,
+) -> dict[str, Any]:
     rows, digest = read_rows(cache)
-    corpus, cases = inputs(rows[32:48])
+    if offset < 0 or offset + 16 > len(rows):
+        raise ValueError("invalid audit slice")
+    if recovery and not ollama_model:
+        raise ValueError("recovery requires actual local model")
+    corpus, cases = inputs(rows[offset : offset + 16])
     with tempfile.TemporaryDirectory(prefix="rs-guided-audit-") as temp:
         root = Path(temp)
         url = f"sqlite:///{(root / 'app.db').as_posix()}"
@@ -72,7 +85,8 @@ def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
             idea = next(i for i in ideas["ideas"] if i["task"] == "general")
             brief = {"purpose": idea["purpose"], "task": "general", "snapshot_id": snap}
             rec = data("POST", base + "/recommendations", json=brief)
-            request = {**brief, "candidate_id": rec["recommended"], "ollama_model": ollama_model}
+            selected = candidate or rec["recommended"]
+            request = {**brief, "candidate_id": selected, "ollama_model": ollama_model}
             data("POST", base + "/first-build", json=request)
             drain()
             version = data("POST", base + "/first-build", json=request | {"phase": "finish"})
@@ -92,6 +106,39 @@ def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
                 ranked = [doc_of_chunk[c["chunk_id"]] for c in stages[-1]["candidates"][:5]] if stages else []
                 gold = set(case["gold"])
                 em, f1 = score(result["answer"] or "", case["answer"])
+                error = (result.get("error") or {}).get("code")
+                if not ollama_model and result["status"] != "succeeded":
+                    raise ValueError("extractive baseline failed")
+                final_answer, final_status = result["answer"], result["answer_status"]
+                final_citations = [c["chunk_id"] for c in result["citations"]]
+                retry_ms = 0.0
+                attempted = recovery and error == "CITATION_MISSING"
+                accepted = False
+                retry_error = None
+                if attempted:
+                    stage = next(st for st in result["stages"] if "answer.llm" in st["name"])
+                    evidence = [
+                        generate.EvidenceItem(c["chunk_id"], out["texts"][c["chunk_id"]]) for c in stage["candidates"]
+                    ]
+                    started = time.perf_counter()
+                    cfg = llm.ProviderConfig("ollama", BASE, ollama_model, timeout=60)
+                    try:
+                        retry, _, _, _ = run_model(cfg, case["question"], evidence, "concise")
+                        retry_error = (retry.error or {}).get("code")
+                        allowed = [e.chunk_id for e in evidence]
+                        accepted = (
+                            retry.status == "answered"
+                            and bool(retry.answer)
+                            and bool(retry.citations)
+                            and not generate.verify_citations(retry.citations, allowed)
+                        )
+                        if accepted:
+                            final_answer, final_status, final_citations = retry.answer, retry.status, retry.citations
+                    except llm.LLMError as exc:
+                        retry_error = exc.code
+                    retry_ms = (time.perf_counter() - started) * 1000
+                final_em, final_f1 = score(final_answer or "", case["answer"])
+                gold_citations = {doc_of_chunk[cid] for cid in final_citations} & gold
                 details.append(
                     {
                         "id": qid,
@@ -101,11 +148,28 @@ def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
                         "f1": f1,
                         "latency_ms": result["latency_ms"],
                         "answer_status": result["answer_status"],
+                        "answer_error": error,
+                        "ranked": ranked,
+                        "retry_attempted": attempted,
+                        "retry_accepted": accepted,
+                        "retry_error": retry_error,
+                        "recovery_em": final_em,
+                        "recovery_f1": final_f1,
+                        "recovery_status": final_status,
+                        "recovery_latency_ms": result["latency_ms"] + retry_ms,
+                        "recovery_citation_recall": len(gold_citations) / len(gold),
                     }
                 )
             metric_keys = ("recall5", "hit5", "em", "f1", "latency_ms")
             return {
-                "scope": "HotpotQA validation offset 32, guided paragraph 800, no gold in selection",
+                "scope": "HotpotQA guided paragraph 800, no gold in selection",
+                "offset": offset,
+                "recovery_experimental": recovery,
+                "recovery_attempts": sum(d["retry_attempted"] for d in details),
+                "recovery_accepted": sum(d["retry_accepted"] for d in details),
+                "recovery_errors": sum(d["recovery_status"] == "error" for d in details),
+                "recovery_metrics": {key: mean(d[key] for d in details) for key in ("recovery_em", "recovery_f1")},
+                "recovery_latency_ms": mean(d["recovery_latency_ms"] for d in details),
                 "answer_mode": "ollama" if ollama_model else "extractive",
                 "ollama_model": ollama_model,
                 "answer_errors": sum(d["answer_status"] == "error" for d in details),
@@ -113,7 +177,8 @@ def run(cache: Path, ollama_model: str | None = None) -> dict[str, Any]:
                 "documents": len(docs),
                 "questions": len(cases),
                 "topic_evidence_checks": evidence_count,
-                "selected_candidate": rec["recommended"],
+                "selected_candidate": selected,
+                "recommended_candidate": rec["recommended"],
                 "external_model_calls": 0,
                 "metrics": {key: mean(d[key] for d in details) for key in metric_keys},
                 "details": details,
@@ -125,8 +190,11 @@ def main() -> None:
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--ollama-model", default=None)
+    p.add_argument("--offset", type=int, default=32)
+    p.add_argument("--candidate", choices=("fast", "balanced", "quality"))
+    p.add_argument("--recovery", action="store_true")
     args = p.parse_args()
-    report = run(args.cache, args.ollama_model)
+    report = run(args.cache, args.ollama_model, offset=args.offset, candidate=args.candidate, recovery=args.recovery)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
     print(json.dumps({k: v for k, v in report.items() if k != "details"}, ensure_ascii=False), flush=True)
