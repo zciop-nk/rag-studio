@@ -13,6 +13,16 @@ test("자료 업로드부터 주제 추천 및 첫 로컬 RAG 만들기", async 
   await expect(page.getByText("이 자료로 만들 수 있는 것")).toBeVisible({timeout:30000});
   await expect(page.getByText("문제 해결 도우미", {exact:true})).toBeVisible();
   await page.getByRole("button", {name:"이 목적 사용하기"}).first().click();
+  const recovery = page.getByRole("checkbox", {name:"인용 누락 시 로컬 모델로 한 번 다시 답변하기 (실험)"});
+  await expect(recovery).toHaveCount(0);
+  await page.getByLabel("답변 방식").selectOption("ollama");
+  await expect(recovery).not.toBeChecked();
+  await recovery.check();
+  await page.getByLabel("답변 방식").selectOption("extractive");
+  await expect(recovery).toHaveCount(0);
+  await page.getByLabel("답변 방식").selectOption("ollama");
+  await expect(recovery).not.toBeChecked();
+  await page.getByLabel("답변 방식").selectOption("extractive");
   await page.getByRole("button", {name:"자료 준비하기", exact:true}).click();
   await page.getByRole("button", {name:"첫 구성 적용하고 질문하기"}).click({timeout:30000});
   await expect(page).toHaveURL(new RegExp(`/projects/${pid}/playground`));

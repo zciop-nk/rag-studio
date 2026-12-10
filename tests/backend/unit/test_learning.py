@@ -395,6 +395,7 @@ def test_first_build_local_model_is_opt_in_and_blocks_external_provider(
     answer = next(n for n in draft["spec"]["nodes"] if n["type"] == "answer.llm")
     assert answer["params"]["model"] == "qwen2.5:1.5b"
     assert answer["params"]["prompt_profile"] == "grounded"
+    assert answer["params"]["recover_missing_citation"] is False
 
 
 def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):
@@ -419,3 +420,20 @@ def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):
     assert all(i["task"] != "temporal" for i in report["ideas"])
     other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
     assert client.get(f"/api/v1/projects/{other}/source-ideas", params={"snapshot_id": snap["id"]}).status_code == 404
+
+
+def test_first_build_recovery_requires_explicit_local_selection(client: TestClient, app, monkeypatch: pytest.MonkeyPatch):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    snap = client.get(f"{base}/snapshots").json()["data"][0]["id"]
+    request = {"snapshot_id": snap, "candidate_id": "balanced", "recover_missing_citation": True}
+    denied = client.post(f"{base}/first-build", json=request)
+    assert denied.status_code == 422 and denied.json()["error"]["code"] == "LOCAL_PROVIDER_REQUIRED"
+    monkeypatch.setattr(llm, "installed_ollama_models", lambda _url: ["qwen2.5:1.5b"])
+    request["ollama_model"] = "qwen2.5:1.5b"
+    assert client.post(f"{base}/first-build", json=request).is_success
+    drain(app)
+    assert client.post(f"{base}/first-build", json=request | {"phase": "finish"}).is_success
+    draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
+    answer = next(n for n in draft["spec"]["nodes"] if n["type"] == "answer.llm")
+    assert answer["params"]["recover_missing_citation"] is True
