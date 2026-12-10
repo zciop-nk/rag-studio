@@ -110,7 +110,7 @@ def reparse(s: Session, pid: str, doc_id: str, options: dict[str, Any]) -> str:
     ):
         if rev.id in j.params.get("revision_ids", []):
             raise DomainError("SOURCE_BUSY", "자료 처리 중이에요. 완료 또는 취소 후 다시 읽으세요", status_code=409)
-    allowed = {"csv_header", "ocr"}
+    allowed = {"csv_header", "ocr", "ocr_profile"}
     seq = (s.scalar(select(func.max(DocumentRevision.seq)).where(DocumentRevision.document_id == doc.id)) or 0) + 1
     new = DocumentRevision(
         id=jobs.new_id("rev"),

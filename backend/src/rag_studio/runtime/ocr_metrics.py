@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any
 
 GROUPS = {"printed", "handwritten_child", "handwritten_adult", "handwritten_unknown", "mixed"}
 MAX_CHARS = 10000
+NUMBERS = re.compile(r"[+-]?\d+(?:[.,]\d+)*")
 
 
 def normalize(text: str) -> str:
     return unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def edit_distance(a: str, b: str) -> int:
+def edit_distance(a: Sequence[str], b: Sequence[str]) -> int:
     if len(a) > MAX_CHARS or len(b) > MAX_CHARS:
         raise ValueError("OCR evaluation text exceeds per-sample limit")
     if len(a) < len(b):
@@ -42,8 +45,14 @@ def evaluate(samples: list[dict[str, Any]]) -> dict[str, Any]:
         predicted = normalize(sample["prediction"])
         if not reference:
             raise ValueError("empty reference")
+        words, predicted_words = reference.split(), predicted.split()
+        numbers, predicted_numbers = NUMBERS.findall(reference), NUMBERS.findall(predicted)
         detail = {
             "id": sid,
+            "words": len(words),
+            "word_edits": edit_distance(words, predicted_words),
+            "numbers": len(numbers),
+            "numeric_edits": edit_distance(numbers, predicted_numbers),
             "chars": len(reference),
             "edits": edit_distance(reference, predicted),
             "exact": reference == predicted,
@@ -56,6 +65,19 @@ def evaluate(samples: list[dict[str, Any]]) -> dict[str, Any]:
             "samples": len(rows),
             "reference_chars": sum(r["chars"] for r in rows),
             "cer": sum(r["edits"] for r in rows) / sum(r["chars"] for r in rows),
+            "reference_words": sum(r["words"] for r in rows),
+            "wer": (
+                sum(r["word_edits"] for r in rows) / sum(r["words"] for r in rows)
+                if sum(r["words"] for r in rows)
+                else None
+            ),
+            "reference_numbers": sum(r["numbers"] for r in rows),
+            "numeric_edits": sum(r["numeric_edits"] for r in rows),
+            "numeric_error_rate": (
+                sum(r["numeric_edits"] for r in rows) / sum(r["numbers"] for r in rows)
+                if sum(r["numbers"] for r in rows)
+                else None
+            ),
             "exact_match": sum(r["exact"] for r in rows) / len(rows),
             "empty_predictions": sum(r["empty"] for r in rows),
             "details": rows,

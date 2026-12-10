@@ -1,0 +1,36 @@
+name: Studio real Korean OCR public audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/runtime/ocr_metrics.py'
+      - 'backend/src/rag_studio/adapters/docling_parser.py'
+      - 'scripts/studio_public_ocr_audit.py'
+      - '.github/workflows/studio-public-ocr.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
+      - run: uv sync --locked --extra ocr
+      - run: uv run --no-sync python scripts/studio_public_ocr_audit.py --cache "$RUNNER_TEMP/hf" --out dist/public-ocr.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: korean-ocr-metrics
+          path: dist/public-ocr.json
+          if-no-files-found: warn
