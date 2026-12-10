@@ -128,10 +128,10 @@ def run(cache: Path) -> dict[str, Any]:
     return {
         "dataset": REPO,
         "revision": REVISION,
-        "scope": "3 public gazette images; PDF pipeline and native-image OCR diagnostics; strict CER/WER/numeric errors",
+        "scope": "3 gazette images; PDF and native-image OCR; strict CER/WER/numeric errors",
         "metrics": {profile: evaluate(rows)["all"] for profile, rows in samples.items()},
         "layout_diagnostic": {profile: evaluate(rows)["all"] for profile, rows in projected.items()},
-        "layout_diagnostic_scope": "Markdown pipe/separator removal and whitespace collapse; not an OCR accuracy replacement",
+        "layout_diagnostic_scope": "Remove Markdown separators and collapse whitespace; diagnostic only",
         "details": details,
         "automatic_promotion": False,
     }
