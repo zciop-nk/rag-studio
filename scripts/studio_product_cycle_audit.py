@@ -18,9 +18,11 @@ from rag_studio.settings import Settings
 from rag_studio.storage.migrate import upgrade
 
 
-def run(cache: Path) -> dict[str, Any]:
+def run(cache: Path, baseline_k: int = 1, offset: int = 0) -> dict[str, Any]:
     rows, digest = read_rows(cache)
-    corpus, cases = inputs(rows[:16])
+    if baseline_k not in (1, 5) or offset not in (0, 16) or len(rows) < offset + 16:
+        raise ValueError("unsupported audit cohort or baseline")
+    corpus, cases = inputs(rows[offset : offset + 16])
     with tempfile.TemporaryDirectory(prefix="rs-public-cycle-") as temp:
         root = Path(temp)
         url = f"sqlite:///{(root / 'app.db').as_posix()}"
@@ -62,7 +64,7 @@ def run(cache: Path) -> dict[str, Any]:
             maximum = max(800, max(loc["char_end"] for loc in locators.values()))
             data("POST", base + "/snapshots", json={"chunk_config": {"max_chars": maximum, "overlap_chars": 0}})
             drain()
-            did = data("POST", base + "/datasets", json={"name": "Public validation DEV stress test"})["id"]
+            did = data("POST", base + "/datasets", json={"name": f"Public validation DEV k={baseline_k} offset={offset}"})["id"]
             original = "\n".join(
                 json.dumps({"external_id": qid, "question": case["question"], "source_split": "dev"})
                 for qid, case in cases.items()
@@ -81,8 +83,8 @@ def run(cache: Path) -> dict[str, Any]:
                 data("PATCH", f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
             data("POST", f"{base}/datasets/{did}:freeze")
             raw = graph("bm25").model_dump(mode="json")
-            # Intentionally weak candidate limit stresses the controller, not the production default.
-            next(n for n in raw["nodes"] if n["type"] == "retrieve.bm25")["params"]["k"] = 1
+            # k=1 stress baseline; k=5 normal top-5 baseline. Neither is an official score.
+            next(n for n in raw["nodes"] if n["type"] == "retrieve.bm25")["params"]["k"] = baseline_k
             data("PUT", base + "/pipelines/default/draft", json=raw)
             data("POST", base + "/indexes", json={})
             drain()
@@ -101,8 +103,8 @@ def run(cache: Path) -> dict[str, Any]:
                 raise ValueError("duplicate cycle submitted")
             drain()
             result = data("GET", path)
-            if result["status"] != "completed" or not result["rounds"]:
-                raise ValueError(f"cycle did not exercise candidate selection: {result}")
+            if result["status"] != "completed" or (baseline_k == 1 and not result["rounds"]):
+                raise ValueError(f"cycle did not complete: {result}")
             if result["used_evaluations"] > config["max_evaluations"] or len(result["rounds"]) > config["max_rounds"]:
                 raise ValueError("cycle limits exceeded")
             for round_result in result["rounds"]:
@@ -113,7 +115,7 @@ def run(cache: Path) -> dict[str, Any]:
                         or candidate["gain"] <= 0
                     ):
                         raise ValueError("candidate bypassed regression guard")
-            if not result["recommended_version_id"]:
+            if baseline_k == 1 and not result["recommended_version_id"]:
                 raise ValueError("stress baseline was not improved")
             # Verify no implicit activation, no test evaluation and a queued cancellation boundary.
             with app.state.db.session() as s:
@@ -137,7 +139,10 @@ def run(cache: Path) -> dict[str, Any]:
                 raise ValueError("cancelled cycle resumed")
             recommended = data("GET", f"{base}/evaluations/{result['current']}")
             return {
-                "scope": "HotpotQA validation subset; all distractor passages pooled; stress baseline k=1",
+                "scope": "HotpotQA validation subset; all distractor passages pooled",
+                "baseline_k": baseline_k,
+                "offset": offset,
+                "improved": bool(result["recommended_version_id"]),
                 "file_sha256": digest,
                 "case_ids": list(cases),
                 "documents": len(corpus),
@@ -156,8 +161,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--baseline-k", type=int, choices=(1, 5), default=1)
+    parser.add_argument("--offset", type=int, choices=(0, 16), default=0)
     args = parser.parse_args()
-    report = run(args.cache)
+    report = run(args.cache, args.baseline_k, args.offset)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
     print(json.dumps({k: v for k, v in report.items() if k != "rounds"}, ensure_ascii=False), flush=True)
