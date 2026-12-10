@@ -358,3 +358,27 @@ def test_first_build_requires_ready_index_and_preserves_existing_versions(client
     assert client.post(f"{base}/first-build", json=request).status_code == 409
     query = client.post(f"{base}/query", json={"question": "연차는 며칠인가요?", "mode": "answer"})
     assert query.is_success, query.text
+
+
+def test_source_ideas_snapshot_bound_and_tail_evidence(client: TestClient, app):
+    pid = client.post("/api/v1/projects", json={"name": "Snapshot ideas"}).json()["data"]["id"]
+    base = f"/api/v1/projects/{pid}"
+    raw = ("neutral material " * 850 + "manual error code E42").encode()
+    assert client.post(f"{base}/sources", files=[("files", ("original.txt", raw))]).is_success
+    drain(app)
+    assert client.post(f"{base}/snapshots", json={}).is_success
+    drain(app)
+    snap = client.get(f"{base}/snapshots").json()["data"][0]
+    assert client.post(f"{base}/sources", files=[("files", ("new.txt", b"policy effective date"))]).is_success
+    drain(app)
+    report = client.get(f"{base}/source-ideas", params={"snapshot_id": snap["id"]}).json()["data"]
+    assert report["snapshot_id"] == snap["id"] and report["ready_documents"] == 1
+    assert report["sampled_chars"] < report["total_chars"]
+    technical = next(i for i in report["ideas"] if i["task"] == "technical")
+    for e in technical["evidence"]:
+        assert e["revision_id"] in snap["revision_ids"]
+        assert raw.decode()[e["char_start"] : e["char_end"]] == e["excerpt"]
+        assert e["char_start"] > 8000
+    assert all(i["task"] != "temporal" for i in report["ideas"])
+    other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{other}/source-ideas", params={"snapshot_id": snap["id"]}).status_code == 404

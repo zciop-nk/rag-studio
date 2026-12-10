@@ -51,20 +51,23 @@ def run(cache: Path) -> dict[str, Any]:
                 raise ValueError("source upload incomplete")
             ids = {d["name"]: d["id"] for d in docs}
             by_doc = {ids[name]: cid for cid, name in names.items()}
-            ideas = data("GET", base + "/source-ideas")
+            data("POST", base + "/snapshots", json={"chunk_config": {"max_chars": 800, "method": "paragraph"}})
+            drain()
+            snapshot = data("GET", base + "/snapshots")[0]
+            snap = snapshot["id"]
+            ideas = data("GET", base + "/source-ideas", params={"snapshot_id": snap})
+            assert ideas["snapshot_id"] == snap
             if ideas["external_calls"] or not ideas["ideas"]:
                 raise ValueError("unexpected recommendation result")
             evidence_count = 0
             for idea in ideas["ideas"]:
                 for e in idea["evidence"]:
+                    assert e["revision_id"] in snapshot["revision_ids"]
                     path = f"{base}/sources/{e['document_id']}/revisions/{e['revision_id']}/text"
                     original = data("GET", path)["text"]
                     if original[e["char_start"] : e["char_end"]] != e["excerpt"]:
                         raise ValueError("source suggestion evidence mismatch")
                     evidence_count += 1
-            data("POST", base + "/snapshots", json={"chunk_config": {"max_chars": 800, "method": "paragraph"}})
-            drain()
-            snap = data("GET", base + "/snapshots")[0]["id"]
             # Select the general-purpose option without using question labels or gold answers to choose.
             idea = next(i for i in ideas["ideas"] if i["task"] == "general")
             brief = {"purpose": idea["purpose"], "task": "general", "snapshot_id": snap}
