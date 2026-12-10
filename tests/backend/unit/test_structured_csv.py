@@ -3,7 +3,7 @@ import hashlib
 import io
 import json
 import os
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -75,7 +75,7 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
             reports = []
             for quality in (None, "5", "6", "8"):
                 rows = [(i, row) for i, row in enumerate(expected, 2) if quality is None or row["quality"] == quality]
-                for op, col in (("count", None), ("sum", "quality"), ("min", "alcohol"), ("max", "alcohol")):
+                for op, col in (("count", None), ("sum", "quality"), ("min", "alcohol"), ("max", "alcohol"), ("avg", "alcohol")):
                     filters = [{"column": "quality", "value": quality}] if quality is not None else []
                     request = {"operation": op, "column": col, "filters": filters}
                     response = client.post(endpoint + ":query", json=request)
@@ -86,6 +86,10 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
                         want = Decimal(len(rows))
                     elif op == "sum":
                         want = sum(nums)
+                    elif op == "avg":
+                        with localcontext() as ctx:
+                            ctx.prec = 120
+                            want = sum(nums) / len(nums)
                     elif op == "min":
                         want = min(nums)
                     else:
