@@ -114,7 +114,10 @@ def parse_xlsx(data: bytes) -> ParseResult:
             {"code": "XLSX_FORMULA_UNVERIFIED", "message": f"수식 {formula_count}개 계산값 제외 — 원본 검증 필요"}
         )
     warnings.append(
-        {"code": "XLSX_LAYOUT_REVIEW", "message": "첫 행을 열 제목으로 가정했어요. 병합 셀·다중 제목·표 범위를 확인하세요."}
+        {
+            "code": "XLSX_LAYOUT_REVIEW",
+            "message": "첫 행을 열 제목으로 가정했어요. 병합 셀·다중 제목·표 범위를 확인하세요.",
+        }
     )
     if not blocks:
         raise ParseError("FILE_EMPTY", "읽을 수 있는 Excel 셀이 없어요")
