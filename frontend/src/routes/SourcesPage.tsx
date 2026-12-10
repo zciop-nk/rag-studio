@@ -47,7 +47,7 @@ export function SourcesPage() {
   const snapshots = useQuery({ queryKey: ["snapshots", pid], queryFn: () => api.get<SnapshotInfo[]>(`/projects/${pid}/snapshots`) });
   const snapshotProgress = useQuery({ queryKey: ["snapshot-progress", pid, snapshotJob], enabled: !!snapshotJob, queryFn: () => api.get<{ status: string }>(`/jobs/${snapshotJob}`), refetchInterval: (q) => q.state.data && !["queued", "running"].includes(q.state.data.status) ? false : 800 });
   useEffect(() => { if (snapshotProgress.data?.status === "succeeded") void qc.invalidateQueries({ queryKey: ["snapshots", pid] }); }, [snapshotProgress.data?.status, qc, pid]);
-  useEffect(() => { if (guided && snapshotProgress.data?.status === "succeeded") nav(`/projects/${pid}/builder?recommend=1`); }, [guided, snapshotProgress.data?.status, nav, pid]);
+  useEffect(() => { if (guided && snapshotProgress.data?.status === "succeeded") { void qc.invalidateQueries({queryKey:["snapshots",pid]}); nav(`/projects/${pid}/builder?recommend=1`); } }, [guided, snapshotProgress.data?.status, nav, pid, qc]);
   // 처리 중 개수가 바뀌면(특히 0이 되는 순간) 품질 이슈·개요를 마지막으로 다시 불러온다
   const pendingCount = (docs.data ?? []).filter((d) => d.status === "pending").length;
   useEffect(() => {

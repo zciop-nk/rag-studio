@@ -7,15 +7,17 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import parsers
-from ..application import learning, pipelines, sources
+from ..application import final_test, learning, pipelines, sources
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import topic_advisor
 from ..runtime.assessment_plan import AssessmentInput, build_plan
 from ..storage.files import FileStore
+from ..storage.models_data import IndexRow, PipelineVersion
 from .deps import db_session, file_store
 
 router = APIRouter(prefix="/api/v1", tags=["learning"])
@@ -152,6 +154,65 @@ def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any
     if body.assessment is not None:
         rec["assessment"] = build_plan(body.assessment)
     return {"data": rec}
+
+
+class FirstBuildInput(RecommendationInput):
+    snapshot_id: str
+    candidate_id: Literal["fast", "balanced", "quality"]
+    phase: Literal["prepare", "finish"] = "prepare"
+
+
+@router.post("/projects/{pid}/first-build")
+def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
+    """First local RAG only. Existing drafts or versions are never replaced by this shortcut."""
+    final_test.lock(s)
+    p = pipelines.get_pipeline(s, pid)
+    existing = s.scalar(select(PipelineVersion.id).where(PipelineVersion.pipeline_id == p.id).limit(1))
+    if p.active_version_id or p.draft_etag != 1 or existing:
+        raise DomainError(
+            "FIRST_BUILD_EXISTS", "이미 만든 구성이 있어요. Builder에서 이어서 변경하세요.", status_code=409
+        )
+    rec = learning.recommend(
+        s,
+        pid,
+        body.snapshot_id,
+        body.profile,
+        _design_purpose(body),
+        body.task,
+        body.priority,
+        k=body.assessment.k if body.assessment else 5,
+    )
+    raw = next(item["spec"] for item in rec["candidates"] if item["id"] == body.candidate_id)
+    sink = raw["lanes"]["online"][-1]
+    question_node = next((n["id"] for n in raw["nodes"] if n["type"] == "query.input"), "q")
+    raw["nodes"].append({"id": "first_answer", "type": "answer.extractive", "params": {}})
+    raw["edges"] += [[sink, "first_answer"], [question_node, "first_answer"]]
+    raw["lanes"]["online"].append("first_answer")
+    spec = pipelines.parse_spec(raw)
+    ready = pipelines.find_index(s, pid, body.snapshot_id, spec.config_hash("offline"))
+    if body.phase == "prepare":
+        if ready is not None:
+            return {"data": {"status": "ready", "index_id": ready.id, "job_id": None}}
+        building = s.scalar(
+            select(IndexRow)
+            .where(
+                IndexRow.project_id == pid,
+                IndexRow.snapshot_id == body.snapshot_id,
+                IndexRow.offline_hash == spec.config_hash("offline"),
+                IndexRow.status == "building",
+            )
+            .limit(1)
+        )
+        if building is not None:
+            return {"data": {"status": "building", "index_id": building.id, "job_id": building.job_id}}
+        result = pipelines.request_index(s, pid, raw, body.snapshot_id)
+        return {"data": {"status": "building", **result}}
+    if ready is None:
+        raise DomainError("INDEX_NOT_READY", "자료 준비가 끝난 후 다시 시도하세요.", status_code=409)
+    pipelines.put_draft(s, pid, p.id, raw, p.draft_etag)
+    version = pipelines.freeze(s, pid, p.id, "간편 시작 · 로컬 근거 문장 추출 · 품질 미검증")
+    pipelines.activate(s, pid, p.id, version.id)
+    return {"data": {"status": "active", "version_id": version.id, "index_id": ready.id}}
 
 
 @router.post("/projects/{pid}/recommendations:experiment", status_code=202)

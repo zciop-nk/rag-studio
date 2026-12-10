@@ -337,3 +337,24 @@ def test_source_ideas_grounded_and_project_isolated(client: TestClient, app):
             assert raw.decode()[evidence["char_start"] : evidence["char_end"]] == evidence["excerpt"]
     assert client.get(f"/api/v1/projects/{other}/source-ideas").json()["data"]["ideas"] == []
     assert client.get(f"{base}/source-ideas").json()["data"] == report
+
+
+def test_first_build_requires_ready_index_and_preserves_existing_versions(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    snap = client.get(f"{base}/snapshots").json()["data"][0]["id"]
+    request = {"snapshot_id": snap, "candidate_id": "balanced"}
+    assert client.post(f"{base}/first-build", json=request | {"phase": "finish"}).status_code == 409
+    result = client.post(f"{base}/first-build", json=request).json()["data"]
+    assert result["status"] == "building"
+    assert client.post(f"{base}/first-build", json=request).json()["data"]["job_id"] == result["job_id"]
+    assert client.get(f"{base}/pipelines/default/draft").json()["data"]["active_version_id"] is None
+    drain(app)
+    result = client.post(f"{base}/first-build", json=request | {"phase": "finish"}).json()["data"]
+    assert result["status"] == "active"
+    draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
+    assert draft["active_version_id"] == result["version_id"]
+    assert any(node["type"] == "answer.extractive" for node in draft["spec"]["nodes"])
+    assert client.post(f"{base}/first-build", json=request).status_code == 409
+    query = client.post(f"{base}/query", json={"question": "연차는 며칠인가요?", "mode": "answer"})
+    assert query.is_success, query.text

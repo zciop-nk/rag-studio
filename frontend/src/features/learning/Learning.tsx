@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, apiUpload, errorMessage, type DatasetInfo, type MetricResultInfo } from "../../api/client";
@@ -153,6 +153,9 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   const edited = purpose !== brief.purpose || task !== brief.task || priority !== brief.priority || JSON.stringify(assessment) !== JSON.stringify(brief.assessment);
   const [choice, setChoice] = useState<string | null>(null);
   const [replace, setReplace] = useState(false);
+  const [prepared, setPrepared] = useState<{ status: string; job_id: string | null } | null>(null);
+  const draft = useQuery({ queryKey: ["first-build-draft", pid], enabled: open, queryFn: () => api.get<{ etag: number; active_version_id: string | null }>(`/projects/${pid}/pipelines/default/draft`) });
+  const firstJob = useQuery({ queryKey: ["first-build-job", pid, prepared?.job_id], enabled: !!prepared?.job_id, queryFn: () => api.get<{ status: string }>(`/jobs/${prepared?.job_id}`), refetchInterval: q => q.state.data && !["queued","running"].includes(q.state.data.status) ? false : 800 });
   const [compare, setCompare] = useState(false);
   const rec = useQuery({
     queryKey: ["recommendations", pid, profile, brief],
@@ -166,13 +169,20 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
   });
   const r = rec.data;
   const selected = r?.candidates.find((c) => c.id === choice) ?? r?.candidates.find((c) => c.id === r.recommended);
+  const firstBuild = useMutation({
+    mutationFn: (phase: "prepare" | "finish") => api.post<{ status: string; job_id: string | null; version_id?: string }>(`/projects/${pid}/first-build`, { phase, snapshot_id: r?.stats.snapshot_id, candidate_id: selected?.id, profile, ...brief }),
+    onSuccess: out => { if (out.status === "active") { onClose(); nav(`/projects/${pid}/playground`); } else setPrepared(out); },
+  });
+  useEffect(() => { setPrepared(null); }, [selected?.id, r?.stats.snapshot_id, profile, brief]);
+  const firstReady = prepared?.status === "ready" || firstJob.data?.status === "succeeded";
+  const canFirst = draft.data?.etag === 1 && !draft.data?.active_version_id && !dirty;
   const create = useMutation({
     mutationFn: (values: Choice) => api.post<Comparison>(`/projects/${pid}/recommendations:experiment`, { ...values, snapshot_id: r?.stats.snapshot_id, profile, ...brief }),
     onSuccess: (out) => { onClose(); nav(`/projects/${pid}/experiments/${out.experiment_id}?prepare=${out.job_id}`); },
   });
-  return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending) onClose(); }} title="어떤 RAG를 만들까요?" description="자료를 바탕으로 출발점을 골라요. 실제 품질은 테스트한 뒤 확인할 수 있어요." footer={<>
-    <Button onClick={onClose} disabled={create.isPending}>닫기</Button>
-    <Button variant="primary" disabled={!selected || edited || extract.isPending || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
+  return <Modal open={open} onOpenChange={(v) => { if (!v && !create.isPending && !firstBuild.isPending) onClose(); }} title="어떤 RAG를 만들까요?" description="자료를 바탕으로 출발점을 골라요. 실제 품질은 테스트한 뒤 확인할 수 있어요." footer={<>
+    <Button onClick={onClose} disabled={create.isPending || firstBuild.isPending}>닫기</Button>
+    <Button variant={canFirst ? "secondary" : "primary"} disabled={!selected || edited || extract.isPending || rec.isFetching || (dirty && !replace) || create.isPending} onClick={() => { if (selected) onApply(selected.spec); }}>선택한 구성으로 시작</Button>
   </>}>
     <div className="learning-stack">
       <Card title="이 자료로 만들 수 있는 것">
@@ -184,9 +194,9 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
           {ideas.data.ideas.map(idea => <Card key={idea.task} title={idea.title}>
             <p>{idea.purpose}</p><p className="muted">예상 질문: {idea.example_question}</p>
             <details><summary>추천에 사용한 원문</summary>{idea.evidence.map(e => <p key={e.revision_id}><strong>{e.name}</strong> · {e.excerpt}</p>)}</details>
-            <Button disabled={persist.isPending || create.isPending || extract.isPending || rec.isFetching} onClick={() => { setPurpose(idea.purpose); setTask(idea.task); }}>이 목적 사용하기</Button>
+            <Button disabled={persist.isPending || create.isPending || extract.isPending || rec.isFetching} onClick={() => { persist.mutate({ purpose: idea.purpose, task: idea.task, priority, assessment }); }}>이 목적 사용하기</Button>
           </Card>)}
-          <p className="field__hint">자료 일부의 실제 문구를 바탕으로 한 추천이에요. 선택 후 아래에서 목적을 확인하고 분석하세요.</p>
+          <p className="field__hint">자료 일부의 실제 문구를 바탕으로 한 추천이에요. 선택하면 목적을 분석하고 구성 추천에 반영해요.</p>
         </>}
       </Card>
       <Card title="프로젝트 목적">
@@ -256,7 +266,14 @@ export function RecommendationWizard({ pid, open, onClose, onApply, dirty }: { p
           </Card>)}
         </div>
         {dirty && <label className="checkbox"><input type="checkbox" checked={replace} onChange={(e) => setReplace(e.target.checked)} />저장하지 않은 현재 변경을 추천 구성으로 교체할게요.</label>}
-        <Button disabled={edited || create.isPending} onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
+        {canFirst && <Card emphasis title="첫 RAG 만들기">
+          <p>선택한 구성으로 자료를 검색하고 원문 문장을 답으로 보여 줘요. 외부 모델 비용은 0원이고 품질은 아직 평가 전이에요.</p>
+          <Button variant="primary" disabled={!selected || edited || rec.isFetching || firstBuild.isPending || create.isPending || (!!prepared && !firstReady && !["failed","cancelled","partial"].includes(firstJob.data?.status ?? ""))} onClick={() => firstBuild.mutate(firstReady ? "finish" : "prepare")}>{firstReady ? "첫 구성 적용하고 질문하기" : prepared && !["failed","cancelled","partial"].includes(firstJob.data?.status ?? "") ? "자료를 준비하고 있어요…" : "자료 준비하기"}</Button>
+          {prepared && <p className="muted" role="status">{firstReady ? "준비됐어요. 첫 구성을 적용할 수 있어요." : ["failed","cancelled","partial"].includes(firstJob.data?.status ?? "") ? "준비하지 못했어요. 다시 시도하거나 실행 이력을 확인하세요." : "색인을 만드는 중이에요."}</p>}
+          {firstBuild.isError && <Notice tone="err">{errorMessage(firstBuild.error)}</Notice>}
+          {prepared && <Button size="sm" onClick={() => setPrepared(null)}>다른 구성으로 준비</Button>}
+        </Card>}
+        <Button disabled={edited || create.isPending || firstBuild.isPending} onClick={() => setCompare(!compare)}>세 구성 모두 실험으로</Button>
         {compare && !edited && <ExperimentChoice pid={pid} submit={(values) => create.mutate(values)} pending={create.isPending} error={create.error} k={r.assessment?.k ?? 5} />}
       </>}
     </div>
