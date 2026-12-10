@@ -463,13 +463,13 @@ def improvement_preview(
     if v is None or not _local_only(v.spec) or not ev.snapshot_id:
         raise DomainError("IMPROVEMENT_UNSUPPORTED", "로컬 구성 버전이 필요해요", status_code=422)
     rows = evaluations.results_of(s, eid)
+    advice = diagnostic_planner.route(
+        [evaluations.case_result_out(row) for row in rows],
+        list(ev.metrics),
+        ev.mode,
+        {n["type"] for n in v.spec["nodes"]},
+    )
     if strategy == "auto":
-        advice = diagnostic_planner.route(
-            [evaluations.case_result_out(row) for row in rows],
-            list(ev.metrics),
-            ev.mode,
-            {n["type"] for n in v.spec["nodes"]},
-        )
         if advice["status"] != "candidate":
             raise DomainError("IMPROVEMENT_REVIEW_REQUIRED", advice["reason"], status_code=422, details=advice)
         for candidate_strategy in advice["strategies"]:
@@ -483,6 +483,9 @@ def improvement_preview(
                 node = next((n for n in v.spec["nodes"] if n["id"] == plan["node"]), None)
                 if node is None or node["type"].startswith("answer.") == bool(advice["evidence"].get("search")):
                     continue
+                if advice["evidence"].get("evidence_input") and not advice["evidence"].get("search"):
+                    if plan["parameter"] != "evidence_k":
+                        continue
             plan.pop("plan_hash", None)
             return _with_plan_hash({**plan, "requested_strategy": "auto", "diagnostic_advice": advice})
         raise DomainError(
@@ -588,13 +591,16 @@ def improvement_preview(
         }
         return _approved_plan(s, pid, plan, max_cost, judge, len(ev.case_ids))
     choices: list[tuple[dict[str, Any], tuple[str, ...]]] = []
-    if answer_problem:
+    evidence_first = bool(advice["evidence"].get("evidence_input") and not advice["evidence"].get("search"))
+    if evidence_first:
+        choices.extend((n, ("evidence_k",)) for n in v.spec["nodes"] if n["type"].startswith("answer."))
+    elif answer_problem:
         choices.extend(
             (n, ("min_overlap", "evidence_k", "max_sentences"))
             for n in v.spec["nodes"]
             if n["type"] == "answer.extractive"
         )
-    if answer_problem:
+    if answer_problem and not evidence_first:
         choices.extend(
             (n, ("evidence_k", "max_tokens", "temperature")) for n in v.spec["nodes"] if n["type"] == "answer.llm"
         )
@@ -655,7 +661,13 @@ def improvement_preview(
                 "current": current,
                 "approved_providers": approved_providers,
                 "strategy": strategy,
-                "reason": "답변 구성 가설" if node["type"].startswith("answer.") else "검색 후보 가설",
+                "reason": (
+                    "생성 입력에 누락된 근거 수 비교"
+                    if evidence_first and param == "evidence_k"
+                    else "답변 구성 가설"
+                    if node["type"].startswith("answer.")
+                    else "검색 후보 가설"
+                ),
                 "diagnostic_evidence": {"affected_stage_cases": stage_counts.get(node["id"], 0), "causes": counts},
                 "candidates": candidates,
             }

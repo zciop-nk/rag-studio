@@ -124,6 +124,29 @@ def gold_verdicts(t: CaseTrace) -> list[dict[str, Any]]:
     return out
 
 
+def evidence_coverage(t: CaseTrace) -> dict[str, Any] | None:
+    """Trace-only overlap coverage, not semantic entailment or a replacement for Recall."""
+    if t.system_error or not t.answerable or not t.gold or not t.gold_in_snapshot or t.answer_status is None:
+        return None
+    final = t.stages[-1].candidates[: t.k] if t.stages else []
+    found = [i for i, gold in enumerate(t.gold) if any(gold.matches(c) for c in final)]
+    supplied = [i for i, gold in enumerate(t.gold) if any(gold.matches(c) for c in t.evidence)]
+    total = len(t.gold)
+    return {
+        "gold": total,
+        "retrieved": len(found),
+        "supplied": len(supplied),
+        "missing_input_indices": sorted(set(found) - set(supplied)),
+        "status": (
+            "retrieval_incomplete"
+            if len(found) < total
+            else "generation_input_incomplete"
+            if len(supplied) < total
+            else "complete"
+        ),
+    }
+
+
 def classify(t: CaseTrace) -> dict[str, Any]:
     """{cause | None, verdicts, hypotheses[{cause, label, strength, evidence}]}. None = 실패 아님."""
     if t.system_error:

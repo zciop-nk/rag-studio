@@ -127,3 +127,19 @@ def test_dag_identifies_connected_loss_not_adjacent_stage():
     result = D.classify(trace(stages, edges=[("b", "m"), ("m", "f"), ("d", "f")]))
     assert result["cause"] == "filter_drop"
     assert result["verdicts"][0]["lost_at"] == "m:filter.meta"
+
+
+def test_evidence_coverage_distinguishes_input_truncation():
+    t = trace([S("b:retrieve.bm25", G1, G2)], gold=(G1, G2), answer_status="abstained", evidence=[G1])
+    assert D.evidence_coverage(t) == {
+        "gold": 2,
+        "retrieved": 2,
+        "supplied": 1,
+        "missing_input_indices": [1],
+        "status": "generation_input_incomplete",
+    }
+    t.evidence = [G1, G2]
+    coverage = D.evidence_coverage(t)
+    assert coverage and coverage["status"] == "complete"
+    t.system_error = "timeout"
+    assert D.evidence_coverage(t) is None
