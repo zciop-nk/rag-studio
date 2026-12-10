@@ -11,7 +11,7 @@ from statistics import mean
 
 from studio_generalization import write
 from studio_generation_diagnostics import BASE, run_model, score
-from studio_hotpot_audit import graph, read_rows
+from studio_hotpot_audit import graph, read_rows, validate_gold
 
 from rag_studio.application.query import _precise_evidence as _evidence
 from rag_studio.domain.schemas import PipelineSpec
@@ -23,13 +23,18 @@ def main() -> None:
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--offset", type=int, default=48)
+    p.add_argument("--focused", action="store_true", help="compare structured and citation-limited prompts")
     args = p.parse_args()
-    rows, digest = read_rows(args.cache)
+    rows, digest = read_rows(args.cache, sample=max(128, args.offset + 12))
     if args.offset < 0 or args.offset + 12 > len(rows):
         raise ValueError("invalid audit slice")
     corpus = {}
     cases = {}
-    for row in rows[args.offset : args.offset + 12]:
+    sampled = rows[args.offset : args.offset + 12]
+    eligible, issues = validate_gold(sampled, sentence_level=True)
+    if not eligible:
+        raise ValueError("no valid sentence judgments in fixed cohort")
+    for row in eligible:
         by_title = {}
         for title, sentences in zip(row["context"]["title"], row["context"]["sentences"], strict=True):
             rev = hashlib.sha256(json.dumps([title, sentences], ensure_ascii=False).encode()).hexdigest()
@@ -54,7 +59,12 @@ def main() -> None:
     config = llm.ProviderConfig("ollama", BASE, "qwen2.5:1.5b", timeout=120)
     assert not config.paid
     details = []
-    values = {"legacy": {}, "precise": {}, "grouped": {}, "precise_concise": {}, "precise_structured": {}}
+    profiles = (
+        ("legacy", "precise_structured", "precise_focused")
+        if args.focused
+        else ("legacy", "precise", "grouped", "precise_concise", "precise_structured")
+    )
+    values: dict[str, dict] = {profile: {} for profile in profiles}
     for qid, case in cases.items():
         hits, _, notes = engine.run_online(spec, art, case["question"])
         ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
@@ -81,8 +91,11 @@ def main() -> None:
             ("grouped", grouped, "grounded"),
             ("precise_concise", precise, "concise"),
             ("precise_structured", precise, "structured"),
+            ("precise_focused", precise, "structured_focused"),
         )
         for profile, evidence, prompt in variants:
+            if profile not in values:
+                continue
             start = time.perf_counter()
             result, _, tin, tout = run_model(config, case["question"], evidence, prompt)
             assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
@@ -111,6 +124,7 @@ def main() -> None:
                     "profile": profile,
                     **metrics,
                     "status": result.status,
+                    "citation_count": len(citations),
                     "evidence_count": len(evidence),
                     "tokens": [tin, tout],
                     "ms": (time.perf_counter() - start) * 1000,
@@ -126,16 +140,22 @@ def main() -> None:
     metrics = ["em", "f1", "span_precision", "span_recall"]
     gates = {
         profile: improvement_guard.compare(values["legacy"], values[profile], list(cases), metrics)
-        for profile in ("precise", "grouped", "precise_concise", "precise_structured")
+        for profile in profiles
+        if profile != "legacy"
     }
     report = {
         "data_sha256": digest,
         "questions": len(cases),
+        "sampled_questions": len(sampled),
+        "annotation_issues": issues,
+        "excluded_questions": len(sampled) - len(eligible),
         "chunks": len(corpus),
         "model": config.model,
         "summary": summary,
         "gates": gates,
         "offset": args.offset,
+        "sample_ids": list(cases),
+        "focused": args.focused,
         "details": details,
         "production_activation": False,
         "legacy_citation_scope": "anchor ID metrics retained; span metrics expand all cited merged sentences",

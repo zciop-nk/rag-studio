@@ -58,7 +58,32 @@ def read_rows(cache: Path, sample: int = SAMPLE) -> tuple[list[dict], str]:
     return selected[:sample], digest
 
 
-def inputs(rows: list[dict]) -> tuple[list[engine.ChunkRecord], dict[str, dict[str, Any]]]:
+def validate_gold(rows: list[dict], *, sentence_level: bool) -> tuple[list[dict], list[dict]]:
+    """Report annotation defects; never substitute gold or replace a sampled question."""
+    eligible, issues = [], []
+    for row in rows:
+        context = row["context"]
+        titles, sentences = context["title"], context["sentences"]
+        facts = row["supporting_facts"]
+        ft, fi = facts["title"], facts["sent_id"]
+        reasons = []
+        if len(titles) != len(sentences) or len(set(titles)) != len(titles):
+            reasons.append("ambiguous_context")
+        if not ft or len(ft) != len(fi) or any(t not in titles for t in ft):
+            reasons.append("invalid_document_gold")
+        if not reasons and any(not 0 <= i < len(sentences[titles.index(t)]) for t, i in zip(ft, fi, strict=True)):
+            reasons.append("invalid_sentence_gold")
+        exclude = any(reason != "invalid_sentence_gold" or sentence_level for reason in reasons)
+        if reasons:
+            issues.append({"id": row["id"], "reasons": reasons, "excluded": exclude})
+        if not exclude:
+            eligible.append(row)
+    return eligible, issues
+
+
+def inputs(
+    rows: list[dict], *, document_gold_only: bool = False
+) -> tuple[list[engine.ChunkRecord], dict[str, dict[str, Any]]]:
     corpus: dict[str, engine.ChunkRecord] = {}
     cases = {}
     for row in rows:
@@ -75,7 +100,9 @@ def inputs(rows: list[dict]) -> tuple[list[engine.ChunkRecord], dict[str, dict[s
         # Supporting facts are kept separately from the input graph.
         facts = row["supporting_facts"]
         for title, idx in zip(facts["title"], facts["sent_id"], strict=True):
-            if title not in by_title or not 0 <= idx < len(context["sentences"][titles.index(title)]):
+            if title not in by_title or (
+                not document_gold_only and not 0 <= idx < len(context["sentences"][titles.index(title)])
+            ):
                 raise ValueError("invalid supporting fact")
         gold = sorted({by_title[title] for title in facts["title"]})
         if not gold:
