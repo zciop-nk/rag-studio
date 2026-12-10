@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from ..domain.protocols import AdapterMeta
 from .parsers import ParsedBlock, ParseError, ParseResult, _paragraphs, assemble, parse_pdf
@@ -56,7 +57,7 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
         label = str(getattr(item, "label", "text"))
         kind = "heading" if "header" in label or "title" in label else "table" if "table" in label else "text"
         for p in _paragraphs(text) if kind != "table" else [text]:
-            meta = {"source": "docling", "confidence": None, "verified": False}
+            meta: dict[str, Any] = {"source": "docling", "confidence": None, "verified": False}
             if prov:
                 bbox = getattr(prov[0], "bbox", None)
                 if bbox is not None and hasattr(bbox, "model_dump"):
@@ -69,6 +70,4 @@ def parse_pdf_docling(data: bytes) -> ParseResult:
             "message": "OCR 결과는 원문과 대조 전까지 검증되지 않았어요. 신뢰도는 추정하지 않아요.",
         }
     ]
-    return assemble(
-        blocks, "pdf.docling", page_count=original.page_count, needs_ocr_pages=missing, warnings=warnings
-    )
+    return assemble(blocks, "pdf.docling", page_count=original.page_count, needs_ocr_pages=missing, warnings=warnings)
