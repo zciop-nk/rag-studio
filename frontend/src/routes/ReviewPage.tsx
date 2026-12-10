@@ -113,7 +113,7 @@ export function ReviewPage() {
         )}
       </div>
 
-      {isImage && <Notice tone="warn">이미지에서 인식된 글자는 검증되지 않았어요. 픽셀 위치는 원본 저장 방향 기준이며 인식 정확도를 보장하지 않아요.</Notice>}
+      {isImage && <Notice tone="warn">이미지에서 인식된 글자는 검증되지 않았어요. 픽셀 위치는 이미지 표시 방향 기준이며 인식 정확도를 보장하지 않아요.</Notice>}
       {rev.parse_status === "needs_ocr" && <Notice tone="warn">텍스트 층이 없는 쪽이 있어요 — 자료 화면에서 ‘OCR로 다시 읽기’를 실행하세요.</Notice>}
 
       <div className="split">
