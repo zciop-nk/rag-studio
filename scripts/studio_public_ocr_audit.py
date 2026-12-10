@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,8 @@ def run(cache: Path) -> dict[str, Any]:
         "docling_default": {"ocr": True},
         "korean": {"ocr": True, "ocr_profile": "ko-tesseract"},
     }
-    samples: dict[str, list[dict[str, Any]]] = {profile: [] for profile in profiles}
+    native_profiles = {"native_kor_psm3": "3", "native_kor_psm6": "6", "native_kor_psm11": "11"}
+    samples: dict[str, list[dict[str, Any]]] = {profile: [] for profile in (*profiles, *native_profiles)}
     details = []
     for row in selected:
         image = download(row["image"], cache)
@@ -86,6 +88,36 @@ def run(cache: Path) -> dict[str, Any]:
                     "ms": (time.perf_counter() - start) * 1000,
                 }
             )
+        # Isolate raw recognition from the PDF rendering and Docling table serialization stages.
+        # Native image runs are diagnostic only, not a replacement PDF parser.
+        for profile, psm in native_profiles.items():
+            start = time.perf_counter()
+            error = None
+            try:
+                run_result = subprocess.run(
+                    ["tesseract", str(image), "stdout", "-l", "kor+eng", "--psm", psm],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=90,
+                    check=True,
+                )
+                prediction = run_result.stdout
+            except (subprocess.SubprocessError, OSError, UnicodeError):
+                prediction, error = "", "NATIVE_OCR_FAILED"
+            samples[profile].append({"id": row["id"], "group": "printed", "reference": truth, "prediction": prediction})
+            details.append(
+                {
+                    "id": row["id"],
+                    "profile": profile,
+                    "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                    "pdf_sha256": None,
+                    "error": error,
+                    "bbox_blocks": None,
+                    "missing_pages": None,
+                    "ms": (time.perf_counter() - start) * 1000,
+                }
+            )
     projected = {
         profile: [
             row | {"reference": layout_projection(row["reference"]), "prediction": layout_projection(row["prediction"])}
@@ -96,7 +128,7 @@ def run(cache: Path) -> dict[str, Any]:
     return {
         "dataset": REPO,
         "revision": REVISION,
-        "scope": "3 official-gazette public page images wrapped in image-only PDF; strict CER/WER/numeric errors",
+        "scope": "3 public gazette images; PDF pipeline and native-image OCR diagnostics; strict CER/WER/numeric errors",
         "metrics": {profile: evaluate(rows)["all"] for profile, rows in samples.items()},
         "layout_diagnostic": {profile: evaluate(rows)["all"] for profile, rows in projected.items()},
         "layout_diagnostic_scope": "Markdown pipe/separator removal and whitespace collapse; not an OCR accuracy replacement",
