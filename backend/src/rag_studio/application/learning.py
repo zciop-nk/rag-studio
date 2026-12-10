@@ -483,9 +483,12 @@ def improvement_preview(
                 node = next((n for n in v.spec["nodes"] if n["id"] == plan["node"]), None)
                 if node is None or node["type"].startswith("answer.") == bool(advice["evidence"].get("search")):
                     continue
-                if advice["evidence"].get("evidence_input") and not advice["evidence"].get("search"):
-                    if plan["parameter"] != "evidence_k":
-                        continue
+                if (
+                    advice["evidence"].get("evidence_input")
+                    and not advice["evidence"].get("search")
+                    and plan["parameter"] != "evidence_k"
+                ):
+                    continue
             plan.pop("plan_hash", None)
             return _with_plan_hash({**plan, "requested_strategy": "auto", "diagnostic_advice": advice})
         raise DomainError(
