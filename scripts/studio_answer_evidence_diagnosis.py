@@ -78,7 +78,11 @@ def run(cache: Path) -> dict[str, Any]:
             for case in imported:
                 for cid in cases[case["external_id"]]["gold"]:
                     data("POST", f"{base}/cases/{case['id']}/gold-locators", json=locators[cid])
-                data("PATCH", f"{base}/cases/{case['id']}", json={"review_status": "reviewed", "reference_answer": cases[case["external_id"]]["answer"]})
+                data(
+                    "PATCH",
+                    f"{base}/cases/{case['id']}",
+                    json={"review_status": "reviewed", "reference_answer": cases[case["external_id"]]["answer"]},
+                )
             data("POST", f"{base}/datasets/{did}:freeze")
             raw = graph("bm25").model_dump(mode="json")
             raw["nodes"].append({"id": "ans", "type": "answer.extractive", "params": {"evidence_k": 1}})
@@ -91,9 +95,14 @@ def run(cache: Path) -> dict[str, Any]:
             data("POST", f"{base}/pipelines/default/versions/{vid}:activate")
             def evaluate(version: str) -> tuple[dict, list[dict], str]:
                 pending = data(
-                    "POST", base + "/evaluations",
+                    "POST",
+                    base + "/evaluations",
                     json={
-                        "dataset_id": did, "version_id": version, "split": "dev", "k": 5, "mode": "answer",
+                        "dataset_id": did,
+                        "version_id": version,
+                        "split": "dev",
+                        "k": 5,
+                        "mode": "answer",
                         "metrics": ["recall", "ndcg", "answer_exact_match", "answer_char_f1", "abstention_accuracy"],
                     },
                 )

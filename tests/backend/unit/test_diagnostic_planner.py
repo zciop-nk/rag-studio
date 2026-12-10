@@ -1,7 +1,9 @@
+from typing import Any
+
 from rag_studio.runtime.diagnostic_planner import route
 
 
-def row(cid, cause=None, recall=1.0, ndcg=1.0, f1=1.0, verdicts=(), failed=False):
+def row(cid, cause=None, recall=1.0, ndcg=1.0, f1=1.0, verdicts=(), failed=False) -> dict[str, Any]:
     return {
         "id": cid,
         "cause": cause,
