@@ -132,11 +132,14 @@ def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query)
         if any(not n.is_finite() or abs(n.adjusted()) > 50 or len(n.as_tuple().digits) > 50 for n in nums):
             raise ValueError("지원하지 않는 수치 범위")
         with localcontext() as ctx:
-            ctx.prec = 120
+            # Exact accumulation across the allowed exponent/digit range and 20,000 rows.
+            ctx.prec = 160
             if query.operation == "sum":
                 number = sum(nums, Decimal(0))
             elif query.operation == "avg":
-                number = sum(nums, Decimal(0)) / len(nums)
+                total = sum(nums, Decimal(0))
+                ctx.prec = 120
+                number = total / len(nums)
             elif query.operation == "min":
                 number = min(nums)
             else:

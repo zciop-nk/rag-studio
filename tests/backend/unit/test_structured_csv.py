@@ -145,3 +145,15 @@ def test_multiple_filters_numeric_ranges_and_blank_values():
     assert result["value"] == "0.3" and result["record_numbers"] == [5]
     with pytest.raises(ValueError):
         execute(cols, rows, Query.model_validate({"filters": [{"column": "amount", "op": "lt", "value": "bad"}]}))
+
+
+def test_exact_sum_preserves_small_term_after_large_cancellation():
+    data = b"amount\n1e50\n1.1234567890123456789012345678901234567890123456789e-50\n-1e50\n"
+    columns, rows = read(data, True)
+    expected = Decimal("1.1234567890123456789012345678901234567890123456789e-50")
+    result = execute(columns, rows, Query(operation="sum", column="amount"))
+    assert Decimal(result["value"]) == expected
+    result = execute(columns, rows, Query(operation="avg", column="amount"))
+    with localcontext() as context:
+        context.prec = 120
+        assert Decimal(result["value"]) == expected / 3
