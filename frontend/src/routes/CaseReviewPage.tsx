@@ -164,6 +164,11 @@ function CaseReview() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !frozen && !excludeOpen && !save.isPending && !addGold.isPending && !removeGold.isPending) {
+        e.preventDefault();
+        save.mutate({ review_status: "reviewed" });
+        return;
+      }
       if (e.key === "Enter" && pending && !frozen && ans && tag !== "TEXTAREA" && tag !== "INPUT" && tag !== "BUTTON") {
         e.preventDefault();
         addGold.mutate(pending);
@@ -171,7 +176,7 @@ function CaseReview() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pending, frozen, ans, addGold]);
+  }, [pending, frozen, ans, addGold, save, excludeOpen, removeGold.isPending]);
 
   const matches = (() => {
     const needle = q.trim().toLowerCase();
@@ -237,6 +242,7 @@ function CaseReview() {
             </span>
           }
         >
+          <p className="field__hint">검수 완료 {order.filter(x=>x.review_status==="reviewed").length} / {order.length} · Ctrl+Enter로 검수 완료 및 다음</p>
           {frozen && <Notice tone="neutral">잠긴 버전이라 고칠 수 없어요. 평가셋에서 다음 버전을 고르세요.</Notice>}
           <fieldset disabled={frozen}>
             <div className="field">
@@ -284,7 +290,7 @@ function CaseReview() {
                       <li key={`${g.revision_id}:${g.char_start}:${g.char_end}`} className="gold-list__item">
                         <span className="gold-list__num">{i + 1}</span>
                         <span>
-                          {docName(g.document_id)}
+                          <button type="button" className="link" disabled={!docs.some(d=>d.id===g.document_id && d.current_revision?.id===g.revision_id)} onClick={()=>{setDocId(g.document_id);setPending(null);setQ("");}}>{docName(g.document_id)}</button>
                           {g.page ? ` · ${g.page}쪽` : ""} · {excerpt(g)}
                           <span className="muted">
                             {" "}

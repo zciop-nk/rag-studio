@@ -1,0 +1,98 @@
+import csv
+import hashlib
+import io
+import json
+import os
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from rag_studio.app import create_app
+from rag_studio.application import jobs
+from rag_studio.runtime.structured_csv import Query, execute, read
+from rag_studio.settings import Settings
+
+
+def test_exact_decimal_and_sql_parameterization():
+    cols, rows = read(b"item,amount\na,0.1\na,0.2\nb,99\n", True)
+    result = execute(
+        cols,
+        rows,
+        Query.model_validate({"operation": "sum", "column": "amount", "filters": [{"column": "item", "value": "a"}]}),
+    )
+    assert result["value"] == "0.3" and result["record_numbers"] == [2, 3]
+    injected = Query.model_validate({"filters": [{"column": "item", "value": "a' OR 1=1 --"}]})
+    assert execute(cols, rows, injected)["value"] == "0"
+    with pytest.raises(ValueError):
+        execute(cols, rows, Query(operation="sum", column="item"))
+
+
+def test_table_api_preserves_revision_and_project_isolation(tmp_path: Path, migrated_url: str):
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+    with TestClient(app) as client:
+        pid = client.post("/api/v1/projects", json={"name": "table"}).json()["data"]["id"]
+        base = f"/api/v1/projects/{pid}"
+        response = client.post(base + "/sources", files=[("files", ("data.csv", b"x,y\na,10\nb,20\n"))])
+        assert response.status_code == 201
+        jobs.run_pending(app.state.db, app.state.files)
+        doc = client.get(base + "/sources").json()["data"][0]
+        rev = doc["current_revision"]
+        path = f"/sources/{doc['id']}/revisions/{rev['id']}/table"
+        assert client.get(base + path).json()["data"]["columns"] == ["x", "y"]
+        result = client.post(base + path + ":query", json={"operation": "sum", "column": "y"}).json()["data"]
+        assert result["value"] == "30" and result["sha256"] == rev["sha256"]
+        other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
+        assert client.get(f"/api/v1/projects/{other}" + path).status_code == 404
+    app.state.db.engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("RS_PUBLIC_CSV"), reason="public data audit is opt-in")
+def test_public_csv_api(tmp_path: Path, migrated_url: str):
+    path = os.environ["RS_PUBLIC_CSV"]
+    raw = Path(path).read_bytes()
+    expected = list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig")), delimiter=";"))
+    assert len(expected) == 1599
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+    try:
+        with TestClient(app) as client:
+            pid = client.post("/api/v1/projects", json={"name": "UCI Wine Quality"}).json()["data"]["id"]
+            base = f"/api/v1/projects/{pid}"
+            assert client.post(base + "/sources", files=[("files", ("winequality-red.csv", raw))]).is_success
+            jobs.run_pending(app.state.db, app.state.files)
+            doc = client.get(base + "/sources").json()["data"][0]
+            rev = doc["current_revision"]
+            assert rev["parse_status"] == "parsed"
+            endpoint = f"{base}/sources/{doc['id']}/revisions/{rev['id']}/table"
+            schema = client.get(endpoint).json()["data"]
+            assert schema["rows"] == len(expected)
+            assert schema["sha256"] == hashlib.sha256(raw).hexdigest()
+            reports = []
+            for quality in (None, "5", "6", "8"):
+                rows = [(i, row) for i, row in enumerate(expected, 2) if quality is None or row["quality"] == quality]
+                for op, col in (("count", None), ("sum", "quality"), ("min", "alcohol"), ("max", "alcohol")):
+                    filters = [{"column": "quality", "value": quality}] if quality is not None else []
+                    request = {"operation": op, "column": col, "filters": filters}
+                    response = client.post(endpoint + ":query", json=request)
+                    assert response.is_success, response.text
+                    result = response.json()["data"]
+                    nums = [Decimal(row[col]) for _, row in rows] if col else []
+                    if op == "count":
+                        want = Decimal(len(rows))
+                    elif op == "sum":
+                        want = sum(nums)
+                    elif op == "min":
+                        want = min(nums)
+                    else:
+                        want = max(nums)
+                    assert Decimal(result["value"]) == want
+                    assert result["record_numbers"] == [i for i, _ in rows]
+                    reports.append({"query": request, "value": result["value"], "rows": result["matched_rows"]})
+            print(json.dumps({"sha256": schema["sha256"], "source_rows": schema["rows"], "queries": reports}))
+    finally:
+        app.state.db.engine.dispose()

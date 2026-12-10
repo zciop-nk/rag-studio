@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from ..errors import DomainError, NotFoundError
 from ..storage.db import Database
 from ..storage.files import FileStore
-from ..storage.models_data import EvaluationRow, Job, JobCheckpointRow, JobEvent
+from ..storage.models_data import EvaluationRow, ExperimentCandidateRow, Job, JobCheckpointRow, JobEvent
 from . import final_test
 
 log = logging.getLogger("rag_studio.jobs")
@@ -184,6 +184,7 @@ def retry(s: Session, job_id: str) -> Job:
         "questions.batch",
         "questions.semantic_scan",
         "learning.chunk_compare",
+        "learning.cycle_step",
     ):
         raise DomainError("JOB_NOT_RETRYABLE", "새 실행으로 시작하세요 — 기존 결과는 보존돼요", status_code=409)
     if old.kind == "evaluation.run":
@@ -240,6 +241,22 @@ def _claim(db: Database) -> Job | None:
                         Job.status.in_(("queued", "running")),
                     )
                     .limit(1)
+                )
+                if pending is not None:
+                    continue
+            if candidate.kind == "learning.cycle_step" and candidate.params.get("phase") == "select":
+                compare = candidate.params.get("compare_job_id")
+                eid = candidate.params.get("experiment_id")
+                dependency = s.get(Job, compare) if compare else None
+                if dependency is not None and dependency.status in ("queued", "running"):
+                    continue
+                evaluation_jobs = (
+                    select(EvaluationRow.job_id)
+                    .join(ExperimentCandidateRow, ExperimentCandidateRow.evaluation_id == EvaluationRow.id)
+                    .where(ExperimentCandidateRow.experiment_id == eid)
+                )
+                pending = s.scalar(
+                    select(Job.id).where(Job.id.in_(evaluation_jobs), Job.status.in_(("queued", "running"))).limit(1)
                 )
                 if pending is not None:
                     continue

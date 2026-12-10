@@ -17,6 +17,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--local", action="store_true", help="클라우드 DB 환경 변수를 무시하고 로컬 SQLite로 실행")
     ap.add_argument("--migrate-only", action="store_true", help="DB 마이그레이션만 실행")
+    ap.add_argument("--recover-legacy-db", action="store_true", help="0011 SQLite 누락 원장을 별도 복사본에서만 복구")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -29,6 +30,17 @@ def main(argv: list[str] | None = None) -> None:
     if not 1 <= settings.port <= 65535:
         ap.error("포트는 1~65535 사이여야 해요")
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    if args.recover_legacy_db:
+        if not args.local or args.migrate_only:
+            ap.error("--local과 함께 사용하고 --migrate-only는 제외하세요")
+        from .storage.legacy_recovery import recover_0011_copy
+
+        try:
+            recovered = recover_0011_copy(settings.data_dir / "app.db")
+        except (ValueError, OSError) as exc:
+            ap.error(str(exc))
+        print(f"복구 DB 복사본: {recovered} (원본 app.db 보존, 자동 교체 안 함)")
+        return
     upgrade(settings.database_url)
     if args.migrate_only:
         print(f"마이그레이션 완료 ({'SQLite' if settings.is_sqlite else 'PostgreSQL'})")

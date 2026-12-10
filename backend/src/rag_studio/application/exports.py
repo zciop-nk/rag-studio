@@ -20,16 +20,17 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from .. import secret_patterns
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
 from ..runtime import artifacts, engine
+from ..runtime.cross_encoder import CrossEncoder
 from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import Chunk, EvalCaseRow, ExportRow, IndexRow, PipelineVersion, Snapshot
-from . import jobs, pipelines
+from . import final_test, jobs, pipelines
 from .projects import get_project
 
 PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
@@ -71,9 +72,17 @@ def _dep_versions(spec: PipelineSpec) -> list[tuple[str, str, str]]:
     tokenizers = {
         str(n.params.get("tokenizer", "kiwi")) for n in spec.nodes if n.type in ("index.bm25", "index.sparse")
     }
-    if "kiwi" in tokenizers or any(n.type in ("query.expand", "retrieve.adaptive") for n in spec.nodes):
+    if "kiwi" in tokenizers or any(
+        n.type in ("query.expand", "retrieve.adaptive")
+        or (n.type == "rerank.lexical" and n.params.get("tokenizer", "kiwi") == "kiwi")
+        for n in spec.nodes
+    ):
         names += KIWI_DEPS
-    if any(n.type == "index.dense" and str(n.params.get("embedder", "")).startswith("onnx") for n in spec.nodes):
+    if any(
+        n.type == "rerank.cross"
+        or (n.type == "index.dense" and str(n.params.get("embedder", "onnx.e5_small_q8")).startswith("onnx"))
+        for n in spec.nodes
+    ):
         names += ONNX_DEPS
     out = []
     for n in names:
@@ -119,9 +128,19 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     online = [n for n in spec.nodes if n.id in spec.lanes.online]
     text_nodes = [n.id for n in online if n.type.startswith(NEEDS_TEXT)]
     answer_nodes = [n.id for n in online if n.type.startswith("answer.")]
-    if any(n.type == "rerank.cross" for n in online):
+    cross = any(n.type == "rerank.cross" for n in online)
+    cross_meta = pipelines.cross_export_metadata() if cross else None
+    if cross and cross_meta is None:
         blockers.append(
-            {"code": "CROSS_EXPORT_UNSUPPORTED", "message": "Cross-Encoder 독립 패키지는 모델 번들 검증 후 지원해요"}
+            {"code": "CROSS_ENCODER_UNAVAILABLE", "message": "Cross-Encoder 모델 설치 및 해시 검증이 필요해요"}
+        )
+    if cross_meta is not None:
+        checks.append(
+            {
+                "key": "cross_model",
+                "status": "warn",
+                "message": "독립 환경에서 고정 리비전과 SHA256을 확인하세요. 모델 파일은 배포하지 않아요.",
+            }
         )
     if text_nodes and policy == "index_only":
         blockers.append(
@@ -170,6 +189,16 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
                         "message": f"{name} 모델은 패키지에 넣지 않고 첫 실행 때 내려받아요(인터넷 필요)",
                     }
                 )
+    if cross_meta is not None:
+        models.append(
+            {
+                "node": "rerank.cross",
+                "embedder": CrossEncoder.MODEL,
+                "download": True,
+                "license": cross_meta.get("license") or "확인 필요",
+                "revision": CrossEncoder.REVISION,
+            }
+        )
     deps = _dep_versions(spec)
     unknown = [d[0] for d in deps if d[2].startswith("확인 필요")]
     agpl = [d[0] for d in deps if "AGPL" in d[2].upper()]
@@ -195,6 +224,8 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
         + [f"rag_studio/runtime/{f}" for f in RUNTIME_FILES]
         + ([f"index/{m['node']}.{m['kind']}" for m in row.models] + ["index/corpus.json"] if row else [])
     )
+    if cross:
+        files.append("prepare_models.py")
     return {
         "conditions": {
             "version_id": v.id,
@@ -249,15 +280,38 @@ def package_dir(files: LocalFileStore, x: ExportRow) -> Path:
 
 
 def _fixture_questions(s: Session, pid: str) -> list[str]:
-    qs = list(
-        s.scalars(
-            select(EvalCaseRow.question)
-            .where(EvalCaseRow.project_id == pid, EvalCaseRow.review_status == "reviewed")
-            .order_by(EvalCaseRow.created_at, EvalCaseRow.seq)
-            .limit(FIXTURE_LIMIT)
+    """Never expose test or normalized copies of test questions in an export."""
+    protected = {
+        final_test.fingerprint(q)
+        for q in s.scalars(
+            select(EvalCaseRow.question).where(
+                EvalCaseRow.project_id == pid,
+                or_(EvalCaseRow.split == "test", EvalCaseRow.source_split == "test"),
+            )
         )
+    }
+    questions = s.scalars(
+        select(EvalCaseRow.question)
+        .where(EvalCaseRow.project_id == pid, EvalCaseRow.review_status == "reviewed")
+        .order_by(EvalCaseRow.created_at, EvalCaseRow.seq, EvalCaseRow.id)
     )
-    return list(dict.fromkeys(qs))
+    out: list[str] = []
+    seen: set[str] = set()
+    for q in questions:
+        fp = final_test.fingerprint(q)
+        if fp in protected or fp in seen or final_test.used_question_hashes(s, pid, {fp}):
+            continue
+        out.append(q)
+        seen.add(fp)
+        if len(out) == FIXTURE_LIMIT:
+            break
+    if not out:
+        for q in ("RAG Studio export smoke check", "검색 패키지 연결 확인"):
+            fp = final_test.fingerprint(q)
+            if fp not in protected and not final_test.used_question_hashes(s, pid, {fp}):
+                return [q]
+        raise DomainError("EXPORT_FIXTURE_REQUIRED", "최종 평가에 속하지 않는 검증 질문을 추가하세요", status_code=409)
+    return out
 
 
 def _write(root: Path, rel: str, data: bytes) -> None:
@@ -274,6 +328,10 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     spec = pipelines.parse_spec(v.spec)
     root = package_dir(files, x)
     include_text = x.options.get("data_policy") == "include_text"
+    cross = any(n.type == "rerank.cross" for n in spec.nodes)
+    cross_meta = pipelines.cross_export_metadata() if cross else None
+    if cross and (cross_meta is None or not include_text or not x.options.get("consented")):
+        raise DomainError("EXPORT_BLOCKED", "Cross-Encoder 설치와 원문 포함 동의가 필요해요", status_code=409)
 
     # 1) rag_runtime(같은 코드)
     _write(root, "rag_studio/__init__.py", b'"""RAG Studio rag_runtime (exported)."""\n')
@@ -282,6 +340,8 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     for f in RUNTIME_FILES:
         _write(root, f"rag_studio/runtime/{f}", (PKG_ROOT / "runtime" / f).read_bytes())
     _write(root, "server.py", (TEMPLATE / "server.py").read_bytes())
+    if cross:
+        _write(root, "prepare_models.py", (TEMPLATE / "prepare_models.py").read_bytes())
 
     # 2) 같은 색인(색인만 정책이면 청크 글을 비운다)
     for m in row.models:
@@ -298,8 +358,10 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     if not include_text:
         art.corpus = {k: engine.ChunkRecord(r.id, "", r.meta) for k, r in art.corpus.items()}
     fixtures = []
-    for q in _fixture_questions(s, x.project_id) or ["이 자료의 주요 규정은 무엇인가요?"]:
-        cands, _st, _n = engine.run_online(spec, art, q, pipelines.embedder_factory)
+    for q in _fixture_questions(s, x.project_id):
+        cands, _st, _n = engine.run_online(
+            spec, art, q, pipelines.embedder_factory, cross_encoder=pipelines.cross_factory if cross else None
+        )
         fixtures.append({"question": q, "ranking": [c.chunk_id for c in cands]})
     _write(
         root,
@@ -321,8 +383,8 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         "[tool.uv]\npackage = false\n"
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
-    _write(root, "Dockerfile", _dockerfile().encode("utf-8"))
-    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text).encode("utf-8"))
+    _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
+    _write(root, "README.md", _readme(title, v.seq, v.config_hash, x, include_text, cross).encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
     hashes = {
@@ -344,6 +406,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
             if n.type == "index.dense"
         ],
         "files": hashes,
+        "cross_model": cross_meta,
         "fixture_questions": len(fixtures),
     }
     _write(root, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -493,19 +556,18 @@ def zip_package(files: LocalFileStore, x: ExportRow) -> bytes:
     return buf.getvalue()
 
 
-def _dockerfile() -> str:
+def _dockerfile(cross: bool = False) -> str:
     return (
         "FROM python:3.12-slim\n"
         "WORKDIR /app\n"
         "COPY requirements.txt .\n"
         "RUN pip install --no-cache-dir -r requirements.txt\n"
-        "COPY . .\n"
-        "EXPOSE 8000\n"
+        "COPY . .\n" + ("RUN python prepare_models.py\n" if cross else "") + "EXPOSE 8000\n"
         'CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]\n'
     )
 
 
-def _readme(title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool) -> str:
+def _readme(title: str, seq: int, config_hash: str, x: ExportRow, include_text: bool, cross: bool = False) -> str:
     return f"""# {title}
 
 RAG Studio에서 평가한 구성(v{seq}, 구성 해시 `{config_hash[:16]}`)을 RAG Studio 없이 실행하는 검색 서버예요.
@@ -517,6 +579,7 @@ uv를 쓰면:
 
 ```
 uv sync
+{"uv run python prepare_models.py" if cross else ""}
 uv run uvicorn server:app --port 8000
 ```
 
@@ -525,6 +588,7 @@ pip만 쓰면(Windows PowerShell):
 ```
 python -m venv .venv
 .venv\\Scripts\\python -m pip install -r requirements.txt
+{".venv/Scripts/python.exe prepare_models.py" if cross else ""}
 .venv\\Scripts\\python -m uvicorn server:app --port 8000
 ```
 
@@ -541,5 +605,7 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - 데이터 정책: {"원문 포함(청크 글 포함, 동의함)" if include_text else "색인만 — 청크 글과 원본 문서는 넣지 않았어요"}
 - API 키·비밀값은 넣지 않았어요. 파일 목록·해시·의존성 라이선스·모델은 `manifest.json`에 있어요.
 - `fixtures/expected.json`: Studio에서 같은 질문으로 낸 검색 순위(독립 실행 검증의 기준)
+- Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
+  원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
 - 답변 생성(LLM·추출형)은 이 패키지에서 실행하지 않아요 — `/query`는 검색 결과까지 돌려줘요.
 """

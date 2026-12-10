@@ -96,6 +96,7 @@ function FailureCase() {
             </dl>
           </Card>
 
+          {d.values.recall?.status === "scored" && d.values.recall.value !== null && d.values.recall.value < 1 && d.diagnosis.verdicts.length > 0 && d.diagnosis.verdicts.every(v=>v.verdict === "ok") && <Notice tone="warn">모든 정답 근거 범위는 검색됐지만 기존 Recall v1.0이 낮아요. 청크당 한 근거만 집계하는 규칙의 영향을 검토하세요. 자동 원인을 확정하지 않아요.</Notice>}
           <Card title="정답 근거는 어디서 빠졌나">
             {d.gold_locators.length === 0 ? (
               <p className="muted">정답 근거가 없는 문항이에요.</p>

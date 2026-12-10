@@ -1,0 +1,123 @@
+"""Actual model comparison of old merged versus individually attributed adjacent evidence."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import time
+from pathlib import Path
+from statistics import mean
+
+from studio_generation_diagnostics import BASE, run_model, score
+from studio_generalization import write
+from studio_hotpot_audit import graph, read_rows
+
+from rag_studio.application.query import _evidence
+from rag_studio.domain.schemas import PipelineSpec
+from rag_studio.runtime import engine, generate, improvement_guard, llm
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--cache", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+    rows, digest = read_rows(args.cache)
+    corpus = {}
+    cases = {}
+    for row in rows[48:60]:
+        by_title = {}
+        for title, sentences in zip(row["context"]["title"], row["context"]["sentences"], strict=True):
+            rev = hashlib.sha256(json.dumps([title, sentences], ensure_ascii=False).encode()).hexdigest()
+            ids = []
+            for seq, sentence in enumerate(sentences):
+                cid = f"{rev}:{seq}"
+                ids.append(cid)
+                corpus[cid] = engine.ChunkRecord(cid, sentence, {"revision_id": rev, "seq": seq})
+            by_title[title] = ids
+        facts = row["supporting_facts"]
+        gold = {by_title[t][i] for t, i in zip(facts["title"], facts["sent_id"], strict=True)}
+        cases[row["id"]] = {"question": row["question"], "answer": row["answer"], "gold": gold}
+    raw = graph("bm25").model_dump(mode="json")
+    raw["nodes"] += [
+        {"id": "parent", "type": "expand.parent", "params": {"window": 1}},
+        {"id": "answer", "type": "answer.llm", "params": {}},
+    ]
+    raw["edges"] += [["bm", "parent"], ["parent", "answer"], ["q", "answer"]]
+    raw["lanes"]["online"] += ["parent", "answer"]
+    spec = PipelineSpec.model_validate(raw)
+    art = engine.build_offline(spec, list(corpus.values()))
+    config = llm.ProviderConfig("ollama", BASE, "qwen2.5:1.5b", timeout=120)
+    assert not config.paid
+    details = []
+    values = {"legacy": {}, "precise": {}}
+    for qid, case in cases.items():
+        hits, _, notes = engine.run_online(spec, art, case["question"])
+        ctx = {g["chunk_id"]: g["context"] for n in notes if n["kind"] == "expansions" for g in n["groups"]}
+        legacy = [
+            generate.EvidenceItem(
+                h.chunk_id, "\n".join(art.corpus[c].text for c in ctx.get(h.chunk_id, [h.chunk_id]))
+            )
+            for h in hits[:5]
+        ]
+        precise = _evidence(hits, art, notes, 5, spec)
+        assert len({e.chunk_id for e in precise}) == len(precise)
+        assert all(e.text == art.corpus[e.chunk_id].text for e in precise)
+        actual_ids = {c for h in hits[:5] for c in ctx.get(h.chunk_id, [h.chunk_id])}
+        assert {e.chunk_id for e in precise} == actual_ids
+        for profile, evidence in (("legacy", legacy), ("precise", precise)):
+            start = time.perf_counter()
+            result, _, tin, tout = run_model(config, case["question"], evidence, "grounded")
+            assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
+            citations = set(result.citations)
+            em, f1 = score(result.answer or "", case["answer"])
+            metrics = {
+                "em": em,
+                "f1": f1,
+                "citation_precision": len(citations & case["gold"]) / len(citations) if citations else 0.0,
+                "citation_recall": len(citations & case["gold"]) / len(case["gold"]),
+            }
+            values[profile][qid] = {
+                m: {"status": "failed" if result.status == "error" else "scored", "value": v}
+                for m, v in metrics.items()
+            }
+            details.append(
+                {
+                    "id": qid,
+                    "profile": profile,
+                    **metrics,
+                    "status": result.status,
+                    "evidence_count": len(evidence),
+                    "tokens": [tin, tout],
+                    "ms": (time.perf_counter() - start) * 1000,
+                }
+            )
+    summary = {
+        profile: {
+            m: mean(row[m] for row in details if row["profile"] == profile)
+            for m in ("em", "f1", "citation_precision", "citation_recall", "ms")
+        }
+        for profile in values
+    }
+    gate = improvement_guard.compare(
+        values["legacy"], values["precise"], list(cases), ["em", "f1", "citation_precision", "citation_recall"]
+    )
+    report = {
+        "data_sha256": digest,
+        "questions": len(cases),
+        "chunks": len(corpus),
+        "model": config.model,
+        "summary": summary,
+        "gate": gate,
+        "details": details,
+        "production_activation": False,
+        "scope": "sentence-level HotpotQA public validation; actual local model; not official QA score",
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write(args.out, report)
+    print(json.dumps({k: v for k, v in report.items() if k not in ("details", "gate")}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
