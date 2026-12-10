@@ -97,6 +97,7 @@ function FailureCase() {
           </Card>
 
           {d.values.recall?.status === "scored" && d.values.recall.value !== null && d.values.recall.value < 1 && d.diagnosis.verdicts.length > 0 && d.diagnosis.verdicts.every(v=>v.verdict === "ok") && <Notice tone="warn">모든 정답 근거 범위는 검색됐지만 기존 Recall v1.0이 낮아요. 청크당 한 근거만 집계하는 규칙의 영향을 검토하세요. 자동 원인을 확정하지 않아요.</Notice>}
+          {d.diagnosis.generation_evidence && <Card title="생성 모델에 전달된 근거"><p>검색 상위 K에서 {d.diagnosis.generation_evidence.retrieved}/{d.diagnosis.generation_evidence.gold}개 · 실제 생성 입력에 {d.diagnosis.generation_evidence.supplied}/{d.diagnosis.generation_evidence.gold}개</p>{d.diagnosis.generation_evidence.status === "generation_input_incomplete" && <Notice tone="warn">검색에는 정답 근거가 있었지만 생성 입력에서 일부 빠졌어요. 답변 노드의 근거 수를 검토하세요.</Notice>}<p className="muted">원문 범위의 겹침을 확인한 진단이며, 답변의 사실성이나 인용의 의미 정확성을 확정하지 않아요.</p></Card>}
           <Card title="정답 근거는 어디서 빠졌나">
             {d.gold_locators.length === 0 ? (
               <p className="muted">정답 근거가 없는 문항이에요.</p>

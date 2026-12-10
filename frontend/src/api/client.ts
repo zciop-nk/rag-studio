@@ -547,6 +547,7 @@ export interface EvaluationSummary {
   by_type: TypeBreakdown[];
   by_turn?: { turn: number; n: number; metrics: Record<string, MetricResultInfo> }[];
   interpretation: { sentences: string[]; next_actions: string[] };
+  generation_evidence?: { measured: number; retrieval_incomplete: number; generation_input_incomplete: number; complete: number };
   diagnostic_priorities?: { cause: string; label: string; count: number; confirmed: number; case_result_ids: string[]; stages: string[]; strategy: string; action: string }[];
   comparable_with: string[];
   created_at: string;
@@ -581,7 +582,7 @@ export interface CaseResultInfo {
   cause: string | null;
   cause_label: string | null;
   confirmed_cause: string | null;
-  diagnosis: { verdicts: GoldVerdict[]; hypotheses: Hypothesis[] };
+  diagnosis: { verdicts: GoldVerdict[]; hypotheses: Hypothesis[]; generation_evidence?: { gold: number; retrieved: number; supplied: number; missing_input_indices: number[]; status: "retrieval_incomplete" | "generation_input_incomplete" | "complete" } | null };
   note: string | null;
   latency_ms: number | null;
 }
