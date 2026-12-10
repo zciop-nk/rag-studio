@@ -237,8 +237,8 @@ def run_online(
             if unresolved:
                 dropped = [{"chunk_id": cid, "reason": "시간 조건 해석 불가"} for cid in revisions]
 
-            def dated_search(q: str) -> list[tuple[str, float]]:
-                return idx.search(q, k=p.k, allowed=allowed)
+            def dated_search(q: str, idx=idx, k=p.k, allowed=allowed) -> list[tuple[str, float]]:
+                return idx.search(q, k=k, allowed=allowed)
 
             results[nid] = multi(qs, dated_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
