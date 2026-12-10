@@ -155,7 +155,6 @@ def recommendations(pid: str, s: DB, body: RecommendationInput) -> dict[str, Any
 
 
 class FirstBuildInput(RecommendationInput):
-    snapshot_id: str
     candidate_id: Literal["fast", "balanced", "quality"]
     phase: Literal["prepare", "finish"] = "prepare"
 
@@ -163,6 +162,9 @@ class FirstBuildInput(RecommendationInput):
 @router.post("/projects/{pid}/first-build")
 def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     """First local RAG only. Existing drafts or versions are never replaced by this shortcut."""
+    snapshot_id = body.snapshot_id
+    if not snapshot_id:
+        raise DomainError("SNAPSHOT_REQUIRED", "검색할 자료를 먼저 준비하세요", status_code=422)
     final_test.lock(s)
     p = pipelines.get_pipeline(s, pid)
     existing = s.scalar(select(PipelineVersion.id).where(PipelineVersion.pipeline_id == p.id).limit(1))
@@ -173,7 +175,7 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     rec = learning.recommend(
         s,
         pid,
-        body.snapshot_id,
+        snapshot_id,
         body.profile,
         _design_purpose(body),
         body.task,
@@ -187,7 +189,7 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
     raw["edges"] += [[sink, "first_answer"], [question_node, "first_answer"]]
     raw["lanes"]["online"].append("first_answer")
     spec = pipelines.parse_spec(raw)
-    ready = pipelines.find_index(s, pid, body.snapshot_id, spec.config_hash("offline"))
+    ready = pipelines.find_index(s, pid, snapshot_id, spec.config_hash("offline"))
     if body.phase == "prepare":
         if ready is not None:
             return {"data": {"status": "ready", "index_id": ready.id, "job_id": None}}
@@ -195,7 +197,7 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
             select(IndexRow)
             .where(
                 IndexRow.project_id == pid,
-                IndexRow.snapshot_id == body.snapshot_id,
+                IndexRow.snapshot_id == snapshot_id,
                 IndexRow.offline_hash == spec.config_hash("offline"),
                 IndexRow.status == "building",
             )
@@ -203,7 +205,7 @@ def first_build(pid: str, s: DB, body: FirstBuildInput) -> dict[str, Any]:
         )
         if building is not None:
             return {"data": {"status": "building", "index_id": building.id, "job_id": building.job_id}}
-        result = pipelines.request_index(s, pid, raw, body.snapshot_id)
+        result = pipelines.request_index(s, pid, raw, snapshot_id)
         return {"data": {"status": "building", **result}}
     if ready is None:
         raise DomainError("INDEX_NOT_READY", "자료 준비가 끝난 후 다시 시도하세요.", status_code=409)
