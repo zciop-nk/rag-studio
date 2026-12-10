@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'backend/src/rag_studio/runtime/structured_xlsx.py'
+      - 'backend/src/rag_studio/runtime/structured_csv.py'
       - 'backend/src/rag_studio/api/sources.py'
       - 'tests/backend/unit/test_structured_xlsx.py'
       - '.github/workflows/studio-excel-direct.yml'
