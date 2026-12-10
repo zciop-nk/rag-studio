@@ -89,9 +89,7 @@ def build_node(spec: PipelineSpec, nid: str, art: Artifacts, embedders: Embedder
         art.sparse[nid] = SparseIndex.build(ids, texts, get_tokenizer(p.tokenizer))
 
 
-def _bridge_target(
-    idx: BM25Index, corpus: dict[str, ChunkRecord], phrase: str, existing: set[str]
-) -> str | None:
+def _bridge_target(idx: BM25Index, corpus: dict[str, ChunkRecord], phrase: str, existing: set[str]) -> str | None:
     """Conservative exact-title lookup via a bounded posting list, before scoring another query."""
     terms = set(get_tokenizer(idx.tokenizer_name)(phrase))
     if not terms or any(term not in idx.postings for term in terms):

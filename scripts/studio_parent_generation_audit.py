@@ -90,9 +90,7 @@ def main() -> None:
             # Legacy anchor citations represent the entire merged span, not one sentence.
             # Expand cited spans only for evaluation; never use gold to choose evidence.
             cited_spans = (
-                {cid for anchor in citations for cid in ctx.get(anchor, [anchor])}
-                if profile == "legacy"
-                else citations
+                {cid for anchor in citations for cid in ctx.get(anchor, [anchor])} if profile == "legacy" else citations
             )
             em, f1 = score(result.answer or "", case["answer"])
             metrics = {
