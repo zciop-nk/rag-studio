@@ -344,3 +344,45 @@ def test_extractive_export_matches_studio_answer_and_search_only_is_blocked(clie
         else:
             assert result["manifest"]["answer_capability"] == "none"
             assert got["status"] == 409
+
+
+def test_local_llm_export_opt_in_and_actual_endpoint(client: TestClient, app):
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append(
+        {"id": "ans", "type": "answer.llm", "params": {"model": "qwen2.5:1.5b", "prompt_profile": "grounded"}}
+    )
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    pid, vid, _ = ready(client, app, spec)
+    base = f"/api/v1/projects/{pid}"
+    request = {"version_id": vid, "enable_local_answer": True}
+    assert "LOCAL_ANSWER_REQUIRED" in codes(client.post(base + "/exports:preview", json=request).json()["data"])
+    request.update(data_policy="include_text", confirm_include_text=True, verify=False)
+    assert not codes(client.post(base + "/exports:preview", json=request).json()["data"])
+    created = client.post(base + "/exports", json=request)
+    assert created.is_success, created.text
+    drain(app)
+    xid = created.json()["data"]["export_id"]
+    result = client.get(f"{base}/exports/{xid}").json()["data"]
+    assert result["status"] == "built" and result["manifest"]["answer_capability"] == "local_llm"
+    with app.state.db.session() as s:
+        root = xsvc.package_dir(app.state.files, s.get(ExportRow, xid))
+    fixtures = json.loads((root / "fixtures" / "expected.json").read_text(encoding="utf-8"))["questions"]
+    assert fixtures and all("local_answer_evidence" in row for row in fixtures)
+    # Real local generation is only enabled in the existing isolated Ollama CI job.
+    if os.environ.get("RS_REAL_OLLAMA") != "1":
+        return
+    code = (
+        "import json, server\n"
+        "from fastapi.testclient import TestClient\n"
+        "c = TestClient(server.app)\n"
+        "r = c.post('/answer', json={'question': '연차 휴가는 며칠인가요?'})\n"
+        "print(json.dumps({'status': r.status_code, 'data': r.json()}))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=100
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got["status"] == 200, got
+    assert got["data"]["answer_status"] in ("answered", "abstained")

@@ -164,6 +164,22 @@ def serve_and_compare(root: Path, fixtures: list[dict[str, Any]]) -> tuple[str, 
                 continue
             if got_answer != fx["answer_result"]:
                 diffs.append({"question": fx["question"], "kind": "answer_or_citation"})
+        # Limit nondeterministic local LLM verification to two fixed non-test fixtures.
+        local_fixtures = [fx for fx in fixtures if "local_answer_evidence" in fx][:2]
+        for fx in local_fixtures:
+            try:
+                got = _http("POST", f"{base}/answer", {"question": fx["question"]}, timeout=85)
+                cites = got.get("citations")
+                status = got.get("answer_status")
+                valid = isinstance(cites, list) and set(cites) <= set(fx["local_answer_evidence"])
+                valid = valid and (
+                    (status == "answered" and bool(got.get("answer")) and bool(cites))
+                    or (status == "abstained" and not got.get("answer") and not cites)
+                )
+                if not valid:
+                    diffs.append({"question": fx["question"], "kind": "local_answer_contract"})
+            except (urllib.error.URLError, TimeoutError, ValueError, TypeError):
+                diffs.append({"question": fx["question"], "kind": "local_answer_endpoint_error"})
         rank_diffs = [d for d in diffs if "first_diff_rank" in d]
         answer_diffs = len(diffs) - len(rank_diffs)
         compare_msg = (
@@ -173,6 +189,9 @@ def serve_and_compare(root: Path, fixtures: list[dict[str, Any]]) -> tuple[str, 
         )
         if answer_fixtures:
             compare_msg += f" · 추출형 답변·인용 {len(answer_fixtures)}문항 비교, 불일치·오류 {answer_diffs}개"
+        if local_fixtures:
+            failures = sum(str(d.get("kind", "")).startswith("local_answer") for d in diffs)
+            compare_msg += f" · 로컬 생성 인용 계약 {len(local_fixtures)}문항 중 오류 {failures}개 (정답률 아님)"
         return serve_msg, compare_msg, diffs
     finally:
         proc.terminate()
