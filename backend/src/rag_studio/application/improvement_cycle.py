@@ -374,9 +374,7 @@ def run_step(ctx: jobs.JobContext) -> None:
             _select(s, root, state, origin, current)
 
 
-def _review_conditions(
-    state: dict[str, Any], origin: EvaluationRow, left: EvaluationRow, right: EvaluationRow
-) -> None:
+def _review_conditions(state: dict[str, Any], origin: EvaluationRow, left: EvaluationRow, right: EvaluationRow) -> None:
     """A separate frozen DEV pair, never the final test or the tuning questions."""
     source = set(origin.preflight.get("question_hashes") or [])
     review = set(left.preflight.get("question_hashes") or [])
@@ -422,9 +420,7 @@ def _switch(s: Session, pid: str, expected: str, target: str) -> None:
         raise DomainError("CONDITION_MISMATCH", "활성 버전이 변경됐어요. 다른 변경을 덮어쓰지 않아요", status_code=409)
 
 
-def adopt(
-    s: Session, pid: str, root_id: str, baseline_id: str, candidate_id: str, confirmed: bool
-) -> dict[str, Any]:
+def adopt(s: Session, pid: str, root_id: str, baseline_id: str, candidate_id: str, confirmed: bool) -> dict[str, Any]:
     final_test.lock(s)
     root = _root(s, pid, root_id)
     state = copy.deepcopy(root.params["cycle"])
@@ -442,9 +438,8 @@ def adopt(
     if not dataset.frozen or dataset.split_policy == "official":
         raise DomainError("CYCLE_REVIEW_MISMATCH", "잠긴 별도 내부 DEV 평가셋이 필요해요", status_code=409)
     cases = [c for c in datasets.cases_of(s, dataset.id) if c.review_status == "reviewed" and c.split == "dev"]
-    if (
-        evaluations.case_digest(cases) != left.preflight["case_input_sha256"]
-        or final_test.used_question_hashes(s, pid, final_test.hashes(cases))
+    if evaluations.case_digest(cases) != left.preflight["case_input_sha256"] or final_test.used_question_hashes(
+        s, pid, final_test.hashes(cases)
     ):
         raise DomainError("CYCLE_REVIEW_MISMATCH", "평가 문항 변경 또는 최종 test 재사용을 확인하세요", status_code=409)
     gate = improvement_guard.compare(_values(s, left), _values(s, right), left.case_ids, left.metrics)
