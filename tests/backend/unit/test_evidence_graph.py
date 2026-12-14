@@ -131,3 +131,43 @@ def test_persisted_graph_roundtrip_and_source_validation():
     assert first == second and notes[-1]["index_mode"] == "persisted"
     with pytest.raises(ValueError, match="provenance"):
         evidence_graph.decode_edges(data, {**art.corpus, "a": engine.ChunkRecord("a", "changed text")})
+
+
+@pytest.mark.parametrize("change", ["target", "relation", "malformed_target", "duplicate"])
+def test_persisted_graph_rejects_forged_relations(change):
+    records = {
+        "a": engine.ChunkRecord("a", "Manual\nSee also: Ada Lovelace"),
+        "b": engine.ChunkRecord("b", "Ada Lovelace\nBiography."),
+        "c": engine.ChunkRecord("c", "Unrelated\nContent."),
+    }
+    edges = evidence_graph.build_edges(records)
+    assert edges["a"]
+    if change == "target":
+        edges["a"][0]["target"] = "c"
+    elif change == "relation":
+        edge = edges["a"][0]
+        edge["relation"] = (
+            "literal_title_mention" if edge["relation"] == "explicit_reference" else "explicit_reference"
+        )
+    elif change == "malformed_target":
+        edges["a"][0]["target"] = []
+    else:
+        edges["a"].append(dict(edges["a"][0]))
+    with pytest.raises(ValueError, match="graph"):
+        evidence_graph.decode_edges(evidence_graph.encode_edges(edges), records)
+
+
+def test_persisted_graph_rejects_mixed_alias_modes():
+    records = {
+        "a": engine.ChunkRecord("a", "Manual\n참조: 규정 B"),
+        "b": engine.ChunkRecord("b", "규정 B\nContent."),
+        "c": engine.ChunkRecord("c", "Other", {"document": "규정 B.pdf", "seq": 0}),
+        "d": engine.ChunkRecord("d", "Another manual\n참조: 규정 E"),
+        "e": engine.ChunkRecord("e", "내용", {"document": "규정 E.pdf", "seq": 0}),
+    }
+    plain = evidence_graph.build_edges(records)
+    aliased = evidence_graph.build_edges(records, metadata_titles=True)
+    assert "a" in plain and "d" in aliased
+    mixed = {"a": plain["a"], "d": aliased["d"]}
+    with pytest.raises(ValueError, match="relation provenance"):
+        evidence_graph.decode_edges(evidence_graph.encode_edges(mixed), records)

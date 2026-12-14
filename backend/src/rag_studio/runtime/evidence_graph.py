@@ -97,11 +97,24 @@ def encode_edges(edges: dict[str, list[dict[str, Any]]]) -> bytes:
 
 def decode_edges(raw: bytes, corpus: Mapping[str, Record]) -> dict[str, list[dict[str, Any]]]:
     data = json.loads(raw)
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("edges"), dict):
+    if (
+        not isinstance(data, dict)
+        or type(data.get("version")) is not int
+        or data["version"] != 1
+        or not isinstance(data.get("edges"), dict)
+    ):
         raise ValueError("invalid graph artifact")
     edges: dict[str, list[dict[str, Any]]] = data["edges"]
     if len(edges) > MAX_CORPUS:
         raise ValueError("graph corpus limit")
+    # A persisted edge must resolve to the actual target, not merely contain
+    # a valid source span. Legacy v1 did not record the alias mode: require
+    # one consistent mode across the whole artifact.
+    title_modes = {
+        False: build_titles(corpus),
+        True: build_titles(corpus, metadata_titles=True),
+    }
+    possible_modes = set(title_modes)
     count = 0
     for cid, links in edges.items():
         if cid not in corpus or not isinstance(links, list) or len(links) > 80:
@@ -110,7 +123,12 @@ def decode_edges(raw: bytes, corpus: Mapping[str, Record]) -> dict[str, list[dic
         if count > MAX_EDGES:
             raise ValueError("graph edge limit")
         for edge in links:
-            if not isinstance(edge, dict) or edge.get("source") != cid or edge.get("target") not in corpus:
+            if (
+                not isinstance(edge, dict)
+                or edge.get("source") != cid
+                or not isinstance(edge.get("target"), str)
+                or edge["target"] not in corpus
+            ):
                 raise ValueError("invalid graph target")
             start, end = edge.get("start"), edge.get("end")
             if (
@@ -121,6 +139,11 @@ def decode_edges(raw: bytes, corpus: Mapping[str, Record]) -> dict[str, list[dic
                 or edge.get("relation") not in ("explicit_reference", "literal_title_mention")
             ):
                 raise ValueError("invalid graph provenance")
+        possible_modes = {
+            mode for mode in possible_modes if links == _links(cid, corpus[cid].text, title_modes[mode])
+        }
+        if not possible_modes:
+            raise ValueError("invalid graph relation provenance")
     return edges
 
 
