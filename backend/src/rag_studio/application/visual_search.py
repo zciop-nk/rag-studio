@@ -48,19 +48,25 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
                 visual_retrieval.pages(raw, rev.kind, visual_retrieval.MAX_IMAGES - len(images)), 1
             ):
                 images.append(image)
-                records.append({
-                    "document_id": doc.id, "revision_id": rid, "name": doc.name, "page": page,
-                    "source_sha256": rev.sha256,
-                })
+                records.append(
+                    {
+                        "document_id": doc.id,
+                        "revision_id": rid,
+                        "name": doc.name,
+                        "page": page,
+                        "source_sha256": rev.sha256,
+                    }
+                )
         if not images:
             raise ParseError("VISUAL_EMPTY", "검색할 이미지 또는 PDF가 없어요")
         rows, digest = visual_retrieval.scores_for(images, [question.strip()])
         ranked = visual_retrieval.rank(rows[0], 5)
     except (ParseError, OSError) as exc:
-        raise DomainError(
-            getattr(exc, "code", "VISUAL_FAILED"), str(exc), status_code=422
-        ) from exc
+        raise DomainError(getattr(exc, "code", "VISUAL_FAILED"), str(exc), status_code=422) from exc
     return {
-        "snapshot_id": sid, "model_sha256": digest, "candidate_count": len(images),
-        "status": "experimental", "hits": [{**records[i], "similarity": rows[0][i]} for i in ranked],
+        "snapshot_id": sid,
+        "model_sha256": digest,
+        "candidate_count": len(images),
+        "status": "experimental",
+        "hits": [{**records[i], "similarity": rows[0][i]} for i in ranked],
     }

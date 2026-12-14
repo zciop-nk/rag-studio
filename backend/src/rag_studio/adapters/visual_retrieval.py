@@ -20,8 +20,10 @@ MAX_IMAGES = 20
 
 
 def rank(scores: list[float], k: int) -> list[int]:
-    if not scores or not 1 <= k <= MAX_IMAGES or any(
-        type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1.001 for x in scores
+    if (
+        not scores
+        or not 1 <= k <= MAX_IMAGES
+        or any(type(x) not in (int, float) or not math.isfinite(x) or abs(x) > 1.001 for x in scores)
     ):
         raise ParseError("VISUAL_OUTPUT_INVALID", "시각 검색 점수 형식이 올바르지 않아요")
     return sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:k]
@@ -82,7 +84,10 @@ def scores_for(images: list[bytes], questions: list[str]) -> tuple[list[list[flo
         try:
             subprocess.run(
                 [python, str(Path(__file__).with_name("clip_worker.py")), str(root), str(model_dir)],
-                env=env, check=True, timeout=180, capture_output=True,
+                env=env,
+                check=True,
+                timeout=180,
+                capture_output=True,
             )
             rows: Any = json.loads((root / "result.json").read_text(encoding="utf-8"))
             if not isinstance(rows, list) or len(rows) != len(questions):

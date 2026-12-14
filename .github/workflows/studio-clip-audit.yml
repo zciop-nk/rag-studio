@@ -29,7 +29,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/clip/bin/python" torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           uv pip install --python "$RUNNER_TEMP/clip/bin/python" transformers==4.49.0 pillow
           echo "RS_CLIP_PYTHON=$RUNNER_TEMP/clip/bin/python" >> "$GITHUB_ENV"
-          uv run --no-sync python -c 'import os; from huggingface_hub import snapshot_download; snapshot_download("openai/clip-vit-base-patch32", local_dir=os.path.join(os.environ["RUNNER_TEMP"],"clip-model"), allow_patterns=["*.json","*.txt","*.safetensors"], token=False)'
+          uv run --no-sync python -c 'import os; from huggingface_hub import snapshot_download; snapshot_download("openai/clip-vit-base-patch32", revision="bf8895cff1da285aa497db31204d14464adcaa7c", local_dir=os.path.join(os.environ["RUNNER_TEMP"],"clip-model"), allow_patterns=["*.json","*.txt","*.safetensors"], token=False)'
           echo "RS_CLIP_MODEL_DIR=$RUNNER_TEMP/clip-model" >> "$GITHUB_ENV"
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_clip_audit.py --out dist/clip-audit.json
       - uses: actions/upload-artifact@v4

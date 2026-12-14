@@ -20,9 +20,9 @@ def main() -> None:
             with Image.open(root / name) as image:
                 features = model.get_image_features(**processor(images=image.convert("RGB"), return_tensors="pt"))
                 vectors.append(torch.nn.functional.normalize(features, dim=-1))
-        text = model.get_text_features(**processor(
-            text=request["questions"], padding=True, truncation=True, return_tensors="pt"
-        ))
+        text = model.get_text_features(
+            **processor(text=request["questions"], padding=True, truncation=True, return_tensors="pt")
+        )
         scores = torch.nn.functional.normalize(text, dim=-1) @ torch.cat(vectors).T
     (root / "result.json").write_text(json.dumps(scores.tolist(), allow_nan=False), encoding="utf-8")
 
