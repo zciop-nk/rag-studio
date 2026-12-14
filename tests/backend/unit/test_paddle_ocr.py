@@ -12,7 +12,8 @@ def test_paddle_image_parser_keeps_exact_provenance(monkeypatch):
         with Image.open(path) as image:
             assert image.size == (100, 60)
         return [{"text": "연차 15일", "score": 0.8, "polygon": [[1, 2], [40, 2], [40, 20], [1, 20]]}], {
-            "det": "fixture", "rec": "fixture"
+            "det": "fixture",
+            "rec": "fixture",
         }
 
     monkeypatch.setattr(paddle_ocr, "_run", run)

@@ -25,7 +25,9 @@ def main() -> None:
     groups = {
         "printed": [r for r in rows if r["slice"] == "gwanbo_table" and r["truth"].get("type") == "page_text"],
         "handwritten_unknown": [
-            r for r in rows if r["truth"].get("type") == "page_text"
+            r
+            for r in rows
+            if r["truth"].get("type") == "page_text"
             and any(key in r["slice"].casefold() for key in ("handwritten", "handwriting", "손글씨"))
         ],
     }
@@ -62,22 +64,33 @@ def main() -> None:
                 except ParseError as exc:
                     prediction, error = "", exc.code
                 samples[name].append({"id": row["id"], "group": group, "reference": truth, "prediction": prediction})
-                details.append({
-                    "id": row["id"], "group": group, "engine": name, "error": error,
-                    "ms": (time.perf_counter() - start) * 1000,
-                    "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
-                    "model_sha256": model_hashes,
-                })
+                details.append(
+                    {
+                        "id": row["id"],
+                        "group": group,
+                        "engine": name,
+                        "error": error,
+                        "ms": (time.perf_counter() - start) * 1000,
+                        "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                        "model_sha256": model_hashes,
+                    }
+                )
             if group == "printed":
                 pdf = io.BytesIO()
                 with Image.open(image) as source:
                     source.convert("RGB").save(pdf, format="PDF", resolution=150)
                 result = parse("pdf", pdf.getvalue(), {"ocr": True, "ocr_profile": "ko-paddle"})
                 assert result.page_count == 1 and result.blocks
-                assert all(block.page == 1 and block.meta["coordinate_space"] == "rendered-pdf-page"
-                           for block in result.blocks)
-    report = {"dataset": REPO, "revision": REVISION, "metrics": {k: evaluate(v) for k, v in samples.items()},
-              "details": details, "automatic_promotion": False}
+                assert all(
+                    block.page == 1 and block.meta["coordinate_space"] == "rendered-pdf-page" for block in result.blocks
+                )
+    report = {
+        "dataset": REPO,
+        "revision": REVISION,
+        "metrics": {k: evaluate(v) for k, v in samples.items()},
+        "details": details,
+        "automatic_promotion": False,
+    }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False))
