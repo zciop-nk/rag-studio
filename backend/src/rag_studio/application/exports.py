@@ -513,7 +513,13 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         "cross_model": cross_meta,
         "fixture_questions": len(fixtures),
         "answer_capability": (
-            "external_llm" if external_enabled else "local_llm" if local_enabled else "extractive" if answer_enabled else "none"
+            "external_llm"
+            if external_enabled
+            else "local_llm"
+            if local_enabled
+            else "extractive"
+            if answer_enabled
+            else "none"
         ),
         "external_config": external_config,
     }
@@ -736,6 +742,11 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 127.0.0.1:8000:8
 
 - `GET /health` — 상태와 구성 해시
 - `POST /query` — `{{"question": "..."}}` → 검색 후보(순위·청크 ID·점수·메타{"·청크 글" if include_text else ""})
+- 선택형 프레임워크 연동: 별도 환경에 langchain-core==1.9.2, langgraph==1.2.25 설치 후
+  Python에서 `from server import langchain_retriever, langgraph_search`를 사용하세요.
+  `langchain_retriever().invoke("질문")`는 Document 목록,
+  `langgraph_search().invoke({{"question": "질문"}})`는 검색 결과와 근거 상태를 돌려줘요.
+  유료 생성은 자동 실행하지 않아요. 외부 추적과 콜백은 끄고 별도 환경에서 사용하세요.
 
 ## 들어 있는 것 / 없는 것
 

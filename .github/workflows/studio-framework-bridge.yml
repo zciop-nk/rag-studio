@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'backend/src/rag_studio/adapters/langchain_bridge.py'
+      - 'backend/src/rag_studio/runtime/portable_frameworks.py'
+      - 'backend/src/rag_studio/export_template/server.py'
       - 'scripts/studio_framework_bridge_audit.py'
       - '.github/workflows/studio-framework-bridge.yml'
   workflow_dispatch:
