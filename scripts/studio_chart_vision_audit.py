@@ -46,17 +46,27 @@ def main() -> None:
         pred = (result["answer"] or "").strip().casefold()
         exact = bool(pred) and pred in {str(x).strip().casefold() for x in gold}
         reports.append(
-            {"image_sha256": digest, "query": row["query"], "gold": gold, **result,
-             "exact": exact, "ms": (time.perf_counter() - start) * 1000}
+            {
+                "image_sha256": digest,
+                "query": row["query"],
+                "gold": gold,
+                **result,
+                "exact": exact,
+                "ms": (time.perf_counter() - start) * 1000,
+            }
         )
         if len(reports) == 6:
             break
     if len(reports) != 6:
         raise ValueError("missing fixed images")
     report = {
-        "dataset": REPO, "revision": REVISION, "model": image_vision.MODEL,
-        "questions": len(reports), "exact": sum(r["exact"] for r in reports),
-        "errors": sum(r["status"] == "error" for r in reports), "reports": reports,
+        "dataset": REPO,
+        "revision": REVISION,
+        "model": image_vision.MODEL,
+        "questions": len(reports),
+        "exact": sum(r["exact"] for r in reports),
+        "errors": sum(r["status"] == "error" for r in reports),
+        "reports": reports,
         "scope": "direct image question answering, not multimodal retrieval",
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)

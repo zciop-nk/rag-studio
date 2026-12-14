@@ -189,8 +189,13 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                     nums = [r[1] for r in matched]
                     with localcontext() as ctx:
                         ctx.prec = 120
-                        want = {"count": Decimal(len(nums)), "sum": sum(nums), "avg": sum(nums) / len(nums),
-                                "min": min(nums), "max": max(nums)}[operation]
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
                     assert Decimal(group["value"]) == want
                     assert group["record_numbers"] == [r[0] for r in matched]
                     if operation != "count":

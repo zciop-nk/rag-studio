@@ -129,13 +129,21 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
                 assert response.is_success, response.text
                 result = response.json()["data"]
                 for group in result["groups"]:
-                    matched = [(i, Decimal(row["alcohol"])) for i, row in enumerate(expected, 2)
-                               if row["quality"] == group["key"]]
+                    matched = [
+                        (i, Decimal(row["alcohol"]))
+                        for i, row in enumerate(expected, 2)
+                        if row["quality"] == group["key"]
+                    ]
                     nums = [v for _, v in matched]
                     with localcontext() as ctx:
                         ctx.prec = 120
-                        want = {"count": Decimal(len(nums)), "sum": sum(nums), "avg": sum(nums) / len(nums),
-                                "min": min(nums), "max": max(nums)}[operation]
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
                     assert Decimal(group["value"]) == want
                     assert group["record_numbers"] == [i for i, _ in matched]
                 reports.append({"query": request, "groups": len(result["groups"])})
@@ -180,5 +188,7 @@ def test_grouped_counts_sums_and_provenance():
     result = execute(cols, rows, Query(operation="sum", column="amount", group_by="item"))
     assert result["value"] == "1.1"
     assert [(g["key"], g["value"], g["record_numbers"]) for g in result["groups"]] == [
-        ("", "0.5", [5]), ("a", "0.4", [2, 4]), ("b", "0.2", [3])
+        ("", "0.5", [5]),
+        ("a", "0.4", [2, 4]),
+        ("b", "0.2", [3]),
     ]

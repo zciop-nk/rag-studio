@@ -196,9 +196,7 @@ def xlsx_table_query(
 
 
 @router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/image:question")
-def image_question(
-    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: image_vision.Question
-) -> dict[str, Any]:
+def image_question(pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: image_vision.Question) -> dict[str, Any]:
     get_project(s, pid)
     if not isinstance(fs, LocalFileStore):
         raise DomainError("LOCAL_ONLY", "이미지 질문은 로컬 모드에서만 지원해요", status_code=409)
