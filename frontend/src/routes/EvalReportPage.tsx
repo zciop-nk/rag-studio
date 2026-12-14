@@ -433,7 +433,7 @@ function RepeatAndImprove({pid,eid,target,mode}:{pid:string;eid:string;target:st
   </Card>;
 }
 
-type CycleInfo = {id:string;status:string;reason?:string;phase:string;used_evaluations:number;max_evaluations:number;max_rounds:number;current:string;recommended_version_id:string|null;rounds:{experiment_id:string;strategy:string}[]};
+type CycleInfo = {id:string;source_version:string;adoption?:{status:string;previous_version_id:string;active_version_id:string;baseline_evaluation_id:string;candidate_evaluation_id:string};status:string;reason?:string;phase:string;used_evaluations:number;max_evaluations:number;max_rounds:number;current:string;recommended_version_id:string|null;rounds:{experiment_id:string;strategy:string}[]};
 
 function CyclePanel({pid,eid}:{pid:string;eid:string}) {
   const path=`/projects/${pid}/evaluations/${eid}/improvement-cycle`;
@@ -445,6 +445,17 @@ function CyclePanel({pid,eid}:{pid:string;eid:string}) {
   const start=useMutation({mutationFn:()=>api.post<CycleInfo>(path,{confirmed,max_rounds:rounds,max_evaluations:limit,max_p95_ms:p95}),onSuccess:()=>{setConfirmed(false);void state.refetch();}});
   const control=useMutation({mutationFn:({id,action}:{id:string;action:string})=>api.post<CycleInfo>(`/projects/${pid}/improvement-cycles/${id}:${action}`,{}),onSuccess:()=>{void state.refetch();}});
   const current=state.data;
+  const [baseline,setBaseline]=useState("");
+  const [candidate,setCandidate]=useState("");
+  const [adoptConfirmed,setAdoptConfirmed]=useState(false);
+  const [rollbackConfirmed,setRollbackConfirmed]=useState(false);
+  const review=useQuery({queryKey:["cycle-review-evaluations",pid],enabled:current?.status==="completed"&&!!current.recommended_version_id,
+    queryFn:()=>api.get<{id:string;dataset_id:string;split:string;target:string;mode:string;executed:number;total:number;ended_at:string|null}[]>(`/projects/${pid}/evaluations`)});
+  const apply=useMutation({mutationFn:(action:"adopt"|"rollback")=>api.post<CycleInfo>(`/projects/${pid}/improvement-cycles/${current!.id}:${action}`,
+    action==="adopt"?{confirmed:adoptConfirmed,baseline_evaluation_id:baseline,candidate_evaluation_id:candidate}:{confirmed:rollbackConfirmed}),
+    onSuccess:()=>{setAdoptConfirmed(false);setRollbackConfirmed(false);void state.refetch();}});
+  const available=(review.data??[]).filter(ev=>ev.mode==="retrieve"&&ev.split==="dev"&&!!ev.ended_at&&ev.total>0&&ev.executed===ev.total);
+  const reviewOptions=(version:string)=>[{value:"",label:"선택"},...available.filter(ev=>ev.target===version).map(ev=>({value:ev.id,label:`${ev.dataset_id} · ${ev.id} · ${ev.total}문항`}))];
   const busy=current?.status==="running";
   return <Card title="제한 반복 개선 (로컬 검색 실험)">
     <p className="field__hint">전체 검색 지표와 잠긴 DEV가 필요해요. 원래 구성과 이전 라운드를 모두 보호하고, test는 사용하지 않으며 자동 활성화하지 않아요.</p>
@@ -458,9 +469,22 @@ function CyclePanel({pid,eid}:{pid:string;eid:string}) {
     {current&&<div className="stack"><p>상태: {current.status} · 라운드 {current.rounds.length}/{current.max_rounds} · 접수 평가 {current.used_evaluations}/{current.max_evaluations}</p>{current.reason&&<Notice>{current.reason}</Notice>}
       {current.rounds.map((r,i)=><Link key={r.experiment_id} to={`/projects/${pid}/experiments/${r.experiment_id}`}>라운드 {i+1} · {r.strategy} 비교 결과</Link>)}
       {current.recommended_version_id&&<Link to={`/projects/${pid}/evaluations/${current.current}`}>추천 후보 평가 확인 (독립 검증 필요)</Link>}
+      {current.status==="completed"&&current.recommended_version_id&&!current.adoption&&<>
+        <p className="field__hint">최적화에 쓰지 않은 별도의 잠긴 DEV 평가셋에서 기준과 추천 후보를 각각 같은 조건으로 평가하세요. 최종 test는 쓰지 않아요.</p>
+        <Link to={`/projects/${pid}/evaluations`}>별도 검증 평가 만들기</Link>
+        <SelectField id="cycle-review-baseline" label="별도 DEV 기준 평가" value={baseline} options={reviewOptions(current.source_version)} disabled={apply.isPending} onChange={e=>{setBaseline(e.target.value);setAdoptConfirmed(false);}}/>
+        <SelectField id="cycle-review-candidate" label="별도 DEV 후보 평가" value={candidate} options={reviewOptions(current.recommended_version_id)} disabled={apply.isPending} onChange={e=>{setCandidate(e.target.value);setAdoptConfirmed(false);}}/>
+        <label className="checkbox"><input type="checkbox" checked={adoptConfirmed} disabled={apply.isPending} onChange={e=>setAdoptConfirmed(e.target.checked)}/>두 평가 결과를 확인했고 활성 구성을 변경해도 돼요.</label>
+        <Button variant="primary" disabled={!baseline||!candidate||!adoptConfirmed||apply.isPending} onClick={()=>apply.mutate("adopt")}>독립 DEV 검증 후 후보 적용</Button>
+      </>}
+      {current.adoption&&<Notice>적용 상태: {current.adoption.status==="active"?"추천 후보 활성화":"이전 버전 복원 완료"} · 기준 {current.adoption.previous_version_id} · 후보 {current.adoption.active_version_id}</Notice>}
+      {current.adoption?.status==="active"&&<>
+        <label className="checkbox"><input type="checkbox" checked={rollbackConfirmed} disabled={apply.isPending} onChange={e=>setRollbackConfirmed(e.target.checked)}/>이전 활성 버전으로 복원하는 데 동의해요.</label>
+        <Button disabled={!rollbackConfirmed||apply.isPending} onClick={()=>apply.mutate("rollback")}>이전 버전 복원</Button>
+      </>}
       {(busy||current.status==="blocked"||current.status==="interrupted")&&<Button disabled={control.isPending} onClick={()=>control.mutate({id:current.id,action:"cancel"})}>반복 중단</Button>}
       {current.status==="interrupted"&&<Button disabled={control.isPending} onClick={()=>control.mutate({id:current.id,action:"resume"})}>중단된 제어 단계 재개</Button>}
     </div>}
-    {[state.error,start.error,control.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
+    {[state.error,start.error,control.error,review.error,apply.error].filter(Boolean).map((e,i)=><Notice key={i} tone="warn">{errorMessage(e)}</Notice>)}
   </Card>;
 }

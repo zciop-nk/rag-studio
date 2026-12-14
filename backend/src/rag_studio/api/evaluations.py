@@ -150,3 +150,16 @@ def cycle_cancel(pid: str, root_id: str, s: DB) -> dict[str, Any]:
 @router.post("/projects/{pid}/improvement-cycles/{root_id}:resume")
 def cycle_resume(pid: str, root_id: str, s: DB) -> dict[str, Any]:
     return {"data": improvement_cycle.resume(s, pid, root_id)}
+
+
+@router.post("/projects/{pid}/improvement-cycles/{root_id}:adopt")
+def cycle_adopt(pid: str, root_id: str, s: DB, body: BODY) -> dict[str, Any]:
+    left, right = body.get("baseline_evaluation_id"), body.get("candidate_evaluation_id")
+    if not isinstance(left, str) or not isinstance(right, str):
+        raise DomainError("VALIDATION_ERROR", "기준·후보 평가를 선택하세요", status_code=422)
+    return {"data": improvement_cycle.adopt(s, pid, root_id, left, right, body.get("confirmed") is True)}
+
+
+@router.post("/projects/{pid}/improvement-cycles/{root_id}:rollback")
+def cycle_rollback(pid: str, root_id: str, s: DB, body: BODY) -> dict[str, Any]:
+    return {"data": improvement_cycle.rollback(s, pid, root_id, body.get("confirmed") is True)}
