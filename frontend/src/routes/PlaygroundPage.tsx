@@ -132,7 +132,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
 
       {mode === "single" && result && (
         <div className="grid-2">
-          <AnswerCard r={result} selected={selectedCite} onCite={setSelectedCite} onTrace={() => setTrace(result)} />
+          <AnswerCard pid={pid} r={result} selected={selectedCite} onCite={setSelectedCite} onTrace={() => setTrace(result)} />
           <EvidencePanel r={result} selected={selectedCite} pid={pid} />
         </div>
       )}
@@ -153,7 +153,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
               <div key={i}>
                 <h2 className="section-title">{i === 0 ? "A" : "B"}</h2>
                 {res.ok ? (
-                  <AnswerCard r={res} selected={null} onCite={() => {}} onTrace={() => setTrace(res)} />
+                  <AnswerCard pid={pid} r={res} selected={null} onCite={() => {}} onTrace={() => setTrace(res)} />
                 ) : (
                   <Notice tone="err">
                     {res.error.message} ({res.error.code})
@@ -203,7 +203,7 @@ function FailureNotice({ e, pid }: { e: ApiError; pid: string }) {
   );
 }
 
-function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected: string | null; onCite: (id: string) => void; onTrace: () => void }) {
+function AnswerCard({ pid, r, selected, onCite, onTrace }: { pid: string; r: QueryResult; selected: string | null; onCite: (id: string) => void; onTrace: () => void }) {
   const run: RunRecord = r.run;
   const st = run.answer_status ? ANSWER_STATUS[run.answer_status] : null;
   return (
@@ -236,7 +236,7 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
           </Notice>}
         </div>;
       })}
-      {r.notes.filter((n) => n.kind === "evidence_graph").map((n, i) => <Notice key={i}><strong>근거 관계 검색 · 실험 기능</strong><p>{Array.isArray(n.added) ? n.added.length : 0}개 추가 근거 · 관계는 원문 제목 언급 또는 명시 참조이며 사실 검증된 지식 관계는 아니에요. 아래 검색 과정에서 출처와 위치를 확인하세요.</p></Notice>)}
+      {r.notes.filter((n) => n.kind === "evidence_graph").map((n, i) => <GraphPaths key={i} note={n} pid={pid} />)}
       {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : n.kind === "evidence_graph" ? "근거 관계 경로·원문 위치" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
       {run.answer && <p className="answer">{run.answer}</p>}
       {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}
@@ -259,6 +259,30 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       </p>
     </Card>
   );
+}
+
+type GraphLocator = { document_id: string; revision_id: string; page?: number | null; char_start: number; char_end: number };
+type GraphEdge = { source: string; target: string; text: string; relation: string; source_locator?: GraphLocator; target_locator?: GraphLocator };
+type GraphPath = { target: string; edges: GraphEdge[] };
+
+function GraphSourceLink({ pid, loc, label }: { pid: string; loc?: GraphLocator; label: string }) {
+  if (!loc) return <span className="muted">원문 위치 미확인</span>;
+  const href = `/projects/${pid}/sources/${loc.document_id}/review?rev=${encodeURIComponent(loc.revision_id)}${loc.page ? `&page=${loc.page}` : ""}`;
+  return <Link to={href}>{label} · {loc.page ? `${loc.page}쪽 · ` : ""}{loc.char_start}–{loc.char_end}자</Link>;
+}
+
+function GraphPaths({ note, pid }: { note: Record<string, unknown>; pid: string }) {
+  const paths = Array.isArray(note.paths) ? note.paths as GraphPath[] : [];
+  return <div className="stack" aria-label="근거 관계 경로">
+    <Notice><strong>근거 관계 검색 · 실험 기능</strong><p>{paths.length}개 추가 근거 · 문서에서 확인한 제목 언급 또는 명시 참조예요. 의미 관계나 사실 자체가 검증됐다는 뜻은 아니에요.</p></Notice>
+    {paths.map((path, i) => <div key={i} className="stack">
+      <strong>경로 {i + 1} · {path.edges.length}단계</strong>
+      <ol>{path.edges.map((edge, j) => <li key={j}>
+        <p><strong>{edge.text}</strong> · {edge.relation === "explicit_reference" ? "명시 참조" : "제목 언급"}</p>
+        <div className="row wrap"><GraphSourceLink pid={pid} loc={edge.source_locator} label="참조 문장 원문" /><GraphSourceLink pid={pid} loc={edge.target_locator} label="연결 문서 원문" /></div>
+      </li>)}</ol>
+    </div>)}
+  </div>;
 }
 
 function EvidencePanel({ r, selected, pid }: { r: QueryResult; selected: string | null; pid: string }) {
