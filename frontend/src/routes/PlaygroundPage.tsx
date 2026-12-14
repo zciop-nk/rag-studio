@@ -224,6 +224,8 @@ function AnswerCard({ pid, r, selected, onCite, onTrace }: { pid: string; r: Que
         const numbers = Array.isArray(n.numeric_conflicts) ? n.numeric_conflicts as { fact: string; unit: string; values: number[]; revisions: string[] }[] : [];
         return <div key={i}>
           {typeof n.warning === "string" && <Notice tone="warn">{n.warning}</Notice>}
+          {n.conflict_check_skipped === true && <Notice tone="warn">검사 대상 문서가 많아 유효기간 충돌 검사를 생략했어요. 충돌이 없다는 뜻은 아니에요.</Notice>}
+          {n.conflict_output_truncated === true && <Notice tone="warn">충돌 경고 일부만 표시했어요. 원문과 적용 기간을 추가 확인하세요.</Notice>}
           {overlaps.length > 0 && <Notice tone="warn">
             <strong>같은 주제의 문서 유효기간이 겹쳐요.</strong>
             <p>내용이 서로 모순된다는 뜻은 아니에요. 적용할 문서 버전과 원문을 확인하세요.</p>
@@ -267,7 +269,7 @@ type GraphPath = { target: string; edges: GraphEdge[] };
 
 function GraphSourceLink({ pid, loc, label }: { pid: string; loc?: GraphLocator; label: string }) {
   if (!loc) return <span className="muted">원문 위치 미확인</span>;
-  const href = `/projects/${pid}/sources/${loc.document_id}/review?rev=${encodeURIComponent(loc.revision_id)}${loc.page ? `&page=${loc.page}` : ""}`;
+  const href = `/projects/${pid}/sources/${loc.document_id}/review?rev=${encodeURIComponent(loc.revision_id)}${loc.page ? `&page=${loc.page}` : ""}&start=${loc.char_start}&end=${loc.char_end}`;
   return <Link to={href}>{label} · {loc.page ? `${loc.page}쪽 · ` : ""}{loc.char_start}–{loc.char_end}자</Link>;
 }
 

@@ -251,4 +251,5 @@ test("GraphRAG: 실제 업로드 파일 참조 및 원문 경로", async ({ page
   await axeCritical(page, "GraphRAG");
   await panel.getByRole("link", {name:/연결 문서 원문/}).click();
   await expect(page.getByRole("heading", {name:"규정 B.txt"})).toBeVisible();
+  await expect(page.locator(".source-text mark.evidence")).toContainText("연결 자료의 첫 문장입니다.");
 });
