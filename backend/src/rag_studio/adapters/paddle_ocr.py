@@ -25,7 +25,8 @@ def _local_config() -> tuple[Path, Path, Path]:
     paths = [os.environ.get(key) for key in ("RS_PADDLE_PYTHON", "RS_PADDLE_DET_DIR", "RS_PADDLE_REC_DIR")]
     if not all(paths):
         raise ParseError("OCR_NOT_INSTALLED", "PaddleOCR 로컬 환경 및 모델 경로를 설정하세요", retryable=True)
-    python, detection, recognition = (Path(str(value)).expanduser().resolve() for value in paths)
+    python = Path(str(paths[0])).expanduser().absolute()
+    detection, recognition = (Path(str(value)).expanduser().resolve() for value in paths[1:])
     if not python.is_file() or not all(
         (path / "inference.yml").is_file() and (path / "inference.pdiparams").is_file()
         for path in (detection, recognition)
@@ -143,7 +144,9 @@ def _warnings() -> list[dict[str, Any]]:
 
 def parse_image_paddle(kind: str, data: bytes) -> ParseResult:
     blocks = _image_blocks(data, kind)
-    return assemble(blocks, "image.paddleocr", page_count=1, needs_ocr_pages=[] if blocks else [1], warnings=_warnings())
+    return assemble(
+        blocks, "image.paddleocr", page_count=1, needs_ocr_pages=[] if blocks else [1], warnings=_warnings()
+    )
 
 
 def parse_pdf_paddle(data: bytes) -> ParseResult:
