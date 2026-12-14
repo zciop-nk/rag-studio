@@ -122,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -179,7 +179,7 @@ jobs:
 
   e2e:
     name: E2E (ubuntu, 실제 백엔드 + axe + 3폭 스크린샷)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       PYTHONUTF8: "1"
     steps:
