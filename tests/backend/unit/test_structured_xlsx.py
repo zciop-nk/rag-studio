@@ -265,7 +265,9 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                     assert pair["left_key_cell"] == {"sheet": "Beans", "cell": f"A{row_no}"}
                     assert pair["right_key_cell"] == {"sheet": "Classes", "cell": f"A{groups.index(cls) + 2}"}
                 join_checks += 1
-            print({"derived_join_rows": len(expected), "derived_lookup_groups": len(groups), "join_checks": join_checks})
+            print(
+                {"derived_join_rows": len(expected), "derived_lookup_groups": len(groups), "join_checks": join_checks}
+            )
     finally:
         app.state.db.engine.dispose()
 
