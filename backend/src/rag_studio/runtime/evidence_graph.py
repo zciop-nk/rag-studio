@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import PurePosixPath
@@ -12,6 +13,7 @@ from .reasoning import BRIDGE_PHRASE, REF
 MAX_CORPUS = 20000
 MAX_TEXT = 4000
 MAX_VISITS = 24
+MAX_EDGES = 200_000
 
 
 class Record(Protocol):
@@ -60,6 +62,70 @@ def build_titles(
     return titles
 
 
+def build_edges(
+    corpus: Mapping[str, Record], *, metadata_titles: bool = False
+) -> dict[str, list[dict[str, Any]]]:
+    """Build a bounded snapshot graph using only literal source spans."""
+    if len(corpus) > MAX_CORPUS:
+        raise ValueError("graph corpus limit")
+    titles = build_titles(corpus, metadata_titles=metadata_titles)
+    edges = {}
+    count = 0
+    for cid, rec in corpus.items():
+        links = _links(cid, rec.text, titles)
+        count += len(links)
+        if count > MAX_EDGES:
+            raise ValueError("graph edge limit")
+        if links:
+            edges[cid] = links
+    return edges
+
+
+def _links(cid: str, text: str, titles: Mapping[str, str | None]) -> list[dict[str, Any]]:
+    text = text[:MAX_TEXT]
+    mentions = [(m.group(1), m.start(1), m.end(1), "explicit_reference") for m in REF.finditer(text)]
+    mentions += [(m.group(), m.start(), m.end(), "literal_title_mention") for m in BRIDGE_PHRASE.finditer(text)]
+    links = []
+    for label, start, end, kind in mentions[:80]:
+        target = titles.get(title_key(label))
+        if target is not None:
+            links.append({"source": cid, "target": target, "relation": kind, "start": start, "end": end, "text": label})
+    return links
+
+
+def encode_edges(edges: dict[str, list[dict[str, Any]]]) -> bytes:
+    return json.dumps({"version": 1, "edges": edges}, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def decode_edges(raw: bytes, corpus: Mapping[str, Record]) -> dict[str, list[dict[str, Any]]]:
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("edges"), dict):
+        raise ValueError("invalid graph artifact")
+    edges: dict[str, list[dict[str, Any]]] = data["edges"]
+    if len(edges) > MAX_CORPUS:
+        raise ValueError("graph corpus limit")
+    count = 0
+    for cid, links in edges.items():
+        if cid not in corpus or not isinstance(links, list) or len(links) > 80:
+            raise ValueError("invalid graph source")
+        count += len(links)
+        if count > MAX_EDGES:
+            raise ValueError("graph edge limit")
+        for edge in links:
+            if not isinstance(edge, dict) or edge.get("source") != cid or edge.get("target") not in corpus:
+                raise ValueError("invalid graph target")
+            start, end = edge.get("start"), edge.get("end")
+            if (
+                type(start) is not int
+                or type(end) is not int
+                or not 0 <= start < end <= min(len(corpus[cid].text), MAX_TEXT)
+                or corpus[cid].text[start:end] != edge.get("text")
+                or edge.get("relation") not in ("explicit_reference", "literal_title_mention")
+            ):
+                raise ValueError("invalid graph provenance")
+    return edges
+
+
 def expand(
     corpus: Mapping[str, Record],
     baseline: list[str],
@@ -70,13 +136,14 @@ def expand(
     checkpoint: Callable[[], None] | None = None,
     *,
     titles: Mapping[str, str | None] | None = None,
+    edges: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
     """Discover exact title edges, retain the baseline prefix and store edge provenance."""
     detail: dict[str, Any] = {"added": [], "paths": [], "scope": "snapshot", "status": "no_link"}
     if not baseline or k < 2 or len(corpus) > MAX_CORPUS:
         detail["status"] = "corpus_limit" if len(corpus) > MAX_CORPUS else "no_seed_or_slot"
         return baseline, detail
-    if titles is None:
+    if titles is None and edges is None:
         titles = build_titles(corpus, checkpoint=checkpoint)
     original = set(baseline)
     visited = set(baseline[:seed_k])
@@ -92,15 +159,13 @@ def expand(
         visits += 1
         if depth >= max_depth:
             continue
-        text = corpus[src].text[:MAX_TEXT]
-        mentions = [(m.group(1), m.start(1), m.end(1), "explicit_reference") for m in REF.finditer(text)]
-        mentions += [(m.group(), m.start(), m.end(), "literal_title_mention") for m in BRIDGE_PHRASE.finditer(text)]
-        for label, start, end, kind in mentions[:80]:
-            target = titles.get(title_key(label))
-            if target is None or target in visited:
+        links = edges.get(src, []) if edges is not None else _links(src, corpus[src].text, titles or {})
+        for edge in links:
+            target = edge["target"]
+            if target in visited:
                 continue
             visited.add(target)
-            edge = {"source": src, "target": target, "relation": kind, "start": start, "end": end, "text": label}
+            edge = dict(edge)
             chain = [*path, edge]
             queue.append((target, depth + 1, chain))
             if target in original:

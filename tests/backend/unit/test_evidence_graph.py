@@ -1,5 +1,9 @@
+import json
+
+import pytest
+
 from rag_studio.domain.schemas import PipelineSpec
-from rag_studio.runtime import engine, evidence_graph
+from rag_studio.runtime import artifacts, engine, evidence_graph
 from rag_studio.runtime.nodes import validate_spec
 
 
@@ -95,3 +99,37 @@ def test_graph_title_index_reused_only_within_artifact():
     _, _, notes = engine.run_online(spec, fresh, "Orchid expedition")
     assert notes[-1]["title_index_reused"] is False
     assert not notes[-1]["added"]
+
+
+def test_persisted_graph_roundtrip_and_source_validation():
+    raw = graph_spec("retrieve.graph").model_dump(mode="json")
+    raw["nodes"].append({"id": "g", "type": "index.graph", "params": {"metadata_titles": True}})
+    raw["nodes"][-2]["type"] = "retrieve.graph_indexed"
+    raw["edges"] += [["s", "g"], ["g", "r"]]
+    raw["lanes"]["offline"].append("g")
+    spec = PipelineSpec.model_validate(raw)
+    records = [
+        engine.ChunkRecord("a", "Orchid expedition\nSee also: Ada Lovelace"),
+        engine.ChunkRecord("b", "Ada Lovelace\nBiography."),
+        engine.ChunkRecord("c", "Orchid expedition notes."),
+        engine.ChunkRecord("d", "Orchid expedition summary."),
+    ]
+    art = engine.build_offline(spec, records)
+    data = evidence_graph.encode_edges(art.graphs["g"])
+    assert evidence_graph.decode_edges(data, art.corpus) == art.graphs["g"]
+    restored = artifacts.load(
+        lambda name: {
+            "i.bm25.json": art.bm25["i"].to_json().encode(),
+            "g.graph.json": data,
+            "corpus.json": json.dumps(
+                [{"id": r.id, "text": r.text, "meta": r.meta} for r in records]
+            ).encode(),
+        }[name],
+        [{"node": "i", "kind": "bm25"}, {"node": "g", "kind": "graph"}],
+        art.offline_hash,
+    )
+    first, _, _ = engine.run_online(spec, art, "Orchid expedition")
+    second, _, notes = engine.run_online(spec, restored, "Orchid expedition")
+    assert first == second and notes[-1]["index_mode"] == "persisted"
+    with pytest.raises(ValueError, match="provenance"):
+        evidence_graph.decode_edges(data, {**art.corpus, "a": engine.ChunkRecord("a", "changed text")})

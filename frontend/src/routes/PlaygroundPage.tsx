@@ -277,6 +277,7 @@ function GraphPaths({ note, pid }: { note: Record<string, unknown>; pid: string 
   const paths = Array.isArray(note.paths) ? note.paths as GraphPath[] : [];
   return <div className="stack" aria-label="근거 관계 경로">
     <Notice><strong>근거 관계 검색 · 실험 기능</strong><p>{paths.length}개 추가 근거 · 문서에서 확인한 제목 언급 또는 명시 참조예요. 의미 관계나 사실 자체가 검증됐다는 뜻은 아니에요.</p></Notice>
+    {note.index_mode === "persisted" && <p className="muted">저장된 문서 관계 색인 · {String(note.edge_count ?? 0)}개 관계</p>}
     {paths.map((path, i) => <div key={i} className="stack">
       <strong>경로 {i + 1} · {path.edges.length}단계</strong>
       <ol>{path.edges.map((edge, j) => <li key={j}>

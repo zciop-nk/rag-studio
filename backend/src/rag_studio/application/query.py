@@ -400,9 +400,7 @@ def run_query(
     return {"run": payload, **extra}
 
 
-def _graph_source_locations(
-    s: Session, pid: str, revision_ids: list[str], notes: list[dict[str, Any]]
-) -> None:
+def _graph_source_locations(s: Session, pid: str, revision_ids: list[str], notes: list[dict[str, Any]]) -> None:
     """Enrich graph paths using only project/snapshot-scoped persisted chunk coordinates."""
     edges = [
         edge
@@ -417,9 +415,7 @@ def _graph_source_locations(
     rows = {
         c.id: c
         for c in s.scalars(
-            select(Chunk).where(
-                Chunk.project_id == pid, Chunk.revision_id.in_(revision_ids), Chunk.id.in_(ids)
-            )
+            select(Chunk).where(Chunk.project_id == pid, Chunk.revision_id.in_(revision_ids), Chunk.id.in_(ids))
         )
     }
     for edge in edges:

@@ -43,6 +43,7 @@ class Artifacts:
     corpus: dict[str, ChunkRecord] = field(default_factory=dict)
     fingerprint: str | None = None
     graph_titles: dict[bool, dict[str, str | None]] = field(default_factory=dict, repr=False)
+    graphs: dict[str, dict[str, list[dict[str, Any]]]] = field(default_factory=dict, repr=False)
 
 
 EmbedderFactory = Callable[[str], Embedder]
@@ -84,6 +85,8 @@ def build_node(spec: PipelineSpec, nid: str, art: Artifacts, embedders: Embedder
     ids, texts = list(art.corpus), [c.text for c in art.corpus.values()]
     if node.type == "index.bm25":
         art.bm25[nid] = BM25Index.build(ids, texts, get_tokenizer(p.tokenizer), p.k1, p.b)
+    elif node.type == "index.graph":
+        art.graphs[nid] = evidence_graph.build_edges(art.corpus, metadata_titles=p.metadata_titles)
     elif node.type == "index.dense":
         art.dense[nid] = VectorIndex.build(ids, texts, embedders(p.embedder))
     elif node.type == "index.sparse":
@@ -225,7 +228,7 @@ def run_online(
 
             results[nid] = multi(qs, bm_search, p.k)
             stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
-        elif node.type == "retrieve.graph":
+        elif node.type in ("retrieve.graph", "retrieve.graph_indexed"):
             src = _producer(spec, nid, "bm25_index")[0]
             idx = art.bm25[src]
 
@@ -234,24 +237,32 @@ def run_online(
 
             initial = multi(qs, graph_search, p.k)
             ids = [cid for cid, _ in initial]
-            metadata_titles = bool(p.metadata_titles)
-            reused_titles = metadata_titles in art.graph_titles
-            if ids and p.k >= 2 and len(art.corpus) <= evidence_graph.MAX_CORPUS and not reused_titles:
-                art.graph_titles[metadata_titles] = evidence_graph.build_titles(
-                    art.corpus, metadata_titles=metadata_titles, checkpoint=checkpoint
+            if node.type == "retrieve.graph_indexed":
+                graph_id = _producer(spec, nid, "graph_index")[0]
+                expanded, detail = evidence_graph.expand(
+                    art.corpus, ids, p.k, p.seed_k, p.max_depth, p.additions, checkpoint, edges=art.graphs[graph_id]
                 )
-            expanded, detail = evidence_graph.expand(
-                art.corpus,
-                ids,
-                p.k,
-                p.seed_k,
-                p.max_depth,
-                p.additions,
-                checkpoint,
-                titles=art.graph_titles.get(metadata_titles),
-            )
-            detail["title_index_reused"] = reused_titles
-            detail["metadata_titles"] = metadata_titles
+                detail["index_mode"] = "persisted"
+                detail["edge_count"] = sum(len(links) for links in art.graphs[graph_id].values())
+            else:
+                metadata_titles = bool(p.metadata_titles)
+                reused_titles = metadata_titles in art.graph_titles
+                if ids and p.k >= 2 and len(art.corpus) <= evidence_graph.MAX_CORPUS and not reused_titles:
+                    art.graph_titles[metadata_titles] = evidence_graph.build_titles(
+                        art.corpus, metadata_titles=metadata_titles, checkpoint=checkpoint
+                    )
+                expanded, detail = evidence_graph.expand(
+                    art.corpus,
+                    ids,
+                    p.k,
+                    p.seed_k,
+                    p.max_depth,
+                    p.additions,
+                    checkpoint,
+                    titles=art.graph_titles.get(metadata_titles),
+                )
+                detail["title_index_reused"] = reused_titles
+                detail["metadata_titles"] = metadata_titles
             if expanded == ids:
                 results[nid] = initial
                 stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF

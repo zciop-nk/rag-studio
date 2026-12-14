@@ -39,6 +39,17 @@ def main() -> None:
             new.append(evaluate_one(candidate, art, case, qid))
         # Repeat with the same snapshot-local title index; rankings must be identical.
         repeat = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        indexed_raw = candidate.model_dump(mode="json")
+        indexed_raw["nodes"].append({"id": "graph", "type": "index.graph", "params": {}})
+        next(n for n in indexed_raw["nodes"] if n["id"] == "bm")["type"] = "retrieve.graph_indexed"
+        source = next(n["id"] for n in indexed_raw["nodes"] if n["type"] == "source.snapshot")
+        indexed_raw["edges"] += [[source, "graph"], ["graph", "bm"]]
+        indexed_raw["lanes"]["offline"].append("graph")
+        indexed = PipelineSpec.model_validate(indexed_raw)
+        indexed_art = engine.build_offline(indexed, corpus)
+        persisted = [evaluate_one(indexed, indexed_art, case, qid) for qid, case in cases.items()]
+        for first, second in zip(new, persisted, strict=True):
+            assert {k: v for k, v in first.items() if k != "ms"} == {k: v for k, v in second.items() if k != "ms"}
         for first, second in zip(new, repeat, strict=True):
             assert {k: v for k, v in first.items() if k != "ms"} == {k: v for k, v in second.items() if k != "ms"}
         for case, report in zip(cases.values(), new, strict=True):
@@ -57,6 +68,8 @@ def main() -> None:
             "baseline": aggregate(old),
             "graph": aggregate(new),
             "warm_graph": aggregate(repeat),
+            "persisted_graph": aggregate(persisted),
+            "persisted_edges": sum(len(links) for links in indexed_art.graphs["graph"].values()),
             "title_index_reused": reused,
             "expanded": sum(bool(row["graph"]["added"]) for row in new),
             "improved": sum(b["recall5"] > a["recall5"] for a, b in zip(old, new, strict=True)),
