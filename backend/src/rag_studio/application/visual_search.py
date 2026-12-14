@@ -61,7 +61,10 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
                 )
         if not images:
             raise ParseError("VISUAL_EMPTY", "검색할 이미지 또는 PDF가 없어요")
-        rows, digest = visual_retrieval.scores_for(images, [question.strip()])
+        cache_enabled = body.get("use_embedding_cache") is True
+        rows, digest, cache_hit = visual_retrieval.scores_with_cache(
+            images, [question.strip()], fs if cache_enabled else None, pid if cache_enabled else None
+        )
         ranked = visual_retrieval.rank(rows[0], len(images))
     except (ParseError, OSError) as exc:
         raise DomainError(getattr(exc, "code", "VISUAL_FAILED"), str(exc), status_code=422) from exc
@@ -98,6 +101,7 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
         "status": "experimental",
         "strategy": "page_rrf" if fused else "visual",
         "text_matched_pages": len(text_order),
+        "embedding_cache": {"enabled": cache_enabled, "hit": cache_hit},
         "hits": hits[:5],
     }
 

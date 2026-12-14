@@ -6,11 +6,14 @@ import argparse
 import hashlib
 import importlib
 import json
+import tempfile
+import time
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
 
 from rag_studio.adapters import visual_retrieval
+from rag_studio.storage.files import LocalFileStore
 
 REPO = "HuggingFaceM4/ChartQA"
 REVISION = "c9de78f4824a8bef114b3c12d52202ffdaf56d32"
@@ -34,7 +37,18 @@ def main() -> None:
         if len(images) == 8:
             break
     assert len(images) == 8
-    matrix, digest = visual_retrieval.scores_for(images, questions)
+    with tempfile.TemporaryDirectory() as root:
+        store = LocalFileStore(Path(root))
+        start = time.perf_counter()
+        matrix, digest, cold_hit = visual_retrieval.scores_with_cache(images, questions, store, "audit")
+        cold_ms = (time.perf_counter() - start) * 1000
+        start = time.perf_counter()
+        warm, warm_digest, warm_hit = visual_retrieval.scores_with_cache(images, questions, store, "audit")
+        warm_ms = (time.perf_counter() - start) * 1000
+        assert not cold_hit and warm_hit and digest == warm_digest
+        max_error = max(abs(a - b) for x, y in zip(matrix, warm, strict=True) for a, b in zip(x, y, strict=True))
+        assert max_error <= 0.00001
+        assert [visual_retrieval.rank(row, 8) for row in matrix] == [visual_retrieval.rank(row, 8) for row in warm]
     ranks = [visual_retrieval.rank(scores, 8).index(i) + 1 for i, scores in enumerate(matrix)]
     report = {
         "dataset": REPO,
@@ -45,6 +59,7 @@ def main() -> None:
         "recall_at_3": sum(r <= 3 for r in ranks) / len(ranks),
         "mrr": sum(1 / r for r in ranks) / len(ranks),
         "ranks": ranks,
+        "cache": {"cold_ms": cold_ms, "warm_ms": warm_ms, "max_score_error": max_error, "rank_parity": True},
         "image_hashes": hashes,
         "scope": "eight distinct public validation charts; image retrieval only; no answer generation",
     }
