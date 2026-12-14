@@ -146,9 +146,7 @@ def test_persisted_graph_rejects_forged_relations(change):
         edges["a"][0]["target"] = "c"
     elif change == "relation":
         edge = edges["a"][0]
-        edge["relation"] = (
-            "literal_title_mention" if edge["relation"] == "explicit_reference" else "explicit_reference"
-        )
+        edge["relation"] = "literal_title_mention" if edge["relation"] == "explicit_reference" else "explicit_reference"
     elif change == "malformed_target":
         edges["a"][0]["target"] = []
     else:

@@ -139,9 +139,7 @@ def decode_edges(raw: bytes, corpus: Mapping[str, Record]) -> dict[str, list[dic
                 or edge.get("relation") not in ("explicit_reference", "literal_title_mention")
             ):
                 raise ValueError("invalid graph provenance")
-        possible_modes = {
-            mode for mode in possible_modes if links == _links(cid, corpus[cid].text, title_modes[mode])
-        }
+        possible_modes = {mode for mode in possible_modes if links == _links(cid, corpus[cid].text, title_modes[mode])}
         if not possible_modes:
             raise ValueError("invalid graph relation provenance")
     return edges
