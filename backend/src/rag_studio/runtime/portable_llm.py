@@ -17,9 +17,7 @@ def model_allowed(model: str) -> bool:
     return model in LOCAL_MODELS
 
 
-def check_model(
-    model: str, transport: httpx.BaseTransport | None = None, *, deadline: float | None = None
-) -> None:
+def check_model(model: str, transport: httpx.BaseTransport | None = None, *, deadline: float | None = None) -> None:
     if not model_allowed(model):
         raise llm.LLMError("LOCAL_MODEL_UNSUPPORTED", "검증된 로컬 Qwen 모델을 선택하세요", retryable=False)
     try:
