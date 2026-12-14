@@ -18,7 +18,7 @@ from ..application import jobs as job_svc
 from ..application import sources as svc
 from ..application.projects import get_project
 from ..errors import DomainError
-from ..runtime import structured_csv, structured_xlsx
+from ..runtime import excel_formula, structured_csv, structured_xlsx
 from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import DocumentRevision, Job, JobEvent
 from .deps import db_session, file_store
@@ -354,3 +354,15 @@ def get_raw(pid: str, doc_id: str, rev_id: str, s: DB, fs: FS) -> Response:
         media_type=MEDIA.get(rev.kind, "application/octet-stream"),
         headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table:formula")
+def xlsx_formula(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: excel_formula.FormulaRequest
+) -> dict[str, Any]:
+    rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
+    try:
+        result = excel_formula.execute(raw, body)
+    except (ValueError, ParseError) as exc:
+        raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
+    return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
