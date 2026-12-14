@@ -228,3 +228,78 @@ def test_selected_header_row_preserves_physical_cell_provenance():
     result = structured_xlsx.execute(output.getvalue(), sheet.title, request, header_row=2)
     assert result["value"] == "20" and result["value_cells"] == ["B4"]
     assert result["header_row"] == 2
+
+
+def test_join_exact_keys_grouping_and_both_sheet_provenance():
+    request = structured_xlsx.JoinQuery.model_validate(
+        {
+            "left_sheet": "매출",
+            "right_sheet": "다른 시트",
+            "left_key": "품목",
+            "right_key": "품목",
+            "query": {"operation": "sum", "column": "right.금액", "group_by": "left.품목"},
+        }
+    )
+    result = structured_xlsx.execute_join(workbook(), request)
+    assert result["value"] == "198"
+    assert result["record_numbers"] == [2, 4]
+    assert result["joined_rows"] == 2 and result["unmatched_left_rows"] == 0
+    assert result["groups"][0]["value"] == "198"
+    assert result["value_cells"] == [{"sheet": "다른 시트", "cell": "B2"}] * 2
+    assert result["join_pairs"][1]["left_key_cell"] == {"sheet": "매출", "cell": "A4"}
+    assert result["join_pairs"][1]["right_key_cell"] == {"sheet": "다른 시트", "cell": "A2"}
+    # Reversing the join would multiply rows; fail rather than silently inflate totals.
+    reversed_request = request.model_copy(update={"left_sheet": "다른 시트", "right_sheet": "매출"})
+    with pytest.raises(ValueError, match="중복"):
+        structured_xlsx.execute_join(workbook(), reversed_request)
+
+
+def test_join_does_not_match_empty_or_missing_keys():
+    book = Workbook()
+    left = book.active
+    assert left is not None
+    left.title = "left"
+    left.append(["key", "value"])
+    left.append(["A", 5])
+    left.append(["B", 6])
+    left.append([None, 7])
+    right = book.create_sheet("right")
+    right.append(["key", "value"])
+    right.append(["A", 10])
+    right.append([None, 99])
+    output = io.BytesIO()
+    book.save(output)
+    book.close()
+    request = structured_xlsx.JoinQuery.model_validate(
+        {"left_sheet": "left", "right_sheet": "right", "left_key": "key", "right_key": "key", "query": {}}
+    )
+    result = structured_xlsx.execute_join(output.getvalue(), request)
+    assert result["value"] == "1"
+    assert result["joined_rows"] == 1 and result["unmatched_left_rows"] == 2
+    assert result["record_numbers"] == [2]
+
+
+def test_join_api_revision_and_project_isolation(tmp_path: Path, migrated_url: str):
+    raw = workbook()
+    app = create_app(
+        Settings(data_dir=tmp_path / "data", database_url=migrated_url, static_dir=tmp_path, run_worker=False)
+    )
+    try:
+        with TestClient(app) as client:
+            pid, endpoint = upload(client, app, raw)
+            body = {
+                "left_sheet": "매출",
+                "right_sheet": "다른 시트",
+                "left_key": "품목",
+                "right_key": "품목",
+                "query": {"operation": "sum", "column": "left.금액"},
+            }
+            response = client.post(f"/api/v1/projects/{pid}" + endpoint + ":join", json=body)
+            assert response.is_success, response.text
+            result = response.json()["data"]
+            assert result["value"] == "0.3"
+            assert result["sha256"] == hashlib.sha256(raw).hexdigest()
+            other = client.post("/api/v1/projects", json={"name": "other"}).json()["data"]["id"]
+            assert client.post(f"/api/v1/projects/{other}" + endpoint + ":join", json=body).status_code == 404
+    finally:
+        app.state.db.engine.dispose()

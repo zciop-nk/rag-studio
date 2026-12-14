@@ -195,6 +195,18 @@ def xlsx_table_query(
     return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
 
 
+@router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table:join")
+def xlsx_table_join(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: structured_xlsx.JoinQuery
+) -> dict[str, Any]:
+    rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
+    try:
+        result = structured_xlsx.execute_join(raw, body)
+    except (ValueError, ParseError) as exc:
+        raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
+    return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
+
+
 @router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/image:question")
 def image_question(pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: image_vision.Question) -> dict[str, Any]:
     get_project(s, pid)
