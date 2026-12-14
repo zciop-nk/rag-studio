@@ -154,3 +154,9 @@ def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body(
 def search_visual(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
     get_project(s, pid)
     return {"data": visual_search.search(s, _fs(fs), pid, body)}
+
+
+@router.post("/projects/{pid}/visual-search:answer")
+def answer_visual(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": visual_search.answer_page(s, _fs(fs), pid, body)}
