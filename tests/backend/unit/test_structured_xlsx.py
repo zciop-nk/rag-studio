@@ -202,6 +202,70 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                         assert group["value_cells"] == [f"A{r[0]}" for r in matched]
                 checks += 1
             print({"source_rows": len(expected), "groups": len(groups), "query_checks": checks})
+            # Exercise two-sheet joins on all real public rows. The lookup
+            # sheet is derived from independently parsed source class counts,
+            # not a claim that UCI published a relational workbook.
+            derived = Workbook()
+            facts = derived.active
+            assert facts is not None
+            facts.title = "Beans"
+            facts.append(["Class", "Area"])
+            dimension = derived.create_sheet("Classes")
+            dimension.append(["Class", "ClassCount"])
+            for row_no, area, cls in expected:
+                assert area == int(area)
+                facts.cell(row_no, 1, cls)
+                facts.cell(row_no, 2, int(area))
+            for cls in groups:
+                dimension.append([cls, sum(1 for _, _, c in expected if c == cls)])
+            output = io.BytesIO()
+            derived.save(output)
+            derived.close()
+            join_pid, join_endpoint = upload(client, app, output.getvalue())
+            join_base = f"/api/v1/projects/{join_pid}" + join_endpoint + ":join"
+            join_checks = 0
+            for operation in ("count", "sum", "avg", "min", "max"):
+                response = client.post(
+                    join_base,
+                    json={
+                        "left_sheet": "Beans",
+                        "right_sheet": "Classes",
+                        "left_key": "Class",
+                        "right_key": "Class",
+                        "query": {
+                            "operation": operation,
+                            "column": "left.Area",
+                            "group_by": "right.Class",
+                        },
+                    },
+                )
+                assert response.is_success, response.text
+                result = response.json()["data"]
+                assert result["joined_rows"] == len(expected) and result["unmatched_left_rows"] == 0
+                assert len(result["join_pairs"]) == len(expected)
+                assert len(result["groups"]) == len(groups)
+                for group in result["groups"]:
+                    cls = group["key"]
+                    selected = [row for row in expected if row[2] == cls]
+                    nums = [row[1] for row in selected]
+                    with localcontext() as ctx:
+                        ctx.prec = 120
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
+                    assert Decimal(group["value"]) == want
+                    assert group["record_numbers"] == [row[0] for row in selected]
+                    group_cell = {"sheet": "Classes", "cell": f"A{groups.index(cls) + 2}"}
+                    assert group["group_cells"] == [group_cell] * len(selected)
+                for pair, (row_no, _, cls) in zip(result["join_pairs"], expected, strict=True):
+                    assert pair["left_key_cell"] == {"sheet": "Beans", "cell": f"A{row_no}"}
+                    assert pair["right_key_cell"] == {"sheet": "Classes", "cell": f"A{groups.index(cls) + 2}"}
+                join_checks += 1
+            print({"derived_join_rows": len(expected), "derived_lookup_groups": len(groups), "join_checks": join_checks})
     finally:
         app.state.db.engine.dispose()
 
