@@ -31,10 +31,16 @@ def build(s: Session, fs: FileStore | None, pid: str, sid: str, body: dict[str, 
     ids = body.get("chunk_ids")
     if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or not all(isinstance(i, str) for i in ids):
         raise DomainError("VALIDATION_ERROR", "청크를 1~8개 선택하세요", status_code=422)
-    rows = list(s.scalars(select(Chunk).where(
-        Chunk.project_id == pid, Chunk.id.in_(ids), Chunk.revision_id.in_(snap.revision_ids),
-        Chunk.config_hash == snap.chunk_config_hash,
-    )))
+    rows = list(
+        s.scalars(
+            select(Chunk).where(
+                Chunk.project_id == pid,
+                Chunk.id.in_(ids),
+                Chunk.revision_id.in_(snap.revision_ids),
+                Chunk.config_hash == snap.chunk_config_hash,
+            )
+        )
+    )
     if len(rows) != len(set(ids)) or len(set(ids)) != len(ids):
         raise DomainError("GRAPH_SCOPE", "스냅샷에 속한 서로 다른 청크만 선택하세요", status_code=422)
     if any(len(c.text) > 4000 or hashlib.sha256(c.text.encode()).hexdigest() != c.content_hash for c in rows):

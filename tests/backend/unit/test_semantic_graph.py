@@ -3,8 +3,12 @@ from rag_studio.runtime.semantic_graph import search, validate_edges
 
 def test_rejects_hallucinated_quotes_and_keeps_offsets():
     chunk = {
-        "id": "c", "document_id": "d", "revision_id": "r", "page": 2,
-        "char_start": 10, "text": "Intro. Alice uses Python.",
+        "id": "c",
+        "document_id": "d",
+        "revision_id": "r",
+        "page": 2,
+        "char_start": 10,
+        "text": "Intro. Alice uses Python.",
     }
     good = {"subject": "Alice", "relation": "uses", "object": "Python", "quote": "Alice uses Python."}
     bad = {**good, "quote": "Alice uses Ruby."}
