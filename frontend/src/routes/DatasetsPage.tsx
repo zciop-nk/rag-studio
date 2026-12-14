@@ -450,6 +450,12 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
   const [snapshot, setSnapshot] = useState("");
   const [documentIds, setDocumentIds] = useState<string[]>([]);
   const [weights, setWeights] = useState<Record<string, number>>({});
+  const [coverageProfile,setCoverageProfile]=useState("general");
+  const [coverageTarget,setCoverageTarget]=useState(30);
+  const coverageValid=Number.isInteger(coverageTarget)&&coverageTarget>=1&&coverageTarget<=100;
+  const coverage=useQuery({queryKey:["dev-coverage",pid,did,coverageProfile,coverageTarget],enabled:open&&coverageValid,
+    queryFn:()=>api.get<{can_generate:boolean;rows:{type:string;target:number;reviewed_dev:number;pending_draft:number;missing:number}[];next_batch:Record<string,number>;batch_size:number}>(`/projects/${pid}/datasets/${did}/coverage-plan?profile=${coverageProfile}&target=${coverageTarget}`)});
+
   const snapshots = useQuery({ queryKey: ["snapshots", pid], enabled: open, queryFn: () => api.get<{ id: string; seq: number; chunk_count: number; revision_ids: string[]; documents?: {id:string;name:string;revision_id:string}[] }[]>(`/projects/${pid}/snapshots`) });
   const selectedSnapshot = snapshots.data?.find((s) => s.id === snapshot) ?? snapshots.data?.[0];
   const selectableDocs = selectedSnapshot?.documents ?? [];
@@ -493,6 +499,18 @@ function AIQuestionModal({ open, onOpenChange, pid, did, official, cases, onDone
     <TextField id="ai-question-count" label="문항 수 (1~20)" type="number" min={1} max={20} value={count} disabled={busy} onChange={(e) => { setCount(Number(e.target.value)); reset(); }} />
     {mode === "generate" && <label className="checkbox"><input type="checkbox" checked={reuseCovered} disabled={busy} onChange={(e) => { setReuseCovered(e.target.checked); reset(); }} />이미 사용한 청크도 다시 검증 (다른 질문 유형 생성)</label>}
     {mode === "generate" && <SelectField id="ai-question-profile" label="출제 프로필" value={profile} onChange={(e) => { setProfile(e.target.value); reset(); }} options={[{value:"custom",label:"직접 유형·비율 설정"},{value:"general",label:"일반 지식 검색"},{value:"technical",label:"절차·기술지원"},{value:"structure",label:"표·조건·수치"},{value:"reasoning",label:"복합 추론"},{value:"temporal",label:"시간·규정"},{value:"conversation",label:"대화 맥락"},{value:"robustness",label:"보류·잘못된 전제·적대적 입력"}]} />}
+    {mode === "generate" && !official && <Card title="DEV 문항 부족분 채우기">
+      <p className="muted">내부 목표만 설정해요. 검수 완료 DEV와 미검수 초안을 구분하고 최종 test는 사용하지 않아요.</p>
+      <SelectField id="coverage-profile" label="검증 목적" value={coverageProfile} disabled={busy} onChange={e=>setCoverageProfile(e.target.value)} options={[{value:"general",label:"일반"},{value:"technical",label:"기술지원"},{value:"structure",label:"표·수치"},{value:"reasoning",label:"복합 추론"},{value:"temporal",label:"시간·규정"},{value:"conversation",label:"대화"},{value:"robustness",label:"보류·안전"}]}/>
+      <TextField id="coverage-target" label="목표 DEV 문항 수 (1~100)" type="number" min={1} max={100} value={coverageTarget} disabled={busy} onChange={e=>setCoverageTarget(Number(e.target.value))}/>
+      {coverage.isFetching&&<Spinner/>}
+      {coverage.isError&&<Notice tone="warn">{errorMessage(coverage.error)}</Notice>}
+      {coverageValid&&coverage.data&&<>
+        <table className="table"><thead><tr><th>유형</th><th>목표</th><th>검수 DEV</th><th>초안</th><th>부족</th></tr></thead><tbody>{coverage.data.rows.map(row=><tr key={row.type}><td>{QTYPE_LABEL[row.type]??row.type}</td><td>{row.target}</td><td>{row.reviewed_dev}</td><td>{row.pending_draft}</td><td>{row.missing}</td></tr>)}</tbody></table>
+        <Button size="sm" disabled={busy||!coverage.data.can_generate||!coverage.data.batch_size} onClick={()=>{const plan=coverage.data!;setProfile("custom");setTypes(Object.keys(plan.next_batch));setWeights(plan.next_batch);setCount(plan.batch_size);reset();}}>부족분을 이번 생성 설정에 적용 ({coverage.data.batch_size}개)</Button>
+        <p className="field__hint">초안 검수·split 배정이 필요해요. 적용은 설정만 변경하며 실제 호출은 비용·전송 사전 확인 후 진행해요.</p>
+      </>}
+    </Card>}
     {mode === "generate" && profile === "custom" && <fieldset disabled={busy}><legend>질문 유형</legend><div className="row wrap">{AI_TYPES.map((t) => <label className="checkbox" key={t}><input type="checkbox" checked={types.includes(t)} onChange={(e) => { setTypes((old) => e.target.checked ? [...old, t] : old.filter((v) => v !== t)); reset(); }} />{QTYPE_LABEL[t]}</label>)}</div>{types.map((t) => <TextField key={t} id={`weight-${t}`} label={`${QTYPE_LABEL[t]} 상대 비중`} type="number" min={1} max={100} value={weights[t] ?? 1} onChange={(e) => { setWeights((old) => ({...old,[t]:Math.max(1,Math.min(100,Math.floor(Number(e.target.value) || 1)))})); reset(); }} />)}</fieldset>}
     <p className="field__hint">답변 불가 후보·잘못된 전제·적대적 입력은 전체 자료 부재를 자동 확정하지 않아요. 사람이 검수하세요.</p>
     <p className="field__hint">생성은 미사용 청크를 우선하며 한 번 최대 16개 청크·20문항이에요. 보완은 최대 8개 기존 질문이며 공식 test는 전송하지 않아요.</p>

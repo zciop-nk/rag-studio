@@ -489,3 +489,33 @@ def test_graph_candidate_can_be_generated_by_diagnostic_improvement():
     graph = next(row for row in variants if row["label"] == "원문 관계 그래프 검색")
     assert not validate_spec(pipelines.parse_spec(graph["spec"]))
     assert "retrieve.bm25" in {n["type"] for n in base["nodes"]}
+
+
+def test_coverage_plan_never_counts_test_or_train_and_fills_only_missing():
+    from rag_studio.runtime import question_profiles
+
+    cases = [
+        {"qtype": "fact", "split": "dev", "review_status": "reviewed"},
+        {"qtype": "fact", "split": None, "review_status": "draft"},
+        {"qtype": "fact", "split": "dev", "source_split": "test", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "train", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "test", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "dev", "review_status": "excluded"},
+    ]
+    report = question_profiles.coverage_plan("general", 30, cases)
+    fact = next(row for row in report["rows"] if row["type"] == "fact")
+    assert fact == {"type": "fact", "target": 9, "reviewed_dev": 1, "pending_draft": 1, "missing": 7}
+    assert sum(report["next_batch"].values()) == 20
+    missing = {row["type"]: row["missing"] for row in report["rows"]}
+    assert all(n <= missing[k] for k, n in report["next_batch"].items())
+
+
+def test_coverage_api_is_project_scoped(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    response = client.get(f"{base}/datasets/{did}/coverage-plan")
+    assert response.is_success
+    assert response.json()["data"]["can_generate"] is False
+    other = client.post("/api/v1/projects", json={"name": "coverage other"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{other}/datasets/{did}/coverage-plan").status_code == 404

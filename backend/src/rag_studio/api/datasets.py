@@ -17,7 +17,7 @@ from ..application import ai_questions, semantic_scan
 from ..application import datasets as svc
 from ..application.projects import get_project
 from ..errors import DomainError
-from ..runtime import question_import
+from ..runtime import question_import, question_profiles
 from ..storage.files import FileStore
 from .deps import db_session, file_store
 
@@ -47,6 +47,20 @@ def create_dataset(pid: str, s: DB, body: BODY) -> dict[str, Any]:
 @router.get("/projects/{pid}/datasets/{did}")
 def get_dataset(pid: str, did: str, s: DB) -> dict[str, Any]:
     return {"data": svc.dataset_out(s, svc.get_dataset(s, pid, did))}
+
+
+@router.get("/projects/{pid}/datasets/{did}/coverage-plan")
+def coverage_plan(pid: str, did: str, s: DB, profile: str = "general", target: int = 30) -> dict[str, Any]:
+    dataset = svc.get_dataset(s, pid, did)
+    rows = [
+        {"qtype": c.qtype, "split": c.split, "source_split": c.source_split, "review_status": c.review_status}
+        for c in svc.cases_of(s, did)
+    ]
+    try:
+        report = question_profiles.coverage_plan(profile, target, rows)
+    except ValueError as exc:
+        raise DomainError("COVERAGE_INVALID", str(exc), status_code=422) from exc
+    return {"data": {**report, "can_generate": not dataset.frozen and dataset.split_policy != "official"}}
 
 
 @router.get("/projects/{pid}/datasets/{did}/cases")
