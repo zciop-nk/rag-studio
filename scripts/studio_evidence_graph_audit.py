@@ -32,7 +32,11 @@ def main() -> None:
         candidate = PipelineSpec.model_validate(raw)
         art = engine.build_offline(base, corpus)
         old = [evaluate_one(base, art, case, qid) for qid, case in cases.items()]
-        new = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        new = []
+        reused = 0
+        for qid, case in cases.items():
+            reused += int(False in art.graph_titles)
+            new.append(evaluate_one(candidate, art, case, qid))
         # Repeat with the same snapshot-local title index; rankings must be identical.
         repeat = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
         for first, second in zip(new, repeat, strict=True):
@@ -53,7 +57,7 @@ def main() -> None:
             "baseline": aggregate(old),
             "graph": aggregate(new),
             "warm_graph": aggregate(repeat),
-            "title_index_reused": sum(row["graph"]["title_index_reused"] for row in new),
+            "title_index_reused": reused,
             "expanded": sum(bool(row["graph"]["added"]) for row in new),
             "improved": sum(b["recall5"] > a["recall5"] for a, b in zip(old, new, strict=True)),
             "worsened": sum(b["recall5"] < a["recall5"] for a, b in zip(old, new, strict=True)),
