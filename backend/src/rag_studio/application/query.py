@@ -203,14 +203,29 @@ def run_query(
                         p.max_sentences,
                         p.min_overlap,
                         p.deduplicate,
+                        p.rare_terms,
                     ],
                     lambda: asdict(
-                        gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+                        gen.extractive(
+                            rewritten,
+                            evidence,
+                            p.max_sentences,
+                            p.min_overlap,
+                            deduplicate=p.deduplicate,
+                            rare_terms=p.rare_terms,
+                        )
                     ),
                 )
                 res = gen.GenResult(**cached)
             else:
-                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+                res = gen.extractive(
+                    rewritten,
+                    evidence,
+                    p.max_sentences,
+                    p.min_overlap,
+                    deduplicate=p.deduplicate,
+                    rare_terms=p.rare_terms,
+                )
         else:
             prov = budget.provider(s, p.provider_id)
             msgs = gen.build_messages(rewritten, evidence, p.prompt_profile)

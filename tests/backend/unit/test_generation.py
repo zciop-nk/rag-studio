@@ -649,3 +649,18 @@ def test_local_citation_recovery(client, app, monkeypatch, first, second, calls_
         assert out["generation"]["citation_recovery"]["accepted"] == (status == "answered")
     else:
         assert "citation_recovery" not in out["generation"]
+
+
+def test_rare_terms_changes_only_eligible_sentence_ranking():
+    from rag_studio.runtime import generate
+
+    evidence = [
+        generate.EvidenceItem("a", "alpha beta"),
+        generate.EvidenceItem("b", "alpha beta"),
+        generate.EvidenceItem("c", "beta gamma"),
+    ]
+    plain = generate.extractive("alpha beta gamma", evidence, 1, 0.5, "whitespace")
+    weighted = generate.extractive("alpha beta gamma", evidence, 1, 0.5, "whitespace", rare_terms=True)
+    assert plain.citations == ["a"]
+    assert weighted.citations == ["c"] and weighted.answer == "beta gamma"
+    assert generate.extractive("alpha beta gamma", evidence, 1, 0.9, "whitespace", rare_terms=True).status == "abstained"
