@@ -153,6 +153,7 @@ class GraphRetrieveP(RetrieveP):
     seed_k: int = Field(2, ge=1, le=5, title="그래프 시작 근거 수")
     max_depth: int = Field(2, ge=1, le=2, title="최대 관계 단계")
     additions: int = Field(1, ge=1, le=3, title="추가 근거 최대 수")
+    metadata_titles: bool = Field(False, title="파일 이름 참조 연결 (실험)")
 
 
 class FilterMetaP(_P):

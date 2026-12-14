@@ -961,7 +961,8 @@
       "node.retrieve.graph",
       "param.retrieve.graph.seed_k",
       "param.retrieve.graph.max_depth",
-      "param.retrieve.graph.additions"
+      "param.retrieve.graph.additions",
+      "param.retrieve.graph.metadata_titles"
     ]
   }
 }

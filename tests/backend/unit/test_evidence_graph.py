@@ -60,3 +60,38 @@ def test_graph_runtime_is_opt_in_and_preserves_top_two():
     assert [c.chunk_id for c in before[:2]] == [c.chunk_id for c in after[:2]]
     assert after[-1].chunk_id == "target"
     assert notes[-1]["kind"] == "evidence_graph"
+
+
+def test_document_name_alias_targets_first_chunk_and_rejects_ambiguity():
+    records = {
+        "a": engine.ChunkRecord("a", "Manual\n참조: 규정 B"),
+        "b": engine.ChunkRecord("b", "본문 시작", {"document": "규정 B.pdf", "seq": 0}),
+        "c": engine.ChunkRecord("c", "다음 문단", {"document": "규정 B.pdf", "seq": 1}),
+        "d": engine.ChunkRecord("d", "Other"),
+    }
+    titles = evidence_graph.build_titles(records, metadata_titles=True)
+    ids, _ = evidence_graph.expand(records, ["a", "d"], 2, 1, 2, 1, titles=titles)
+    assert ids == ["a", "b"]
+    records["duplicate"] = engine.ChunkRecord("duplicate", "Other source", {"document": "규정 B.docx", "seq": 0})
+    titles = evidence_graph.build_titles(records, metadata_titles=True)
+    assert titles["규정 b"] is None
+    ids, _ = evidence_graph.expand(records, ["a", "d"], 2, 1, 2, 1, titles=titles)
+    assert ids == ["a", "d"]
+
+
+def test_graph_title_index_reused_only_within_artifact():
+    spec = graph_spec("retrieve.graph")
+    records = [
+        engine.ChunkRecord("a", "Orchid expedition\nSee also: Ada Lovelace"),
+        engine.ChunkRecord("b", "Ada Lovelace\nBiography."),
+    ]
+    art = engine.build_offline(spec, records)
+    first, _, before = engine.run_online(spec, art, "Orchid expedition")
+    second, _, after = engine.run_online(spec, art, "Orchid expedition")
+    assert first == second
+    assert before[-1]["title_index_reused"] is False
+    assert after[-1]["title_index_reused"] is True
+    fresh = engine.build_offline(spec, records[:1])
+    _, _, notes = engine.run_online(spec, fresh, "Orchid expedition")
+    assert notes[-1]["title_index_reused"] is False
+    assert not notes[-1]["added"]

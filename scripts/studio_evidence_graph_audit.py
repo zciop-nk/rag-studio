@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from studio_generalization import write
-from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows
+from studio_hotpot_audit import aggregate, evaluate_one, graph, inputs, read_rows, validate_gold
 
 from rag_studio.domain.schemas import PipelineSpec
 from rag_studio.runtime import engine
@@ -18,11 +18,13 @@ def main() -> None:
     p.add_argument("--cache", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
-    rows, digest = read_rows(args.cache)
+    rows, digest = read_rows(args.cache, sample=384)
     args.out.mkdir(parents=True, exist_ok=True)
     reports = []
-    for offset in (0, 64):
-        corpus, cases = inputs(rows[offset : offset + 64])
+    for offset in (0, 64, 192, 256, 320):
+        sampled = rows[offset : offset + 64]
+        eligible, issues = validate_gold(sampled, sentence_level=False)
+        corpus, cases = inputs(eligible, document_gold_only=True)
         base = graph("bm25")
         raw = base.model_dump(mode="json")
         node = next(n for n in raw["nodes"] if n["id"] == "bm")
@@ -31,6 +33,10 @@ def main() -> None:
         art = engine.build_offline(base, corpus)
         old = [evaluate_one(base, art, case, qid) for qid, case in cases.items()]
         new = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        # Repeat with the same snapshot-local title index; rankings must be identical.
+        repeat = [evaluate_one(candidate, art, case, qid) for qid, case in cases.items()]
+        for first, second in zip(new, repeat, strict=True):
+            assert {k: v for k, v in first.items() if k != "ms"} == {k: v for k, v in second.items() if k != "ms"}
         for case, report in zip(cases.values(), new, strict=True):
             _, _, notes = engine.run_online(candidate, art, case["question"])
             note = next(n for n in notes if n["kind"] == "evidence_graph")
@@ -41,8 +47,13 @@ def main() -> None:
         result = {
             "offset": offset,
             "questions": len(cases),
+            "sampled_questions": len(sampled),
+            "annotation_issues": issues,
+            "scope": "development" if offset < 128 else "new to graph audit",
             "baseline": aggregate(old),
             "graph": aggregate(new),
+            "warm_graph": aggregate(repeat),
+            "title_index_reused": sum(row["graph"]["title_index_reused"] for row in new),
             "expanded": sum(bool(row["graph"]["added"]) for row in new),
             "improved": sum(b["recall5"] > a["recall5"] for a, b in zip(old, new, strict=True)),
             "worsened": sum(b["recall5"] < a["recall5"] for a, b in zip(old, new, strict=True)),
