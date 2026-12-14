@@ -125,7 +125,11 @@ def stats_of(s: Session, pid: str, snapshot_id: str | None) -> dict[str, Any]:
         "chunks": snap.chunk_count,
         "sampled_chunks": len(sample),
         "language": language,
-        "table_signal": any(r.kind == "csv" for r in revisions)
+        "dense_ready": pipelines.local_embedding_revision() is not None,
+        "reference_signal_chunks": sum(
+            bool(re.search(r"참조\s*:|see also\s*:|cross-reference|관련 문서", text, re.I)) for text in sample
+        ),
+        "table_signal": any(r.kind in ("csv", "xlsx") for r in revisions)
         or any(line.count("|") >= 3 for text in sample for line in text.splitlines()),
     }
 
@@ -237,7 +241,7 @@ def recommend(
                 raise DomainError("SPEC_INVALID", "목적별 구성 검증에 실패했어요", status_code=500)
     for candidate in result["candidates"]:
         for node in candidate["spec"]["nodes"]:
-            if node["type"] in ("retrieve.bm25", "retrieve.sparse"):
+            if node["type"] in ("retrieve.bm25", "retrieve.sparse", "retrieve.dense", "retrieve.graph"):
                 node["params"]["k"] = max(k, node["params"]["k"])
             elif node["type"] in ("fuse.rrf", "rerank.lexical"):
                 node["params"]["top"] = max(k, node["params"]["top"])

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'backend/src/rag_studio/runtime/diagnose.py'
+      - 'backend/src/rag_studio/runtime/generate.py'
       - 'backend/src/rag_studio/runtime/diagnostic_planner.py'
       - 'scripts/studio_answer_evidence_diagnosis.py'
       - '.github/workflows/studio-answer-evidence-diagnosis.yml'
@@ -25,8 +26,10 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_answer_evidence_diagnosis.py --cache "$RUNNER_TEMP/hf" --out dist/answer-evidence-diagnosis.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_answer_evidence_diagnosis.py --offset 32 --cache "$RUNNER_TEMP/hf" --out dist/answer-evidence-new-a.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_answer_evidence_diagnosis.py --offset 80 --cache "$RUNNER_TEMP/hf" --out dist/answer-evidence-new-b.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: answer-evidence-diagnosis
-          path: dist/answer-evidence-diagnosis.json
+          path: dist/answer-evidence-*.json

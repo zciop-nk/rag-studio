@@ -93,6 +93,7 @@ class AnswerExtractiveP(_P):
         0.34, ge=0.0, le=1.0, title="최소 겹침", description="질문 핵심어 중 문장에 있어야 하는 비율. 못 넘으면 보류"
     )
     deduplicate: bool = Field(False, title="중복 근거 문장 제거")
+    rare_terms: bool = Field(False, title="희귀 핵심어 우선 (실험)", description="입력 근거 내 드문 질문 단어에 가중치")
 
 
 class AnswerLLMP(_P):
@@ -149,10 +150,21 @@ class MultiHopP(RetrieveP):
     )
 
 
+class GraphIndexP(_P):
+    metadata_titles: bool = Field(False, title="파일 이름 참조 연결")
+
+
+class IndexedGraphRetrieveP(RetrieveP):
+    seed_k: int = Field(2, ge=1, le=5, title="그래프 시작 근거 수")
+    max_depth: int = Field(2, ge=1, le=2, title="최대 관계 단계")
+    additions: int = Field(1, ge=1, le=3, title="추가 근거 최대 수")
+
+
 class GraphRetrieveP(RetrieveP):
     seed_k: int = Field(2, ge=1, le=5, title="그래프 시작 근거 수")
     max_depth: int = Field(2, ge=1, le=2, title="최대 관계 단계")
     additions: int = Field(1, ge=1, le=3, title="추가 근거 최대 수")
+    metadata_titles: bool = Field(False, title="파일 이름 참조 연결 (실험)")
 
 
 class FilterMetaP(_P):
@@ -189,6 +201,16 @@ REGISTRY: dict[str, NodeType] = {
         ),
         NodeType(
             "index.bm25", "offline", "BM25 색인", "키워드 검색 색인", IndexBM25P, ("corpus",), "bm25_index", "bm25"
+        ),
+        NodeType(
+            "index.graph",
+            "offline",
+            "문서 관계 색인 (실험적)",
+            "원문에 나타난 제목과 참조 관계를 저장해요",
+            GraphIndexP,
+            ("corpus",),
+            "graph_index",
+            "evidence_graph",
         ),
         NodeType(
             "index.dense",
@@ -257,6 +279,16 @@ REGISTRY: dict[str, NodeType] = {
             "BM25 시작 근거에서 실제 원문에 나타난 제목·명시 참조 관계만 추적",
             GraphRetrieveP,
             ("query", "bm25_index"),
+            "candidates",
+            "evidence_graph",
+        ),
+        NodeType(
+            "retrieve.graph_indexed",
+            "online",
+            "저장된 관계 검색 (실험적)",
+            "BM25 시작 근거에서 저장된 원문 관계를 탐색해요",
+            IndexedGraphRetrieveP,
+            ("query", "bm25_index", "graph_index"),
             "candidates",
             "evidence_graph",
         ),

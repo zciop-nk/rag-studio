@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..adapters.xlsx_parser import MAX_ROWS, MAX_SHEETS, validate_archive
 from . import structured_csv
@@ -96,6 +97,14 @@ def execute(data: bytes, sheet_name: str, query: structured_csv.Query, header_ro
         if query.operation != "count" and query.column
         else []
     )
+    if query.group_by is not None:
+        for group in result["groups"]:
+            group["group_cells"] = [f"{letters[query.group_by]}{row}" for row in group["record_numbers"]]
+            group["value_cells"] = (
+                [f"{letters[query.column]}{row}" for row in group["record_numbers"]]
+                if query.operation != "count" and query.column
+                else []
+            )
     return {
         **result,
         "sheet": sheet_name,
@@ -103,4 +112,83 @@ def execute(data: bytes, sheet_name: str, query: structured_csv.Query, header_ro
         "value_cells": value_cells,
         "filter_columns": {f.column: letters[f.column] for f in query.filters},
         "numeric_scope": "decimal of openpyxl-decoded cell value; no formula evaluation",
+    }
+
+
+class JoinQuery(BaseModel):
+    """Exact inner join of two visible sheets; the right key must be unique."""
+
+    model_config = ConfigDict(extra="forbid")
+    left_sheet: str = Field(min_length=1, max_length=128)
+    right_sheet: str = Field(min_length=1, max_length=128)
+    left_header_row: int = Field(1, ge=1, le=100)
+    right_header_row: int = Field(1, ge=1, le=100)
+    left_key: str = Field(min_length=1, max_length=2000)
+    right_key: str = Field(min_length=1, max_length=2000)
+    query: structured_csv.Query
+
+
+def execute_join(data: bytes, request: JoinQuery) -> dict[str, Any]:
+    if request.left_sheet == request.right_sheet:
+        raise ValueError("서로 다른 두 시트를 선택하세요")
+    _, left_cols, left_rows = read(data, request.left_sheet, request.left_header_row)
+    _, right_cols, right_rows = read(data, request.right_sheet, request.right_header_row)
+    if request.left_key not in left_cols or request.right_key not in right_cols:
+        raise ValueError("존재하는 연결 열을 선택하세요")
+    li = left_cols.index(request.left_key)
+    ri = right_cols.index(request.right_key)
+    lookup: dict[str, tuple[int, list[str]]] = {}
+    for row_no, values in right_rows:
+        key = values[ri]
+        if not key:
+            continue
+        if key in lookup:
+            raise ValueError("연결 시트의 키에 중복이 있어요 — 고유한 열을 선택하세요")
+        lookup[key] = (row_no, values)
+    columns = [*(f"left.{name}" for name in left_cols), *(f"right.{name}" for name in right_cols)]
+    rows: list[tuple[int, list[str]]] = []
+    pairs: dict[int, int] = {}
+    for row_no, values in left_rows:
+        key = values[li]
+        if key and key in lookup:
+            right_no, right_values = lookup[key]
+            pairs[row_no] = right_no
+            rows.append((row_no, [*values, *right_values]))
+    result = structured_csv.execute(columns, rows, request.query)
+
+    def cell_for(name: str, left_no: int) -> dict[str, str]:
+        side, col = name.split(".", 1)
+        if side == "left":
+            return {"sheet": request.left_sheet, "cell": f"{get_column_letter(left_cols.index(col) + 1)}{left_no}"}
+        return {"sheet": request.right_sheet, "cell": f"{get_column_letter(right_cols.index(col) + 1)}{pairs[left_no]}"}
+
+    def value_cells(numbers: list[int]) -> list[dict[str, str]]:
+        column = request.query.column
+        if request.query.operation == "count" or column is None:
+            return []
+        return [cell_for(column, n) for n in numbers]
+
+    for group in result.get("groups", []):
+        group["value_cells"] = value_cells(group["record_numbers"])
+        if request.query.group_by is not None:
+            group["group_cells"] = [cell_for(request.query.group_by, n) for n in group["record_numbers"]]
+    return {
+        **result,
+        "left_sheet": request.left_sheet,
+        "right_sheet": request.right_sheet,
+        "left_rows": len(left_rows),
+        "right_rows": len(right_rows),
+        "joined_rows": len(rows),
+        "unmatched_left_rows": len(left_rows) - len(rows),
+        "value_cells": value_cells(result["record_numbers"]),
+        "join_pairs": [
+            {
+                "left_row": n,
+                "right_row": pairs[n],
+                "left_key_cell": cell_for(f"left.{request.left_key}", n),
+                "right_key_cell": cell_for(f"right.{request.right_key}", n),
+            }
+            for n in result["record_numbers"]
+        ],
+        "join_scope": "inner; exact nonempty key; unique right key; no formula evaluation",
     }

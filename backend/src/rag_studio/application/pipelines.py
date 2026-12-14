@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
-from ..runtime import artifacts, engine
+from ..runtime import artifacts, engine, evidence_graph
 from ..runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_from_bytes, index_to_bytes
 from ..runtime.incremental import PassageReuse
@@ -414,6 +414,9 @@ def save_artifacts(files: FileStore, pid: str, index_id: str, art: engine.Artifa
     for nid, vi in art.dense.items():
         files.put(pid, _key(index_id, f"{nid}.dense.npz"), index_to_bytes(vi))
         models.append({"node": nid, "kind": "dense", "model_id": vi.model_id, "revision": vi.revision, "dim": vi.dim})
+    for nid, graph in art.graphs.items():
+        files.put(pid, _key(index_id, artifacts.file_name(nid, "graph")), evidence_graph.encode_edges(graph))
+        models.append({"node": nid, "kind": "graph", "edges": sum(len(links) for links in graph.values())})
     files.put(
         pid,
         _key(index_id, "corpus.json"),

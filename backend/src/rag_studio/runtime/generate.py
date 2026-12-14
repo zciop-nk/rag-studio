@@ -10,7 +10,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html import escape
@@ -62,6 +64,7 @@ def extractive(
     tokenizer: str = "kiwi",
     *,
     deduplicate: bool = False,
+    rare_terms: bool = False,
 ) -> GenResult:
     """질문 핵심어와 가장 많이 겹치는 근거 문장을 고른다. 기준을 넘는 문장이 없으면 보류.
     지시문으로 감지된 문장은 답에 넣지 않는다(데이터로만 취급)."""
@@ -71,12 +74,16 @@ def extractive(
     if not q:
         return GenResult(None, [], "abstained", notes={"reason": "질문에서 핵심어를 찾지 못했어요"})
     scored: list[tuple[float, int, int, str, str]] = []
+    term_sets: dict[tuple[int, int], set[str]] = {}
     for ei, e in enumerate(evidence):
         for si, sent in enumerate(s.strip() for s in SENT_SPLIT.split(e.text)):
             if not sent or INJECTION.search(sent):
                 continue
-            ov = len(q & set(tok(sent))) / len(q)
+            terms = set(tok(sent))
+            ov = len(q & terms) / len(q)
             scored.append((ov, ei, si, sent, e.chunk_id))
+            if rare_terms:
+                term_sets[ei, si] = q & terms
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))
     eligible = [x for x in scored if x[0] >= min_overlap]
     if deduplicate:
@@ -88,6 +95,11 @@ def extractive(
                 unique.append(item)
                 seen.add(key)
         eligible = unique
+    if rare_terms and eligible:
+        frequency = Counter(term for terms in term_sets.values() for term in terms)
+        weights = {term: 1 + math.log((1 + len(term_sets)) / (1 + frequency[term])) for term in q}
+        # Keep the original overlap eligibility threshold; only change ranking among eligible sentences.
+        eligible.sort(key=lambda x: (-sum(weights[t] for t in sorted(term_sets[x[1], x[2]])), -x[0], x[1], x[2]))
     chosen = eligible[:max_sentences]
     notes = {"injection_suspected": sorted(flagged)} if flagged else {}
     if not chosen:

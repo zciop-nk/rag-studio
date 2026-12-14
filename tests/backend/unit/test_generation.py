@@ -649,3 +649,17 @@ def test_local_citation_recovery(client, app, monkeypatch, first, second, calls_
         assert out["generation"]["citation_recovery"]["accepted"] == (status == "answered")
     else:
         assert "citation_recovery" not in out["generation"]
+
+
+def test_rare_terms_changes_only_eligible_sentence_ranking():
+    evidence = [
+        gen.EvidenceItem("a", "alpha beta"),
+        gen.EvidenceItem("b", "alpha beta"),
+        gen.EvidenceItem("c", "beta gamma"),
+    ]
+    plain = gen.extractive("alpha beta gamma", evidence, 1, 0.5, "whitespace")
+    weighted = gen.extractive("alpha beta gamma", evidence, 1, 0.5, "whitespace", rare_terms=True)
+    assert plain.citations == ["a"]
+    assert weighted.citations == ["c"] and weighted.answer == "beta gamma"
+    blocked = gen.extractive("alpha beta gamma", evidence, 1, 0.9, "whitespace", rare_terms=True)
+    assert blocked.status == "abstained"

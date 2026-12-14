@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -160,4 +161,30 @@ test("공통 자료 입력 컨트롤의 토큰 크기 및 가로 넘침", async 
     expect(result.actual).toBe(result.expected);
     expect(result.overflow).toBeLessThanOrEqual(0);
   }
+});
+
+
+test("Excel 두 시트 연결 계산과 양쪽 원문 셀 추적", async ({ page }) => {
+  const created = await page.request.post("/api/v1/projects", { data: { name: "Excel 연결 계산 E2E" } });
+  expect(created.ok()).toBeTruthy();
+  const id = (await created.json()).data.id as string;
+  await page.goto(`/projects/${id}/sources`);
+  await page.getByLabel("자료 파일 선택").setInputFiles(fileURLToPath(new URL("./fixtures/sheet-join.xlsx", import.meta.url)));
+  await page.getByRole("button", { name: "sheet-join.xlsx", exact: true }).click();
+  await page.getByLabel("계산할 시트", { exact: true }).selectOption("Sales");
+  await page.getByLabel("연결할 시트", { exact: true }).selectOption("Lookup");
+  await page.getByLabel("Sales 연결 기준 열", { exact: true }).selectOption("Key");
+  await page.getByLabel("Lookup 고유 키 열", { exact: true }).selectOption("Key");
+  await page.locator("#join-operation").selectOption("sum");
+  await page.locator("#join-value-column").selectOption("left.Amount");
+  await page.locator("#join-group-by").selectOption("right.Label");
+  await page.getByRole("button", { name: "연결하여 계산", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Retail", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "30", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "연결 근거 보기" }).click();
+  await expect(page.getByRole("cell", { name: "Sales!A2", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Sales!A3", exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Lookup!A2", exact: true })).toHaveCount(2);
+  await expect(page.getByText("계산 셀: Sales!B2, Sales!B3", { exact: true })).toBeVisible();
+  await axeCritical(page, "Excel join");
 });
