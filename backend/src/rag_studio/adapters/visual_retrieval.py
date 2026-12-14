@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from ..storage.files import LocalFileStore
-
 from .image_vision import prepare
 from .parsers import ParseError
 
