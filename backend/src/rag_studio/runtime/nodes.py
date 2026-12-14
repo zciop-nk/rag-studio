@@ -93,6 +93,7 @@ class AnswerExtractiveP(_P):
         0.34, ge=0.0, le=1.0, title="최소 겹침", description="질문 핵심어 중 문장에 있어야 하는 비율. 못 넘으면 보류"
     )
     deduplicate: bool = Field(False, title="중복 근거 문장 제거")
+    rare_terms: bool = Field(False, title="희귀 핵심어 우선 (실험)", description="입력 근거 내 드문 질문 단어에 가중치")
 
 
 class AnswerLLMP(_P):

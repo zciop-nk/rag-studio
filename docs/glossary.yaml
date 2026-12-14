@@ -963,5 +963,18 @@
       "param.retrieve.graph.max_depth",
       "param.retrieve.graph.additions"
     ]
+  },
+  "rare_answer_terms": {
+    "term": "희귀 핵심어 우선",
+    "short": "근거 문장에 드물게 등장하는 질문 단어를 더 중요하게 비교해요. 실험 기능이에요.",
+    "analogy": "흔한 단어보다 제품 번호나 사람 이름에 더 주목하기",
+    "when_to_change": "정답 근거는 있지만 관련 없는 원문 문장이 선택될 때, 동일 DEV에서 기존 방식과 비교하세요.",
+    "related": [
+      "extractive_answer",
+      "min_overlap"
+    ],
+    "aliases": [
+      "param.answer.extractive.rare_terms"
+    ]
   }
 }

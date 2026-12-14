@@ -101,7 +101,14 @@ def answer(q: Query) -> dict[str, Any]:
     p: Any = params_of(spec, node.id)
     rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q.question)
     evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
-    result = generate.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+    result = generate.extractive(
+        rewritten,
+        evidence,
+        p.max_sentences,
+        p.min_overlap,
+        deduplicate=p.deduplicate,
+        rare_terms=p.rare_terms,
+    )
     if generate.verify_citations(result.citations, [item.chunk_id for item in evidence]):
         raise HTTPException(status_code=500, detail="Invalid citation")
     return {"answer": result.answer, "answer_status": result.status, "citations": result.citations}
