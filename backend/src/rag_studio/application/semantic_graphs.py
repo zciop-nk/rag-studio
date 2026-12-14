@@ -26,7 +26,6 @@ def _local(fs: FileStore | None) -> LocalFileStore:
 
 def build(s: Session, fs: FileStore | None, pid: str, sid: str, body: dict[str, Any]) -> dict[str, Any]:
     store = _local(fs)
-    final_test.lock(s)
     snap = get_snapshot(s, pid, sid)
     if body.get("confirm_local") is not True:
         raise DomainError("GRAPH_CONFIRM", "로컬 모델 실행에 동의해 주세요", status_code=400)
@@ -56,6 +55,7 @@ def build(s: Session, fs: FileStore | None, pid: str, sid: str, body: dict[str, 
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise DomainError("GRAPH_EXTRACTION_FAILED", "로컬 관계 추출에 실패했어요", status_code=422) from exc
     graph.update({"snapshot_id": sid, "snapshot_hash": snap.content_hash, "chunk_ids": ids})
+    final_test.lock(s)
     previous = read(s, store, pid, sid) if body.get("append") is True else None
     if previous and previous["status"] != "not_built":
         if previous["model_digest"] != graph["model_digest"]:
