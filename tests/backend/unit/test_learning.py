@@ -439,3 +439,83 @@ def test_first_build_recovery_requires_explicit_local_selection(
     draft = client.get(f"{base}/pipelines/default/draft").json()["data"]
     answer = next(n for n in draft["spec"]["nodes"] if n["type"] == "answer.llm")
     assert answer["params"]["recover_missing_citation"] is True
+
+
+@pytest.mark.parametrize(
+    ("task", "signals", "expected"),
+    [
+        ("complex", {"reference_signal_chunks": 2}, "retrieve.graph"),
+        ("semantic", {"dense_ready": True}, "retrieve.dense"),
+    ],
+)
+def test_design_uses_available_data_and_model_without_changing_baselines(task, signals, expected):
+    from rag_studio.runtime import design_advisor
+
+    stats = {
+        "snapshot_id": "snap_fixture",
+        "documents": 3,
+        "revisions": 3,
+        "revised_documents": 0,
+        "chunks": 20,
+        "sampled_chunks": 20,
+        "language": "en",
+        "table_signal": False,
+        **signals,
+    }
+    baseline = learning.candidates_for(stats, "normal")
+    result = design_advisor.adapt(learning.candidates_for(stats, "normal"), "", task, "balanced")
+    assert result["recommended"] == "balanced"
+    assert result["candidates"][:2] == baseline["candidates"][:2]
+    spec = pipelines.parse_spec(result["candidates"][2]["spec"])
+    assert not validate_spec(spec)
+    assert expected in {node.type for node in spec.nodes}
+
+
+def test_graph_candidate_can_be_generated_by_diagnostic_improvement():
+    from rag_studio.runtime import improvement_graph
+
+    stats = {
+        "snapshot_id": "snap_fixture",
+        "documents": 3,
+        "revisions": 3,
+        "revised_documents": 0,
+        "chunks": 20,
+        "sampled_chunks": 20,
+        "language": "en",
+        "table_signal": False,
+    }
+    base = learning.candidates_for(stats, "normal")["candidates"][0]["spec"]
+    variants = improvement_graph.variants(base, 5)
+    graph = next(row for row in variants if row["label"] == "원문 관계 그래프 검색")
+    assert not validate_spec(pipelines.parse_spec(graph["spec"]))
+    assert "retrieve.bm25" in {n["type"] for n in base["nodes"]}
+
+
+def test_coverage_plan_never_counts_test_or_train_and_fills_only_missing():
+    from rag_studio.runtime import question_profiles
+
+    cases = [
+        {"qtype": "fact", "split": "dev", "review_status": "reviewed"},
+        {"qtype": "fact", "split": None, "review_status": "draft"},
+        {"qtype": "fact", "split": "dev", "source_split": "test", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "train", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "test", "review_status": "reviewed"},
+        {"qtype": "fact", "split": "dev", "review_status": "excluded"},
+    ]
+    report = question_profiles.coverage_plan("general", 30, cases)
+    fact = next(row for row in report["rows"] if row["type"] == "fact")
+    assert fact == {"type": "fact", "target": 9, "reviewed_dev": 1, "pending_draft": 1, "missing": 7}
+    assert sum(report["next_batch"].values()) == 20
+    missing = {row["type"]: row["missing"] for row in report["rows"]}
+    assert all(n <= missing[k] for k, n in report["next_batch"].items())
+
+
+def test_coverage_api_is_project_scoped(client: TestClient, app):
+    pid = ready(client, app)
+    base = f"/api/v1/projects/{pid}"
+    did = frozen_dataset(client, base)
+    response = client.get(f"{base}/datasets/{did}/coverage-plan")
+    assert response.is_success
+    assert response.json()["data"]["can_generate"] is False
+    other = client.post("/api/v1/projects", json={"name": "coverage other"}).json()["data"]["id"]
+    assert client.get(f"/api/v1/projects/{other}/datasets/{did}/coverage-plan").status_code == 404
