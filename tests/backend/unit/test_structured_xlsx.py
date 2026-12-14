@@ -178,6 +178,29 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                     sum(r[1] for r in selected) if selected else None
                 )
                 checks += 1
+            for operation in ("count", "sum", "avg", "min", "max"):
+                request = {"operation": operation, "column": "Area", "group_by": "Class"}
+                response = client.post(base + ":query", params=params, json=request)
+                assert response.is_success, response.text
+                result = response.json()["data"]
+                assert len(result["groups"]) == len(groups)
+                for group in result["groups"]:
+                    matched = [r for r in expected if r[2] == group["key"]]
+                    nums = [r[1] for r in matched]
+                    with localcontext() as ctx:
+                        ctx.prec = 120
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
+                    assert Decimal(group["value"]) == want
+                    assert group["record_numbers"] == [r[0] for r in matched]
+                    if operation != "count":
+                        assert group["value_cells"] == [f"A{r[0]}" for r in matched]
+                checks += 1
             print({"source_rows": len(expected), "groups": len(groups), "query_checks": checks})
     finally:
         app.state.db.engine.dispose()

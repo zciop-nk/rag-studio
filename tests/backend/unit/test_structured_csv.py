@@ -123,6 +123,30 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
                     assert int(result["value"]) == len(selected)
                     assert result["record_numbers"] == [i for i, _ in selected]
                     reports.append({"query": request, "value": result["value"], "rows": result["matched_rows"]})
+            for operation in ("count", "sum", "avg", "min", "max"):
+                request = {"operation": operation, "column": "alcohol", "group_by": "quality"}
+                response = client.post(endpoint + ":query", json=request)
+                assert response.is_success, response.text
+                result = response.json()["data"]
+                for group in result["groups"]:
+                    matched = [
+                        (i, Decimal(row["alcohol"]))
+                        for i, row in enumerate(expected, 2)
+                        if row["quality"] == group["key"]
+                    ]
+                    nums = [v for _, v in matched]
+                    with localcontext() as ctx:
+                        ctx.prec = 120
+                        want = {
+                            "count": Decimal(len(nums)),
+                            "sum": sum(nums),
+                            "avg": sum(nums) / len(nums),
+                            "min": min(nums),
+                            "max": max(nums),
+                        }[operation]
+                    assert Decimal(group["value"]) == want
+                    assert group["record_numbers"] == [i for i, _ in matched]
+                reports.append({"query": request, "groups": len(result["groups"])})
             print(json.dumps({"sha256": schema["sha256"], "source_rows": schema["rows"], "queries": reports}))
     finally:
         app.state.db.engine.dispose()
@@ -157,3 +181,14 @@ def test_exact_sum_preserves_small_term_after_large_cancellation():
     with localcontext() as context:
         context.prec = 120
         assert Decimal(result["value"]) == expected / 3
+
+
+def test_grouped_counts_sums_and_provenance():
+    cols, rows = read(b"item,amount\na,0.1\nb,0.2\na,0.3\n,0.5\n", True)
+    result = execute(cols, rows, Query(operation="sum", column="amount", group_by="item"))
+    assert result["value"] == "1.1"
+    assert [(g["key"], g["value"], g["record_numbers"]) for g in result["groups"]] == [
+        ("", "0.5", [5]),
+        ("a", "0.4", [2, 4]),
+        ("b", "0.2", [3]),
+    ]

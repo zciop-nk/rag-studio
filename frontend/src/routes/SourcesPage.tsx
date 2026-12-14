@@ -11,7 +11,7 @@ import {
   type SourceDoc,
   type UploadResult,
 } from "../api/client";
-import { Badge, Button, Card, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
+import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
 import { useToast } from "../components/Toast";
 import { formatBytes, PARSE_STATUS } from "../components/status";
 
@@ -299,6 +299,7 @@ export function SourcesPage() {
         </Card>
       </div>
 
+      {sel?.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <ImageQuestion key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} />}
       {sel?.status === "parsed" && (sel.current_revision?.kind === "csv" || sel.current_revision?.kind === "xlsx") && (
         <StructuredTable key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} kind={sel.current_revision.kind} />
       )}
@@ -327,7 +328,8 @@ type TableOperation = "count" | "sum" | "avg" | "min" | "max";
 type TableFilter = { column: string; op: string; value: string };
 const FILTER_OPTIONS = [{value:"eq",label:"같음"},{value:"ne",label:"다름"},{value:"gt",label:"초과"},{value:"gte",label:"이상"},{value:"lt",label:"미만"},{value:"lte",label:"이하"},{value:"empty",label:"빈 값"},{value:"not_empty",label:"값 있음"}];
 type TableSchema = { columns: string[]; rows: number; revision_id: string; sha256: string; sheets?: string[]; sheet?: string | null };
-type TableResult = { operation: TableOperation; value: string | null; matched_rows: number; record_numbers: number[]; revision_id: string; sha256: string; sheet?: string; header_row?: number; value_cells?: string[]; filter_columns?: Record<string,string> };
+type TableGroup = { key: string; value: string | null; matched_rows: number; record_numbers: number[]; group_cells?: string[]; value_cells?: string[] };
+type TableResult = { group_by?: string; groups?: TableGroup[]; operation: TableOperation; value: string | null; matched_rows: number; record_numbers: number[]; revision_id: string; sha256: string; sheet?: string; header_row?: number; value_cells?: string[]; filter_columns?: Record<string,string> };
 
 function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId: string; revisionId: string; kind: "csv" | "xlsx" }) {
   const excel = kind === "xlsx";
@@ -338,16 +340,17 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
   const sheets = useQuery({ queryKey: ["xlsx-sheets", pid, docId, revisionId], enabled: excel, queryFn: () => api.get<TableSchema>(endpoint) });
   const [operation, setOperation] = useState<TableOperation>("count");
   const [column, setColumn] = useState("");
+  const [groupBy, setGroupBy] = useState("");
   const [filters, setFilters] = useState<TableFilter[]>([]);
   const [expanded, setExpanded] = useState(false);
   const schema = useQuery({ queryKey: ["structured-table", pid, docId, revisionId, sheet, headerRow], enabled: !excel || (!!sheet && Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100), queryFn: () => api.get<TableSchema>(endpoint + suffix) });
   const run = useMutation({ mutationFn: () => api.post<TableResult>(endpoint + ":query" + suffix, {
-    operation, column: operation === "count" ? null : column,
+    operation, column: operation === "count" ? null : column, group_by: groupBy || null,
     filters,
   }), onSuccess: () => setExpanded(false) });
   const columns = [{ value: "", label: "선택 안 함" }, ...(schema.data?.columns ?? []).map((v) => ({ value: v, label: v }))];
   const result = run.data;
-  const resetTable = () => { setOperation("count"); setColumn(""); setFilters([]); run.reset(); setExpanded(false); };
+  const resetTable = () => { setOperation("count"); setColumn(""); setGroupBy(""); setFilters([]); run.reset(); setExpanded(false); };
   const updateFilter = (index: number, patch: Partial<TableFilter>) => { setFilters(old => old.map((f, i) => i === index ? {...f, ...patch} : f)); run.reset(); };
   const validHeader = Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100;
   return (
@@ -362,6 +365,7 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
             <SelectField id="table-operation" label="계산 방식" value={operation} options={[{value:"count",label:"개수 (COUNT)"},{value:"sum",label:"합계 (SUM)"},{value:"avg",label:"평균 (AVG)"},{value:"min",label:"최솟값 (MIN)"},{value:"max",label:"최댓값 (MAX)"}]} disabled={run.isPending} onChange={(e) => { setOperation(e.target.value as TableOperation); run.reset(); }} />
             <SelectField id="table-column" label="계산할 열" value={column} options={columns} disabled={operation === "count" || run.isPending} onChange={(e) => { setColumn(e.target.value); run.reset(); }} />
           </div>
+          <SelectField id="table-group-by" label="그룹별 계산 (선택)" value={groupBy} options={columns} disabled={run.isPending} onChange={e=>{setGroupBy(e.target.value);run.reset();}} />
           <div className="stack">
             <p className="muted">조건은 모두 만족하는 행만 계산해요. 숫자 비교는 숫자로 저장된 값에 적용해요.</p>
             {filters.map((f,i)=><div key={i} className="grid-2"><SelectField id={`table-filter-column-${i}`} label={`조건 ${i+1} 열`} value={f.column} options={columns} disabled={run.isPending} onChange={e=>updateFilter(i,{column:e.target.value})}/><SelectField id={`table-filter-op-${i}`} label="비교 방식" value={f.op} options={FILTER_OPTIONS} disabled={run.isPending} onChange={e=>updateFilter(i,{op:e.target.value,value:""})}/>{!["empty","not_empty"].includes(f.op) && <TextField id={`table-filter-value-${i}`} label="조건 값" value={f.value} disabled={run.isPending} onChange={e=>updateFilter(i,{value:e.target.value})}/>}<Button size="sm" disabled={run.isPending} onClick={()=>{setFilters(old=>old.filter((_,j)=>i!==j));run.reset();}}>조건 {i+1} 삭제</Button></div>)}
@@ -371,6 +375,7 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
           {!!run.error && <Notice tone="err">{errorMessage(run.error)}</Notice>}
           {result && <div className="stack" aria-live="polite">
             <dl className="kv"><dt>계산 결과</dt><dd className="mono" style={{overflowWrap:"anywhere"}}>{result.value ?? "해당하는 레코드 없음"}</dd><dt>일치 레코드</dt><dd>{result.matched_rows.toLocaleString("ko-KR")}개</dd><dt>원문 지문</dt><dd className="mono">{result.sha256.slice(0,16)}…</dd></dl>
+            {result.groups && <div className="stack"><p className="muted">{result.group_by} 기준 {result.groups.length}개 그룹</p><table className="table"><thead><tr><th>그룹</th><th>계산값</th><th>행 수</th></tr></thead><tbody>{result.groups.map(group=><tr key={group.key}><td>{group.key || "(빈 값)"}</td><td className="mono">{group.value ?? "없음"}</td><td>{group.matched_rows}</td></tr>)}</tbody></table>{result.groups.map(group=><details key={group.key}><summary>{group.key || "(빈 값)"} 근거 보기</summary><p className="mono review-preview">{(excel ? group.value_cells?.length ? group.value_cells : group.group_cells : group.record_numbers)?.slice(0,200).join(", ") || "없음"} · 전체 {group.matched_rows}행</p></details>)}</div>}
             {result.operation === "avg" && <p className="muted">평균은 Decimal 120자리 정밀도로 계산돼요.</p>}
             <Button size="sm" onClick={() => setExpanded(v => !v)}>{expanded ? "레코드 번호 닫기" : "근거 레코드 번호 보기"}</Button>
             {expanded && <div className="mono review-preview" style={{overflowWrap:"anywhere"}}>{result.record_numbers.slice(0,200).join(", ") || "없음"}{result.record_numbers.length > 200 && ` … (전체 ${result.record_numbers.length}개 중 200개 표시)`}</div>}
@@ -380,4 +385,19 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
       )}
     </Card>
   );
+}
+
+function ImageQuestion({pid,docId,revisionId}: {pid:string;docId:string;revisionId:string}) {
+  const [question,setQuestion]=useState("");
+  const [confirm,setConfirm]=useState(false);
+  const endpoint=`/projects/${pid}/sources/${docId}/revisions/${revisionId}/image:question`;
+  const run=useMutation({mutationFn:()=>api.post<{answer:string|null;status:string;model:string;sha256:string;verified:boolean}>(endpoint,{question,confirm_local:confirm})});
+  return <Card title="이미지 내용 질문 (실험)">
+    <Notice>OCR 결과와 별개로 이미지 자체를 로컬 시각 모델에서 읽어요. Qwen2.5-VL 3B 및 Ollama 0.7 이상이 필요해요. 답변은 미검증이며 색인에 자동 추가하지 않아요.</Notice>
+    <TextField id="image-question" label="이미지나 차트에 대한 질문" value={question} disabled={run.isPending} onChange={e=>{setQuestion(e.target.value);run.reset();}} />
+    <Checkbox id="image-local-consent" label="이 이미지를 내 컴퓨터의 로컬 시각 모델로 전달하는 데 동의해요" checked={confirm} disabled={run.isPending} onChange={e=>{setConfirm(e.target.checked);run.reset();}} />
+    <Button variant="primary" disabled={!confirm||!question.trim()||question.length>1000||run.isPending} onClick={()=>run.mutate()}>{run.isPending?"이미지 분석 중…":"이미지에 질문하기"}</Button>
+    {run.isError&&<Notice tone="err">{errorMessage(run.error)}</Notice>}
+    {run.data&&<div className="stack" aria-live="polite"><Badge tone="warn">미검증 시각 답변</Badge><p>{run.data.answer??"이미지에서 답을 확인하지 못했어요."}</p><Link to={`/projects/${pid}/sources/${docId}/review?rev=${encodeURIComponent(revisionId)}`}>원본 이미지 확인</Link><p className="muted">{run.data.model} · 원문 지문 {run.data.sha256.slice(0,16)} · 근거 범위 전체 이미지</p></div>}
+  </Card>;
 }

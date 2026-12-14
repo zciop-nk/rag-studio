@@ -29,6 +29,7 @@ class Query(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation: Literal["count", "sum", "avg", "min", "max"] = "count"
     column: str | None = None
+    group_by: str | None = None
     filters: list[Where] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode="after")
@@ -92,9 +93,34 @@ def _match(raw: str, rule: Where, threshold: Decimal | None) -> bool:
     return value <= threshold
 
 
+def _aggregate(records: list[tuple[int, str]], operation: str) -> str | None:
+    if operation == "count":
+        return str(len(records))
+    if not records:
+        return None
+    nums = [_numeric(raw) for _, raw in records]
+    with localcontext() as ctx:
+        ctx.prec = 160
+        if operation == "sum":
+            number = sum(nums, Decimal(0))
+        elif operation == "avg":
+            total = sum(nums, Decimal(0))
+            ctx.prec = 120
+            number = total / len(nums)
+        elif operation == "min":
+            number = min(nums)
+        else:
+            number = max(nums)
+    return str(number)
+
+
 def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query) -> dict[str, Any]:
     mapping = {name: f"c{i}" for i, name in enumerate(columns)}
-    if any(f.column not in mapping for f in query.filters) or (query.column and query.column not in mapping):
+    if (
+        any(f.column not in mapping for f in query.filters)
+        or (query.column and query.column not in mapping)
+        or (query.group_by is not None and query.group_by not in mapping)
+    ):
         raise ValueError("존재하지 않는 열")
     exact = [f for f in query.filters if f.op == "eq"]
     other = [f for f in query.filters if f.op != "eq"]
@@ -108,47 +134,42 @@ def execute(columns: list[str], rows: list[tuple[int, list[str]]], query: Query)
         placeholders = ",".join("?" for _ in range(len(columns) + 1))
         conn.executemany(f"INSERT INTO records VALUES ({placeholders})", [(i, *v) for i, v in rows])
         conn.execute("PRAGMA query_only = ON")
-        projection = ", ".join([selected, *(mapping[f.column] for f in other)])
+        group_col = mapping[query.group_by] if query.group_by is not None else "row_no"
+        projection = ", ".join([selected, group_col, *(mapping[f.column] for f in other)])
         candidates = conn.execute(
             f"SELECT row_no, {projection} FROM records{suffix} ORDER BY row_no",
             [f.value.strip() for f in exact],
         ).fetchall()
-        records = [
-            (row[0], row[1])
+        matched = [
+            row
             for row in candidates
             if all(
-                _match(raw, rule, threshold) for raw, rule, threshold in zip(row[2:], other, thresholds, strict=True)
+                _match(raw, rule, threshold) for raw, rule, threshold in zip(row[3:], other, thresholds, strict=True)
             )
         ]
-    if query.operation == "count":
-        value = str(len(records))
-    elif not records:
-        value = None
-    else:
-        try:
-            nums = [Decimal(raw) for _, raw in records]
-        except InvalidOperation as exc:
-            raise ValueError("선택한 모든 행에 유효한 수치가 있어야 해요") from exc
-        if any(not n.is_finite() or abs(n.adjusted()) > 50 or len(n.as_tuple().digits) > 50 for n in nums):
-            raise ValueError("지원하지 않는 수치 범위")
-        with localcontext() as ctx:
-            # Exact accumulation across the allowed exponent/digit range and 20,000 rows.
-            ctx.prec = 160
-            if query.operation == "sum":
-                number = sum(nums, Decimal(0))
-            elif query.operation == "avg":
-                total = sum(nums, Decimal(0))
-                ctx.prec = 120
-                number = total / len(nums)
-            elif query.operation == "min":
-                number = min(nums)
-            else:
-                number = max(nums)
-            value = str(number)
+    records = [(row[0], row[1]) for row in matched]
+    value = _aggregate(records, query.operation)
+    groups: list[dict[str, Any]] = []
+    if query.group_by is not None:
+        buckets: dict[str, list[tuple[int, str]]] = {}
+        for row_no, raw, group, *_ in matched:
+            buckets.setdefault(group, []).append((row_no, raw))
+            if len(buckets) > 200:
+                raise ValueError("그룹이 200개를 넘어가요 — 조건을 좁혀 주세요")
+        groups = [
+            {
+                "key": key,
+                "value": _aggregate(bucket, query.operation),
+                "matched_rows": len(bucket),
+                "record_numbers": [row for row, _ in bucket],
+            }
+            for key, bucket in sorted(buckets.items())
+        ]
     return {
         "operation": query.operation,
         "value": value,
         "matched_rows": len(records),
         "record_numbers": [row for row, _ in records],
         "arithmetic": "decimal; avg precision 120",
+        **({"group_by": query.group_by, "groups": groups} if query.group_by is not None else {}),
     }
