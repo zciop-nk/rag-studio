@@ -5,13 +5,15 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..adapters import visual_retrieval
+from ..adapters import image_vision, visual_retrieval
 from ..adapters.parsers import ParseError
 from ..errors import DomainError
 from ..storage.files import FileStore, LocalFileStore
-from ..storage.models_data import Document, DocumentRevision
+from ..storage.models_data import Chunk, Document, DocumentRevision
+from . import query as query_svc
 from .snapshots import get_snapshot
 
 
@@ -60,13 +62,113 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
         if not images:
             raise ParseError("VISUAL_EMPTY", "검색할 이미지 또는 PDF가 없어요")
         rows, digest = visual_retrieval.scores_for(images, [question.strip()])
-        ranked = visual_retrieval.rank(rows[0], 5)
+        ranked = visual_retrieval.rank(rows[0], len(images))
     except (ParseError, OSError) as exc:
         raise DomainError(getattr(exc, "code", "VISUAL_FAILED"), str(exc), status_code=422) from exc
+    visual_order = {(records[i]["revision_id"], records[i]["page"]): rank for rank, i in enumerate(ranked, 1)}
+    text_order: dict[tuple[str, int], int] = {}
+    fused = body.get("include_text_search") is True
+    if fused:
+        result = query_svc.run_query(s, fs, pid, question.strip(), mode="retrieve", snapshot_id=sid)
+        stages = result["run"]["stages"]
+        candidates = stages[-1]["candidates"] if stages else []
+        ids = [candidate["chunk_id"] for candidate in candidates]
+        chunks = {
+            c.id: c
+            for c in s.scalars(
+                select(Chunk).where(
+                    Chunk.project_id == pid,
+                    Chunk.id.in_(ids),
+                    Chunk.revision_id.in_(snap.revision_ids),
+                    Chunk.config_hash == snap.chunk_config_hash,
+                )
+            )
+        }
+        for cid in ids:
+            chunk = chunks.get(cid)
+            if chunk is not None:
+                page_key = (chunk.revision_id, chunk.page or 1)
+                if page_key in visual_order and page_key not in text_order:
+                    text_order[page_key] = len(text_order) + 1
+    hits = fuse_pages(records, rows[0], visual_order, text_order, fused)
     return {
         "snapshot_id": sid,
         "model_sha256": digest,
         "candidate_count": len(images),
         "status": "experimental",
-        "hits": [{**records[i], "similarity": rows[0][i]} for i in ranked],
+        "strategy": "page_rrf" if fused else "visual",
+        "text_matched_pages": len(text_order),
+        "hits": hits[:5],
+    }
+
+
+def fuse_pages(
+    records: list[dict[str, Any]],
+    scores: list[float],
+    visual_order: dict[tuple[str, int], int],
+    text_order: dict[tuple[str, int], int],
+    fused: bool,
+) -> list[dict[str, Any]]:
+    hits = []
+    for record, similarity in zip(records, scores, strict=True):
+        page_key = (record["revision_id"], record["page"])
+        vrank = visual_order[page_key]
+        trank = text_order.get(page_key)
+        score = 1 / (60 + vrank) + (1 / (60 + trank) if trank is not None else 0)
+        hits.append(
+            {
+                **record,
+                "similarity": similarity,
+                "visual_rank": vrank,
+                "text_rank": trank,
+                "fusion_score": score if fused else None,
+            }
+        )
+    if fused:
+        return sorted(hits, key=lambda hit: (-hit["fusion_score"], hit["visual_rank"]))
+    return sorted(hits, key=lambda hit: hit["visual_rank"])
+
+
+def answer_page(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(fs, LocalFileStore) or body.get("confirm_local") is not True:
+        raise DomainError("VISUAL_LOCAL_ONLY", "로컬 실행 동의가 필요해요", status_code=400)
+    sid, rid, question, page = (body.get(k) for k in ("snapshot_id", "revision_id", "question", "page"))
+    if (
+        not isinstance(sid, str)
+        or not isinstance(rid, str)
+        or not isinstance(question, str)
+        or not 1 <= len(question.strip()) <= 1000
+        or type(page) is not int
+        or not 1 <= page <= visual_retrieval.MAX_IMAGES
+    ):
+        raise DomainError("VALIDATION_ERROR", "질문과 원본 페이지를 확인하세요", status_code=422)
+    snap = get_snapshot(s, pid, sid)
+    rev = s.get(DocumentRevision, rid)
+    if rev is None or rev.project_id != pid or rid not in snap.revision_ids:
+        raise DomainError("VISUAL_SCOPE", "스냅샷의 원본만 선택하세요", status_code=404)
+    if rev.kind not in ("pdf", "png", "jpg", "jpeg") or rev.size > 25 * 1024 * 1024:
+        raise DomainError("VISUAL_LIMIT", "지원하는 원본을 선택하세요", status_code=422)
+    try:
+        raw = fs.get(pid, rev.storage_key.split("/", 2)[2])
+        if hashlib.sha256(raw).hexdigest() != rev.sha256:
+            raise ParseError("VISUAL_HASH_MISMATCH", "원본 해시가 일치하지 않아요")
+        images = visual_retrieval.pages(raw, rev.kind, visual_retrieval.MAX_IMAGES)
+        if page > len(images):
+            raise ParseError("VISUAL_PAGE_INVALID", "원본에 해당 페이지가 없어요")
+        image = images[page - 1]
+        result = image_vision.ask(image, question.strip())
+    except (ParseError, OSError) as exc:
+        raise DomainError(getattr(exc, "code", "VISUAL_FAILED"), str(exc), status_code=422) from exc
+    return {
+        **result,
+        "verified": False,
+        "scope": "selected_page",
+        "snapshot_id": sid,
+        "evidence": {
+            "revision_id": rid,
+            "document_id": rev.document_id,
+            "page": page,
+            "source_sha256": rev.sha256,
+            "render_sha256": hashlib.sha256(image).hexdigest(),
+        },
     }
