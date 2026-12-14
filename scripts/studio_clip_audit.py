@@ -1,4 +1,5 @@
 """Public ChartQA retrieval audit; gold image indices never enter the model."""
+
 from __future__ import annotations
 
 import argparse
