@@ -28,7 +28,9 @@ def prepare(data: bytes) -> bytes:
         raise ParseError("IMAGE_TOO_LARGE", "이미지는 15MB까지 지원해요")
     try:
         from PIL import Image, ImageOps
-
+    except ImportError as exc:
+        raise ParseError("VISION_DEPENDENCY", "Pillow를 설치하세요") from exc
+    try:
         with Image.open(io.BytesIO(data)) as image:
             if image.format not in ("PNG", "JPEG") or getattr(image, "n_frames", 1) != 1:
                 raise ParseError("IMAGE_UNSUPPORTED", "단일 PNG/JPG를 선택하세요")
@@ -39,8 +41,8 @@ def prepare(data: bytes) -> bytes:
             out = io.BytesIO()
             visible.save(out, format="PNG")
             return out.getvalue()
-    except ImportError as exc:
-        raise ParseError("VISION_DEPENDENCY", "Pillow를 설치하세요") from exc
+    except Image.DecompressionBombError as exc:
+        raise ParseError("IMAGE_TOO_LARGE", "이미지는 2천만 픽셀까지 지원해요") from exc
     except (OSError, ValueError) as exc:
         raise ParseError("IMAGE_INVALID", "이미지를 읽지 못했어요") from exc
 
