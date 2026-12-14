@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import io
 import json
 import math
@@ -30,7 +31,7 @@ def pages(data: bytes, kind: str, limit: int) -> list[bytes]:
     if kind != "pdf":
         return [prepare(data)]
     try:
-        import pypdfium2 as pdfium
+        pdfium = importlib.import_module("pypdfium2")
     except ImportError as exc:
         raise ParseError("VISUAL_DEPENDENCY", "PDF 시각 검색에는 pypdfium2가 필요해요") from exc
     doc = pdfium.PdfDocument(data)
