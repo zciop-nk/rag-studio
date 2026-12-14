@@ -1,7 +1,9 @@
+from typing import Any
+
 from rag_studio.runtime.diagnostic_planner import route
 
 
-def row(cid, cause=None, recall=1.0, ndcg=1.0, f1=1.0, verdicts=(), failed=False):
+def row(cid, cause=None, recall=1.0, ndcg=1.0, f1=1.0, verdicts=(), failed=False) -> dict[str, Any]:
     return {
         "id": cid,
         "cause": cause,
@@ -51,3 +53,16 @@ def test_rank_gap_is_signal_even_when_all_evidence_found():
     result = route([row("1", ndcg=0.5)], ["ndcg"], "retrieve", {"retrieve.bm25"})
     assert result["status"] == "candidate"
     assert result["evidence"] == {"search": ["1"]}
+
+
+def test_answer_evidence_gap_prioritizes_evidence_count_over_prompt_and_rank():
+    item = row("1", ndcg=0.6, f1=0.2)
+    item["answer_status"] = "answered"
+    item["diagnosis"]["generation_evidence"] = {"status": "generation_input_incomplete"}
+    result = route([item], ["recall", "ndcg", "answer_char_f1"], "answer", {"answer.llm"})
+    assert result["evidence"] == {"evidence_input": ["1"]}
+    assert result["strategies"] == ["parameter"]
+    item["answer_status"] = "error"
+    assert route([item], ["recall", "ndcg", "answer_char_f1"], "answer", {"answer.llm"})["evidence"] == {
+        "search": ["1"]
+    }

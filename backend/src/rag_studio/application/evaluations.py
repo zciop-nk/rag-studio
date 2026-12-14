@@ -613,6 +613,7 @@ def run_case(
         diagnosis={
             "verdicts": dg["verdicts"],
             "hypotheses": dg["hypotheses"],
+            "generation_evidence": diagnose.evidence_coverage(trace),
             "execution_cache": (out or {}).get("execution_cache"),
             "evaluated_input": case_input_snapshot(case),
         },
@@ -846,6 +847,11 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
     eta = round(sum(observed) / len(observed) * remaining / 1000, 1) if observed else None
     if remaining == 0:
         eta = 0.0
+    evidence_rows = [r.diagnosis.get("generation_evidence") for r in rows]
+    evidence_counts = {
+        status: sum(bool(x and x.get("status") == status) for x in evidence_rows)
+        for status in ("retrieval_incomplete", "generation_input_incomplete", "complete")
+    }
     cache_totals = {
         key: sum(int((r.diagnosis.get("execution_cache") or {}).get(key, 0)) for r in rows)
         for key in ("hits", "misses", "evictions")
@@ -883,6 +889,7 @@ def summary(s: Session, ev: EvaluationRow) -> dict[str, Any]:
         "by_type": by_type,
         "by_turn": turn_breakdown(ev, rows),
         "interpretation": interpret(metrics, by_type, causes, len(rows), len(ev.case_ids)),
+        "generation_evidence": {"measured": sum(evidence_counts.values()), **evidence_counts},
         "diagnostic_priorities": (
             [] if ev.preflight.get("conditions", {}).get("external") else diagnostic_priorities(rows)
         ),

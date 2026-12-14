@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-RULE_VERSION = "1.0"
+RULE_VERSION = "1.1"
 SEARCH = ("recall", "hit", "mrr", "ndcg", "map")
 ANSWER = ("answer_exact_match", "answer_char_f1", "abstention_accuracy", "citation_validity", "faithfulness_judge")
 MANUAL = {"system_error", "no_data", "filter_drop"}
@@ -43,7 +43,15 @@ def route(rows: list[dict[str, Any]], metrics: list[str], mode: str, node_types:
                     if m in metrics and values.get(m, {}).get("value") is not None
                 )
             )
-            if search_gap:
+            coverage = row.get("diagnosis", {}).get("generation_evidence") or {}
+            if (
+                answer_gap
+                and row.get("answer_status") != "error"
+                and coverage.get("status") == "generation_input_incomplete"
+                and cause not in {"retrieval_miss", "rank_low", "rerank_drop"}
+            ):
+                evidence.setdefault("evidence_input", []).append(cid)
+            elif search_gap:
                 evidence.setdefault("search", []).append(cid)
             elif answer_gap:
                 evidence.setdefault("answer", []).append(cid)
@@ -58,6 +66,9 @@ def route(rows: list[dict[str, Any]], metrics: list[str], mode: str, node_types:
     if evidence.get("search"):
         strategies = ["parameter", "architecture"]
         reason = "검색 근거 또는 순위 저하부터 개선 가설을 비교해요."
+    elif evidence.get("evidence_input"):
+        strategies = ["parameter"]
+        reason = "검색에는 있었지만 생성 입력에서 빠진 근거를 먼저 확인하고 근거 수를 비교해요."
     elif evidence.get("answer"):
         strategies = ["prompt", "parameter"] if "answer.llm" in node_types else ["parameter"]
         reason = "검색과 모델을 고정하고 답변 개선 가설부터 비교해요."

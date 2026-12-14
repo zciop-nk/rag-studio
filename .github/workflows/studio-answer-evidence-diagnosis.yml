@@ -1,0 +1,32 @@
+name: Studio real answer evidence input diagnosis
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/runtime/diagnose.py'
+      - 'backend/src/rag_studio/runtime/diagnostic_planner.py'
+      - 'scripts/studio_answer_evidence_diagnosis.py'
+      - '.github/workflows/studio-answer-evidence-diagnosis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_answer_evidence_diagnosis.py --cache "$RUNNER_TEMP/hf" --out dist/answer-evidence-diagnosis.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: answer-evidence-diagnosis
+          path: dist/answer-evidence-diagnosis.json
