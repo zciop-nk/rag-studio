@@ -290,3 +290,57 @@ def test_actual_cross_export_independent(client: TestClient, app, tmp_path: Path
         assert not any(name.startswith("models/") for name in result["manifest"]["files"])
     finally:
         plsvc.configure_models(tmp_path / "unused-models")
+
+
+def test_extractive_export_matches_studio_answer_and_search_only_is_blocked(client: TestClient, app):
+    spec = plsvc.guided_template(embedder="hash")
+    spec["nodes"].append({"id": "ans", "type": "answer.extractive", "params": {"deduplicate": True}})
+    spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
+    spec["lanes"]["online"].append("ans")
+    pid, vid, _ = ready(client, app, spec)
+    base = f"/api/v1/projects/{pid}"
+    body = {"question": "연차 휴가는 며칠인가요?", "mode": "answer"}
+    studio = client.post(f"{base}/query", json=body).json()["data"]["run"]
+    expected = {
+        "answer": studio["answer"],
+        "answer_status": studio["answer_status"],
+        "citations": [c["chunk_id"] for c in studio["citations"]],
+    }
+    for policy in ("index_only", "include_text"):
+        response = client.post(
+            f"{base}/exports",
+            json={
+                "version_id": vid,
+                "data_policy": policy,
+                "confirm_include_text": policy == "include_text",
+                "verify": False,
+            },
+        )
+        assert response.is_success, response.text
+        drain(app)
+        xid = response.json()["data"]["export_id"]
+        result = client.get(f"{base}/exports/{xid}").json()["data"]
+        assert result["status"] == "built", result["verification"]
+        root = xsvc.package_dir(app.state.files, _row(app, xid))
+        code = (
+            "import json, sys, server\n"
+            "from fastapi.testclient import TestClient\n"
+            "r = TestClient(server.app).post('/answer', json=json.loads(sys.argv[1]))\n"
+            "print(json.dumps({'status': r.status_code, 'data': r.json()}))\n"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code, json.dumps(body)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+        )
+        assert out.returncode == 0, out.stderr[-2000:]
+        got = json.loads(out.stdout.strip().splitlines()[-1])
+        if policy == "include_text":
+            assert result["manifest"]["answer_capability"] == "extractive"
+            assert got == {"status": 200, "data": expected}
+        else:
+            assert result["manifest"]["answer_capability"] == "none"
+            assert got["status"] == 409
