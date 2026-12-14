@@ -26,7 +26,12 @@ def validate_edges(rows: Any, chunk: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(row, dict):
             continue
         subject, relation, obj, quote = (row.get(k) for k in ("subject", "relation", "object", "quote"))
-        if not all(isinstance(v, str) for v in (subject, relation, obj, quote)):
+        if (
+            not isinstance(subject, str)
+            or not isinstance(relation, str)
+            or not isinstance(obj, str)
+            or not isinstance(quote, str)
+        ):
             continue
         if relation not in RELATIONS or not 1 <= len(subject) <= 100 or not 1 <= len(obj) <= 100:
             continue
