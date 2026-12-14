@@ -80,12 +80,13 @@ export function ProjectHome() {
             )}
           </Card>
         </div>
-        <Card title="진행 단계">
+        <Card title="현재 RAG 준비 상태">
+          <p className="muted">현재 자료와 활성 버전의 실제 기록만 확인해요. 모든 단계가 완료돼도 답변 품질이 보장되는 것은 아니에요.</p>
           <ol className="stages">
-            {d.stages.map((s) => (
+            {d.readiness.map((s) => (
               <li key={s.key}>
-                <span>{s.label}</span>
-                <span className="row">
+                <Link to={s.href}>{s.label}</Link>
+                <span className="row wrap">
                   <span className="muted">{s.detail}</span>
                   <Badge tone={STAGE_TONE[s.status]}>{STAGE_TEXT[s.status]}</Badge>
                 </span>

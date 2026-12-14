@@ -79,6 +79,7 @@ def test_overview_next_action_follows_real_progress(client: TestClient, app):
     assert o["change"]["comparable"] is False and "비교할 수 있는 평가가 아직 없어요" in o["change_summary"]
     assert {x["key"]: x for x in o["stages"]}["evaluation"]["detail"] == "최근 20/20문항"
     assert any(j["kind"] == "evaluation.run" for j in o["recent_jobs"])
+    assert {x["key"]: x for x in o["readiness"]}["quality"]["status"] == "done"
 
     # 같은 조건의 두 번째 평가 → 수치 문장(값은 실제 평가 요약과 같다)
     narrow = copy.deepcopy(base)
@@ -101,9 +102,21 @@ def test_overview_next_action_follows_real_progress(client: TestClient, app):
     else:
         assert f"{ch['before']:.2f} → {ch['after']:.2f}" in ch["sentence"]
 
+    # An evaluated but inactive version does not change the current version readiness.
+    assert {x["key"]: x for x in ov(client, pid)["readiness"]}["quality"]["status"] == "done"
     # 조건이 다른(k가 다른) 평가가 마지막이면 비교 문장을 만들지 않는다
     run_eval(client, app, pid, did, v2, k=3)
     assert ov(client, pid)["change"]["comparable"] is False
+
+    response = client.post(
+        f"/api/v1/projects/{pid}/sources", files=[("files", ("new.txt", b"New source with fresh facts."))]
+    )
+    assert response.is_success, response.text
+    drain(app)
+    o = ov(client, pid)
+    assert o["next_action"]["kind"] == "refresh_snapshot"
+    checks = {x["key"]: x for x in o["readiness"]}
+    assert all(checks[k]["status"] == "todo" for k in ("snapshot", "index", "question", "quality", "release"))
 
 
 def test_version_diff_and_restore_keeps_history(client: TestClient, app):

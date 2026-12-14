@@ -140,6 +140,7 @@ export interface Overview {
   change_summary: string;
   change: ChangeSummary;
   stages: StageStatus[];
+  readiness: { key: string; label: string; status: "done" | "todo" | "unavailable"; detail: string; href: string }[];
   source_count: number;
   active_version: { id: string; seq: number; note: string | null; config_hash: string } | null;
   recent_jobs: { id: string; kind: string; status: JobStatus; created_at: string }[];
