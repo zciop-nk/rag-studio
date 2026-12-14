@@ -1,0 +1,30 @@
+"""Isolated offline CLIP inference; invoked only with local model files."""
+import json
+import sys
+from pathlib import Path
+
+from PIL import Image
+import torch
+from transformers import CLIPModel, CLIPProcessor
+
+
+def main():
+    root, model_dir = map(Path, sys.argv[1:])
+    request = json.loads((root / "request.json").read_text(encoding="utf-8"))
+    model = CLIPModel.from_pretrained(model_dir, local_files_only=True, use_safetensors=True).eval()
+    processor = CLIPProcessor.from_pretrained(model_dir, local_files_only=True)
+    with torch.inference_mode():
+        vectors = []
+        for name in request["images"]:
+            with Image.open(root / name) as image:
+                features = model.get_image_features(**processor(images=image.convert("RGB"), return_tensors="pt"))
+                vectors.append(torch.nn.functional.normalize(features, dim=-1))
+        text = model.get_text_features(**processor(
+            text=request["questions"], padding=True, truncation=True, return_tensors="pt"
+        ))
+        scores = torch.nn.functional.normalize(text, dim=-1) @ torch.cat(vectors).T
+    (root / "result.json").write_text(json.dumps(scores.tolist(), allow_nan=False), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api, ApiError, errorMessage, type CompareResult, type QueryResult, type RunRecord } from "../api/client";
 import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField } from "../components/ui";
+import { VisualSearchPanel } from "./VisualSearchPanel";
 import { Modal } from "../components/Modal";
 import type { VersionInfo } from "../features/builder/types";
 
@@ -165,6 +166,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
         </>
       )}
 
+      <VisualSearchPanel key={pid} pid={pid} />
       <TraceDrawer r={trace} onClose={() => setTrace(null)} />
       <Modal
         open={!!costAsk}
