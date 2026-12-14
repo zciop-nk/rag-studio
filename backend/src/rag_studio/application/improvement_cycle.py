@@ -415,8 +415,9 @@ def _switch(s: Session, pid: str, expected: str, target: str) -> None:
         update(Pipeline)
         .where(Pipeline.id == pipeline.id, Pipeline.active_version_id == expected)
         .values(active_version_id=target)
+        .returning(Pipeline.id)
     )
-    if changed.rowcount != 1:
+    if changed.scalar_one_or_none() != pipeline.id:
         raise DomainError("CONDITION_MISMATCH", "활성 버전이 변경됐어요. 다른 변경을 덮어쓰지 않아요", status_code=409)
 
 
