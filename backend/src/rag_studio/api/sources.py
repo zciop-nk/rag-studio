@@ -12,13 +12,14 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..adapters import image_vision
 from ..adapters.parsers import MAX_BYTES, ParseError
 from ..application import jobs as job_svc
 from ..application import sources as svc
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import structured_csv, structured_xlsx
-from ..storage.files import FileStore
+from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import DocumentRevision, Job, JobEvent
 from .deps import db_session, file_store
 
@@ -192,6 +193,37 @@ def xlsx_table_query(
     except (ValueError, ParseError) as exc:
         raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
     return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}
+
+
+@router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/image:question")
+def image_question(
+    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: image_vision.Question
+) -> dict[str, Any]:
+    get_project(s, pid)
+    if not isinstance(fs, LocalFileStore):
+        raise DomainError("LOCAL_ONLY", "이미지 질문은 로컬 모드에서만 지원해요", status_code=409)
+    if not body.confirm_local:
+        raise DomainError("CONSENT_REQUIRED", "로컬 시각 모델에 이미지 전달 동의가 필요해요", status_code=409)
+    rev = svc.get_revision(s, pid, doc_id, rev_id)
+    if rev.kind not in ("png", "jpg", "jpeg") or rev.size > image_vision.MAX_BYTES:
+        raise DomainError("IMAGE_UNSUPPORTED", "15MB 이하 PNG/JPG를 선택하세요", status_code=422)
+    raw = fs.get(pid, rev.storage_key.split("/", 2)[2])
+    if hashlib.sha256(raw).hexdigest() != rev.sha256:
+        raise DomainError("SOURCE_CHANGED", "원본 파일 해시가 달라요", status_code=409)
+    try:
+        answer = image_vision.ask(raw, body.question)
+    except ParseError as exc:
+        raise DomainError(exc.code, str(exc), status_code=422) from exc
+    return {
+        "data": {
+            **answer,
+            "document_id": doc_id,
+            "revision_id": rev.id,
+            "sha256": rev.sha256,
+            "verified": False,
+            "scope": "whole_image",
+        }
+    }
 
 
 @router.post("/projects/{pid}/sources/{doc_id}:reparse", status_code=202)

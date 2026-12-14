@@ -96,6 +96,14 @@ def execute(data: bytes, sheet_name: str, query: structured_csv.Query, header_ro
         if query.operation != "count" and query.column
         else []
     )
+    if query.group_by is not None:
+        for group in result["groups"]:
+            group["group_cells"] = [f"{letters[query.group_by]}{row}" for row in group["record_numbers"]]
+            group["value_cells"] = (
+                [f"{letters[query.column]}{row}" for row in group["record_numbers"]]
+                if query.operation != "count" and query.column
+                else []
+            )
     return {
         **result,
         "sheet": sheet_name,
