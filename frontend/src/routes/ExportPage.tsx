@@ -33,12 +33,13 @@ export function ExportPage() {
   const [policy, setPolicy] = useState<Policy>("index_only");
   const [consent, setConsent] = useState(false);
   const [localAnswer, setLocalAnswer] = useState(false);
+  const [externalAnswer,setExternalAnswer]=useState(false);
   const [askConsent, setAskConsent] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
 
   const versions = useQuery({ queryKey: ["versions", pid], queryFn: () => api.get<PipelineVersionInfo[]>(`/projects/${pid}/pipelines/default/versions`) });
   const vid = versionId ?? versions.data?.find((v) => v.active)?.id ?? versions.data?.[0]?.id ?? "";
-  const body = { version_id: vid || undefined, data_policy: policy, confirm_include_text: consent, enable_local_answer: policy === "include_text" && localAnswer };
+  const body = { version_id: vid || undefined, data_policy: policy, confirm_include_text: consent, enable_local_answer: policy === "include_text" && localAnswer, enable_external_answer:policy==="include_text"&&externalAnswer,confirm_external_export:policy==="include_text"&&externalAnswer };
   const preview = useQuery({
     queryKey: ["export-preview", pid, body],
     enabled: !!vid,
@@ -89,7 +90,7 @@ export function ExportPage() {
                 id="ex-version"
                 label="구성"
                 value={vid}
-                onChange={(e) => { setVersionId(e.target.value); setLocalAnswer(false); }}
+                onChange={(e) => { setVersionId(e.target.value); setLocalAnswer(false);setExternalAnswer(false); }}
                 options={(versions.data ?? []).map((v) => ({ value: v.id, label: `v${v.seq}${v.active ? " (활성)" : ""}${v.note ? ` · ${v.note}` : ""}` }))}
               />
               {p && (
@@ -118,7 +119,7 @@ export function ExportPage() {
                   onChange={(v) => {
                     if (v === "include_text" && !consent) setAskConsent(true);
                     else setPolicy(v);
-                    if (v === "index_only") setLocalAnswer(false);
+                    if (v === "index_only") {setLocalAnswer(false);setExternalAnswer(false);}
                   }}
                   options={[
                     { value: "index_only", label: "원문 제외 · 색인만" },
@@ -128,7 +129,8 @@ export function ExportPage() {
                 <p className="field__hint">원본 문서 파일은 어떤 경우에도 넣지 않아요. 청크 글을 넣으려면 자료 권한 확인과 별도 동의가 필요해요.</p>
               </div>
 
-              {policy === "include_text" && <div className="field"><Checkbox id="ex-local-answer" label="로컬 LLM 답변 포함 (실험)" checked={localAnswer} onChange={e => setLocalAnswer(e.target.checked)} aria-describedby="ex-local-hint" /><p id="ex-local-hint" className="field__hint">지원되는 Qwen 로컬 모델의 LLM 구성이 필요해요. 유료 API는 연결하지 않으며, 인용 계약만 확인해요.</p></div>}
+              {policy === "include_text" && <div className="field"><Checkbox id="ex-local-answer" label="로컬 LLM 답변 포함 (실험)" checked={localAnswer} onChange={e => {setLocalAnswer(e.target.checked);if(e.target.checked)setExternalAnswer(false);}} aria-describedby="ex-local-hint" /><p id="ex-local-hint" className="field__hint">지원되는 Qwen 로컬 모델의 LLM 구성이 필요해요. 유료 API는 연결하지 않으며, 인용 계약만 확인해요.</p></div>}
+              {policy==="include_text"&&<div className="field"><Checkbox id="ex-external-answer" label="외부 LLM 답변 기능 포함 및 실행 시 근거 전송에 동의 (실험)" checked={externalAnswer} onChange={e=>{setExternalAnswer(e.target.checked);if(e.target.checked)setLocalAnswer(false);}} aria-describedby="ex-external-hint"/><p id="ex-external-hint" className="field__hint">공식 OpenAI 또는 Anthropic API 구성만 지원해요. 키를 패키지에 넣지 않고 자동 검증은 실제 과금하지 않아요. 독립 실행 시 별도 소유자 인증과 호출 한도가 필요해요.</p></div>}
               <h3 className="preflight__title">내보내기 전 확인</h3>
               {preview.isLoading ? (
                 <Spinner label="점검 중" />
