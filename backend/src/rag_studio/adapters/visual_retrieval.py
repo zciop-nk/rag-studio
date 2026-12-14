@@ -94,11 +94,7 @@ def read_cache(store: LocalFileStore, pid: str, key: str, count: int) -> list[li
         if len(raw) > CACHE_MAX_BYTES:
             return None
         value = json.loads(raw)
-        if (
-            not isinstance(value, dict)
-            or value.get("key") != key
-            or not valid_vectors(value.get("vectors"), count)
-        ):
+        if not isinstance(value, dict) or value.get("key") != key or not valid_vectors(value.get("vectors"), count):
             return None
         vectors = value["vectors"]
         encoded = json.dumps(vectors, separators=(",", ":"), allow_nan=False).encode()
