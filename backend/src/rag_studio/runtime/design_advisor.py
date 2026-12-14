@@ -122,9 +122,12 @@ def adapt(result: dict[str, Any], purpose: str, task: str, priority: str) -> dic
         result["recommended"] = "fast"
     elif priority == "quality" or selected != "general":
         result["recommended"] = "quality"
-    if any(node["type"] in ("retrieve.graph", "retrieve.dense") for node in hypothesis["spec"]["nodes"]):
-        if priority != "quality" and result["recommended"] == "quality":
-            result["recommended"] = "balanced"
+    if (
+        any(node["type"] in ("retrieve.graph", "retrieve.dense") for node in hypothesis["spec"]["nodes"])
+        and priority != "quality"
+        and result["recommended"] == "quality"
+    ):
+        result["recommended"] = "balanced"
     hypothesis["label"] = "목적별 검증 가설"
     result["rule_version"] = "2.1"
     result["design"] = {
