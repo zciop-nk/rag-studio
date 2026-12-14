@@ -1,0 +1,45 @@
+name: Studio Korean OCR model comparison
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_ocr_model_comparison.py'
+      - '.github/workflows/studio-ocr-model-comparison.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      OMP_THREAD_LIMIT: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
+      - name: Pin high-accuracy LSTM model files
+        run: |
+          set -euo pipefail
+          system="$(dirname "$(find /usr/share/tesseract-ocr -name kor.traineddata -print -quit)")"
+          test -f "$system/eng.traineddata"
+          best="$RUNNER_TEMP/tessdata-best"
+          mkdir -p "$best"
+          cp -r "$system/configs" "$best/configs"
+          if test -f "$system/osd.traineddata"; then cp "$system/osd.traineddata" "$best/"; fi
+          for lang in kor eng; do
+            curl --fail --location --retry 3 --max-time 120 "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/e12c65a915945e4c28e237a9b52bc4a8f39a0cec/$lang.traineddata" -o "$best/$lang.traineddata"
+          done
+          sha256sum "$system/kor.traineddata" "$system/eng.traineddata" "$best/kor.traineddata" "$best/eng.traineddata"
+          uv run --no-sync python scripts/studio_ocr_model_comparison.py --cache "$RUNNER_TEMP/hf" --system-models "$system" --best-models "$best" --out dist/ocr-model-comparison.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-model-comparison
+          path: dist/ocr-model-comparison.json
