@@ -1,0 +1,33 @@
+name: Studio real image OCR audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/adapters/image_ocr.py'
+      - 'scripts/studio_image_ocr_audit.py'
+      - '.github/workflows/studio-image-ocr.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
+      - run: tesseract --version
+      - run: uv run --no-sync python scripts/studio_image_ocr_audit.py --cache "$RUNNER_TEMP/hf" --out dist/image-ocr.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: image-ocr
+          path: dist/image-ocr.json

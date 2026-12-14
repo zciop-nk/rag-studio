@@ -19,7 +19,8 @@ from xml.etree import ElementTree as ET
 
 SEP = "\n\n"
 MAX_BYTES = 200 * 1024 * 1024
-KINDS = {"pdf", "docx", "txt", "md", "csv", "json", "xlsx"}
+IMAGE_KINDS = {"png", "jpg", "jpeg"}
+KINDS = {"pdf", "docx", "txt", "md", "csv", "json", "xlsx"} | IMAGE_KINDS
 OCR_MIN_CHARS_PER_PAGE = 20
 
 
@@ -83,8 +84,14 @@ def detect_kind(filename: str, data: bytes) -> str:
     if ext not in KINDS:
         raise ParseError(
             "FILE_UNSUPPORTED",
-            f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON·XLSX를 올려 주세요",
+            f"지원하지 않는 형식이에요(.{ext or '없음'}) — PDF·DOCX·TXT·MD·CSV·JSON·XLSX·PNG·JPG를 올려 주세요",
         )
+    if ext in IMAGE_KINDS:
+        if len(data) > 15 * 1024 * 1024:
+            raise ParseError("FILE_TOO_LARGE", "이미지는 15 MB까지 지원해요")
+        signature = data.startswith(b"\x89PNG\r\n\x1a\n") if ext == "png" else data.startswith(b"\xff\xd8\xff")
+        if not signature:
+            raise ParseError("FILE_DISGUISED", "확장자와 이미지 형식이 일치하지 않아요")
     is_pdf = data[:5] == b"%PDF-"
     is_zip = data[:4] == b"PK\x03\x04"
     if ext == "pdf" and not is_pdf:
@@ -281,6 +288,10 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
             return parse_csv(data, header=bool(options.get("csv_header", True)))
         case "json":
             return parse_json(data)
+        case "png" | "jpg" | "jpeg":
+            from .image_ocr import parse_image
+
+            return parse_image(kind, data, psm=options.get("image_psm", 11))
         case "xlsx":
             from .xlsx_parser import parse_xlsx
 
