@@ -13,7 +13,8 @@
       "param.retrieve.sparse.k",
       "param.retrieve.corrective.k",
       "param.retrieve.graph.k",
-      "param.retrieve.temporal.k"
+      "param.retrieve.temporal.k",
+      "param.retrieve.graph_indexed.k"
     ],
     "term": "후보 수 (Top-K)",
     "short": "검색이 다음 단계로 넘기는 후보 문단 수",
@@ -961,7 +962,14 @@
       "node.retrieve.graph",
       "param.retrieve.graph.seed_k",
       "param.retrieve.graph.max_depth",
-      "param.retrieve.graph.additions"
+      "param.retrieve.graph.additions",
+      "param.retrieve.graph.metadata_titles",
+      "node.index.graph",
+      "node.retrieve.graph_indexed",
+      "param.index.graph.metadata_titles",
+      "param.retrieve.graph_indexed.seed_k",
+      "param.retrieve.graph_indexed.max_depth",
+      "param.retrieve.graph_indexed.additions"
     ]
   },
   "rare_answer_terms": {

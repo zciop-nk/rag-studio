@@ -359,6 +359,7 @@ def run_query(
         for i, cid in enumerate(cites, 1)
         if cid in locs
     ]
+    _graph_source_locations(s, pid, snap.revision_ids, notes)
     run_id = jobs.new_id("run")
     status = RunStatus.PARTIAL if ans_status == AnswerStatus.ERROR else RunStatus.SUCCEEDED
     run = Run(
@@ -412,6 +413,46 @@ def run_query(
         )
     )
     return {"run": payload, **extra}
+
+
+def _graph_source_locations(s: Session, pid: str, revision_ids: list[str], notes: list[dict[str, Any]]) -> None:
+    """Enrich graph paths using only project/snapshot-scoped persisted chunk coordinates."""
+    edges = [
+        edge
+        for note in notes
+        if note.get("kind") == "evidence_graph"
+        for path in note.get("paths", [])
+        for edge in path.get("edges", [])
+    ]
+    if not edges:
+        return
+    ids = {edge[key] for edge in edges for key in ("source", "target")}
+    rows = {
+        c.id: c
+        for c in s.scalars(
+            select(Chunk).where(Chunk.project_id == pid, Chunk.revision_id.in_(revision_ids), Chunk.id.in_(ids))
+        )
+    }
+    for edge in edges:
+        source, target = rows.get(edge["source"]), rows.get(edge["target"])
+        if source is not None:
+            start, end = edge["start"], edge["end"]
+            if 0 <= start < end <= len(source.text) and source.text[start:end] == edge["text"]:
+                edge["source_locator"] = Locator(
+                    document_id=source.document_id,
+                    revision_id=source.revision_id,
+                    page=source.page,
+                    char_start=source.char_start + start,
+                    char_end=source.char_start + end,
+                ).model_dump(mode="json")
+        if target is not None:
+            edge["target_locator"] = Locator(
+                document_id=target.document_id,
+                revision_id=target.revision_id,
+                page=target.page,
+                char_start=target.char_start,
+                char_end=target.char_end,
+            ).model_dump(mode="json")
 
 
 def get_run(s: Session, pid: str, run_id: str) -> dict[str, Any]:

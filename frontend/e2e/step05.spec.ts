@@ -193,3 +193,63 @@ test("ST02: 제공자 목록·연결 테스트(Ollama 미실행 → 사실대로
   await axeCritical(page, "ST02");
   await shots(page, "ST02");
 });
+
+
+test("GraphRAG: 실제 업로드 파일 참조 및 원문 경로", async ({ page }) => {
+  test.setTimeout(150_000);
+  const api = page.request;
+  const project = await api.post("/api/v1/projects", { data: { name: "그래프 원문 E2E" } });
+  expect(project.ok()).toBeTruthy();
+  const id = (await project.json()).data.id;
+  const base = `/api/v1/projects/${id}`;
+  const docs = [
+    ["manual.txt", "Orchid expedition orchid expedition orchid expedition\n참조: 규정 B"],
+    ["규정 B.txt", "연결 자료의 첫 문장입니다."],
+    ["notes.txt", "Orchid expedition notes"],
+    ["summary.txt", "Orchid expedition summary"],
+  ];
+  for (const [name, text] of docs) {
+    const upload = await api.post(base + "/sources", { multipart: { files: { name, mimeType: "text/plain", buffer: Buffer.from(text) } } });
+    expect(upload.ok()).toBeTruthy();
+  }
+  await expect.poll(async () => {
+    const sources = (await (await api.get(base + "/sources")).json()).data;
+    return sources.length === 4 && sources.every((s: { status: string }) => s.status === "parsed");
+  }, { timeout: 90_000 }).toBe(true);
+  expect((await api.post(base + "/snapshots", {data: {chunk_config: {max_chars: 200}}})).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(base + "/snapshots")).json()).data.length, {timeout: 30_000}).toBe(1);
+  const spec = {
+    schema_version: 1,
+    nodes: [
+      {id: "s", type: "source.snapshot", params: {}},
+      {id: "i", type: "index.bm25", params: {tokenizer: "char_bigram"}},
+      {id: "q", type: "query.input", params: {}},
+      {id: "r", type: "retrieve.graph", params: {k: 3, seed_k: 1, metadata_titles: true}},
+    ],
+    edges: [["s","i"],["i","r"],["q","r"]],
+    lanes: {offline: ["s","i"], online: ["q","r"]},
+  };
+  expect((await api.put(base + "/pipelines/default/draft", {data: spec})).ok()).toBeTruthy();
+  expect((await api.post(base + "/indexes", {data: {}})).ok()).toBeTruthy();
+  await expect.poll(async () => (await (await api.get(base + "/indexes")).json()).data[0]?.status, {timeout: 30_000}).toBe("ready");
+  const res = await api.post(base + "/query", {data: {question: "Orchid expedition", mode: "retrieve"}});
+  expect(res.ok()).toBeTruthy();
+  const data = (await res.json()).data;
+  const graph = data.notes.find((n: {kind: string}) => n.kind === "evidence_graph");
+  expect(graph.paths).toHaveLength(1);
+  const edge = graph.paths[0].edges[0];
+  expect(edge.text).toBe("규정 B");
+  expect(edge.source_locator.char_end - edge.source_locator.char_start).toBe("규정 B".length);
+  expect(edge.target_locator.document_id).not.toBe(edge.source_locator.document_id);
+  await page.goto(`/projects/${id}/playground`);
+  await page.getByRole("checkbox", {name: "검색만(생성 생략)"}).check();
+  await page.getByLabel("질문", {exact: true}).fill("Orchid expedition");
+  await page.getByRole("button", {name:"실행",exact:true}).click();
+  const panel = page.getByLabel("근거 관계 경로");
+  await expect(panel.getByText("규정 B", {exact:true})).toBeVisible();
+  await expect(panel.getByRole("link", {name:/참조 문장 원문/})).toBeVisible();
+  await axeCritical(page, "GraphRAG");
+  await panel.getByRole("link", {name:/연결 문서 원문/}).click();
+  await expect(page.getByRole("heading", {name:"규정 B.txt"})).toBeVisible();
+  await expect(page.locator(".source-text mark.evidence")).toContainText("연결 자료의 첫 문장입니다.");
+});

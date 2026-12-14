@@ -127,7 +127,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
                 {"code": "INDEX_REQUIRED", "message": "이 버전에 맞는 색인이 없어요 — Builder에서 색인을 만드세요"}
             )
     online = [n for n in spec.nodes if n.id in spec.lanes.online]
-    text_nodes = [n.id for n in online if n.type.startswith(NEEDS_TEXT)]
+    text_nodes = [n.id for n in spec.nodes if n.type.startswith(NEEDS_TEXT) or n.type == "index.graph"]
     answer_nodes = [n.id for n in online if n.type.startswith("answer.")]
     cross = any(n.type == "rerank.cross" for n in online)
     cross_meta = pipelines.cross_export_metadata() if cross else None
