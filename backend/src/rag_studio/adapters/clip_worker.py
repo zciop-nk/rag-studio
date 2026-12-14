@@ -1,4 +1,5 @@
 """Isolated offline CLIP inference; invoked only with local model files."""
+
 import importlib
 import json
 import sys
