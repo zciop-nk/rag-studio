@@ -1,0 +1,3 @@
+# Semantic relation graph (experimental)
+
+Explicit local Ollama qwen2.5:3b extraction on 1–8 selected snapshot chunks (up to 4000 chars each). Only allowed relation types and exact unique source quotes are retained. Exact quote validation is not entailment verification. All edges are unverified drafts. Normalized entity names support direct incident-edge search; no entity disambiguation, global summaries, automatic pipeline promotion, or measured multi-hop retrieval guarantee. A new build replaces the saved draft for the same immutable snapshot. Stores source chunk ID, exact offsets, snapshot hash and model digest. No external API or implicit model download.

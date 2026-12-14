@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, errorMessage, type Overview } from "../api/client";
 import { JOB_KIND, JOB_STATUS, formatTime } from "../components/status";
+import { SemanticGraphPanel } from "./SemanticGraphPanel";
 import { Badge, Button, Card, Notice, Spinner } from "../components/ui";
 
 const STAGE_TONE = { done: "ok", todo: "neutral", unavailable: "warn" } as const;
@@ -29,6 +30,7 @@ export function ProjectHome() {
         <Link to={`/projects/${pid}/settings`}>프로젝트 설정</Link>
       </header>
 
+      <SemanticGraphPanel key={pid} pid={pid} />
       <div className="grid-2">
         <div>
           <Card emphasis title="다음 할 일">
