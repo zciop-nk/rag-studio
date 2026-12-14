@@ -121,9 +121,7 @@ def test_persisted_graph_roundtrip_and_source_validation():
         lambda name: {
             "i.bm25.json": art.bm25["i"].to_json().encode(),
             "g.graph.json": data,
-            "corpus.json": json.dumps(
-                [{"id": r.id, "text": r.text, "meta": r.meta} for r in records]
-            ).encode(),
+            "corpus.json": json.dumps([{"id": r.id, "text": r.text, "meta": r.meta} for r in records]).encode(),
         }[name],
         [{"node": "i", "kind": "bm25"}, {"node": "g", "kind": "graph"}],
         art.offline_hash,

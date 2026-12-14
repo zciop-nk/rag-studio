@@ -62,9 +62,7 @@ def build_titles(
     return titles
 
 
-def build_edges(
-    corpus: Mapping[str, Record], *, metadata_titles: bool = False
-) -> dict[str, list[dict[str, Any]]]:
+def build_edges(corpus: Mapping[str, Record], *, metadata_titles: bool = False) -> dict[str, list[dict[str, Any]]]:
     """Build a bounded snapshot graph using only literal source spans."""
     if len(corpus) > MAX_CORPUS:
         raise ValueError("graph corpus limit")
