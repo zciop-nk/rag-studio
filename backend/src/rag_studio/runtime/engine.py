@@ -243,6 +243,48 @@ def run_online(
                 results[nid] = [(cid, 1 / rank) for rank, cid in enumerate(expanded, 1)]
                 stype[nid] = ScoreType.RERANK
             notes.append({"kind": "evidence_graph", "stage": nid, "experimental": True, **detail})
+        elif node.type == "retrieve.temporal":
+            src = _producer(spec, nid, "bm25_index")[0]
+            idx = art.bm25[src]
+            time_question = temporal_questions[qsrc[0]]
+            reference = date.fromisoformat(p.reference_date) if p.reference_date else None
+            period = reasoning.temporal(time_question, reference)
+            unresolved = period is None and reasoning.has_time(time_question)
+            revisions = {cid: str(rec.meta.get("revision_id", "")) for cid, rec in art.corpus.items()}
+            kept, dropped = reasoning.filter_time(list(revisions), revisions, p.validity, period)
+            allowed = set() if unresolved else set(kept)
+            if unresolved:
+                dropped = [{"chunk_id": cid, "reason": "시간 조건 해석 불가"} for cid in revisions]
+
+            def dated_search(q: str, idx=idx, k=p.k, allowed=allowed) -> list[tuple[str, float]]:
+                return idx.search(q, k=k, allowed=allowed)
+
+            results[nid] = multi(qs, dated_search, p.k)
+            stype[nid] = ScoreType.BM25 if len(qs) == 1 else ScoreType.RRF
+            # Bound pairwise inspection independently of retrieval. Never imply an incomplete check passed.
+            eligible_revisions = sorted({revisions[cid] for cid in allowed} & p.validity.keys())
+            conflict_skipped = len(eligible_revisions) > 256
+            all_overlaps = [] if conflict_skipped else reasoning.conflicts(eligible_revisions, p.validity, period)
+            overlaps = all_overlaps[:100]
+            numeric = reasoning.numeric_conflicts(overlaps, p.validity)
+            notes.append(
+                {
+                    "kind": "temporal",
+                    "stage": nid,
+                    "mode": "prefilter",
+                    "period": [d.isoformat() for d in period] if period else None,
+                    "reference_date": p.reference_date or None,
+                    "warning": "시간 조건 해석 불가 — 후보 제외" if unresolved else None,
+                    "eligible": len(allowed),
+                    "excluded": len(dropped),
+                    "dropped": dropped[:100],
+                    "potential_conflicts": overlaps,
+                    "numeric_conflicts": numeric[:100],
+                    "conflict_check_skipped": conflict_skipped,
+                    "conflict_output_truncated": len(all_overlaps) > 100 or len(numeric) > 100,
+                    "conflict_eligible_revisions": len(eligible_revisions),
+                }
+            )
         elif node.type == "retrieve.corrective":
             src = _producer(spec, nid, "bm25_index")[0]
             idx = art.bm25[src]
