@@ -149,17 +149,24 @@ def _xlsx_raw(pid: str, doc_id: str, rev_id: str, s: Session, fs: FileStore | No
 
 @router.get("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table")
 def xlsx_table_schema(
-    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, sheet: str | None = Query(None, max_length=128)
+    pid: str,
+    doc_id: str,
+    rev_id: str,
+    s: DB,
+    fs: FS,
+    sheet: str | None = Query(None, max_length=128),
+    header_row: int = Query(1, ge=1, le=100),
 ) -> dict[str, Any]:
     rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
     try:
-        sheets, columns, rows = structured_xlsx.read(raw, sheet)
+        sheets, columns, rows = structured_xlsx.read(raw, sheet, header_row)
     except (ValueError, ParseError) as exc:
         raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
     return {
         "data": {
             "sheets": sheets,
             "sheet": sheet,
+            "header_row": header_row,
             "columns": columns,
             "rows": len(rows),
             "revision_id": rev.id,
@@ -170,11 +177,18 @@ def xlsx_table_schema(
 
 @router.post("/projects/{pid}/sources/{doc_id}/revisions/{rev_id}/xlsx-table:query")
 def xlsx_table_query(
-    pid: str, doc_id: str, rev_id: str, s: DB, fs: FS, body: structured_csv.Query, sheet: str = Query(max_length=128)
+    pid: str,
+    doc_id: str,
+    rev_id: str,
+    s: DB,
+    fs: FS,
+    body: structured_csv.Query,
+    sheet: str = Query(max_length=128),
+    header_row: int = Query(1, ge=1, le=100),
 ) -> dict[str, Any]:
     rev, raw = _xlsx_raw(pid, doc_id, rev_id, s, fs)
     try:
-        result = structured_xlsx.execute(raw, sheet, body)
+        result = structured_xlsx.execute(raw, sheet, body, header_row)
     except (ValueError, ParseError) as exc:
         raise DomainError("TABLE_INVALID", str(exc), status_code=422) from exc
     return {"data": {**result, "document_id": doc_id, "revision_id": rev.id, "sha256": rev.sha256}}

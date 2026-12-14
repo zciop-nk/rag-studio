@@ -103,6 +103,57 @@ def test_public_csv_api(tmp_path: Path, migrated_url: str):
                     assert Decimal(result["value"]) == want
                     assert result["record_numbers"] == [i for i, _ in rows]
                     reports.append({"query": request, "value": result["value"], "rows": result["matched_rows"]})
+            for quality in ("5", "6", "7"):
+                rows = [(i, row) for i, row in enumerate(expected, 2) if row["quality"] == quality]
+                for lower, upper in (("9", "10"), ("10", "12"), ("12", "15")):
+                    selected = [
+                        (i, row) for i, row in rows if Decimal(lower) <= Decimal(row["alcohol"]) < Decimal(upper)
+                    ]
+                    request = {
+                        "operation": "count",
+                        "filters": [
+                            {"column": "quality", "value": quality},
+                            {"column": "alcohol", "op": "gte", "value": lower},
+                            {"column": "alcohol", "op": "lt", "value": upper},
+                        ],
+                    }
+                    response = client.post(endpoint + ":query", json=request)
+                    assert response.is_success, response.text
+                    result = response.json()["data"]
+                    assert int(result["value"]) == len(selected)
+                    assert result["record_numbers"] == [i for i, _ in selected]
+                    reports.append({"query": request, "value": result["value"], "rows": result["matched_rows"]})
             print(json.dumps({"sha256": schema["sha256"], "source_rows": schema["rows"], "queries": reports}))
     finally:
         app.state.db.engine.dispose()
+
+
+def test_multiple_filters_numeric_ranges_and_blank_values():
+    cols, rows = read(b"item,amount,note\na,0.1,\na,0.2,ok\nb,99,\na,0.3,\n", True)
+    query = Query.model_validate(
+        {
+            "operation": "sum",
+            "column": "amount",
+            "filters": [
+                {"column": "item", "value": "a"},
+                {"column": "amount", "op": "gte", "value": "0.2"},
+                {"column": "note", "op": "empty"},
+            ],
+        }
+    )
+    result = execute(cols, rows, query)
+    assert result["value"] == "0.3" and result["record_numbers"] == [5]
+    with pytest.raises(ValueError):
+        execute(cols, rows, Query.model_validate({"filters": [{"column": "amount", "op": "lt", "value": "bad"}]}))
+
+
+def test_exact_sum_preserves_small_term_after_large_cancellation():
+    data = b"amount\n1e50\n1.1234567890123456789012345678901234567890123456789e-50\n-1e50\n"
+    columns, rows = read(data, True)
+    expected = Decimal("1.1234567890123456789012345678901234567890123456789e-50")
+    result = execute(columns, rows, Query(operation="sum", column="amount"))
+    assert Decimal(result["value"]) == expected
+    result = execute(columns, rows, Query(operation="avg", column="amount"))
+    with localcontext() as context:
+        context.prec = 120
+        assert Decimal(result["value"]) == expected / 3

@@ -124,14 +124,24 @@ test("CSV 자료 직접 계산과 원문 레코드 추적", async ({ page }) => 
   await expect(page.getByText("표 자료 직접 계산", { exact: true })).toBeVisible();
   await page.getByLabel("계산 방식", { exact: true }).selectOption("sum");
   await page.getByLabel("계산할 열").selectOption("amount");
-  await page.getByLabel("조건 열 (선택)").selectOption("item");
-  await page.getByLabel("정확히 일치하는 값").fill("a");
+  await page.getByRole("button", { name: "조건 추가 (0/8)" }).click();
+  await page.getByLabel("조건 1 열").selectOption("item");
+  await page.getByLabel("조건 값", { exact: true }).fill("a");
   await page.getByRole("button", { name: "직접 계산", exact: true }).click();
   await expect(page.getByText("0.3", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "근거 레코드 번호 보기" }).click();
   await expect(page.getByText("2, 3", { exact: true })).toBeVisible();
-  await page.getByLabel("계산 방식", { exact: true }).selectOption("count");
+  await page.getByRole("button", { name: "조건 추가 (1/8)" }).click();
+  await page.getByLabel("조건 2 열").selectOption("amount");
+  await page.getByLabel("비교 방식", { exact: true }).nth(1).selectOption("gte");
+  await page.getByLabel("조건 값", { exact: true }).nth(1).fill("0.2");
   await expect(page.getByText("0.3", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "직접 계산", exact: true }).click();
+  await expect(page.getByText("0.2", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "근거 레코드 번호 보기" }).click();
+  await expect(page.getByText("3", { exact: true }).last()).toBeVisible();
+  await page.getByRole("button", { name: "조건 2 삭제" }).click();
+  await expect(page.getByText("0.2", { exact: true })).toHaveCount(0);
 });
 
 

@@ -158,6 +158,50 @@ def test_public_xlsx_direct_api(tmp_path: Path, migrated_url: str):
                     if operation != "count":
                         assert result["value_cells"] == [f"A{r[0]}" for r in rows]
                     checks += 1
+            for group in groups:
+                selected = [r for r in expected if r[2] == group and Decimal(30000) <= r[1] < Decimal(50000)]
+                request = {
+                    "operation": "sum",
+                    "column": "Area",
+                    "filters": [
+                        {"column": "Class", "value": group},
+                        {"column": "Area", "op": "gte", "value": "30000"},
+                        {"column": "Area", "op": "lt", "value": "50000"},
+                    ],
+                }
+                response = client.post(base + ":query", params=params, json=request)
+                assert response.is_success, response.text
+                result = response.json()["data"]
+                assert result["record_numbers"] == [r[0] for r in selected]
+                assert result["value_cells"] == [f"A{r[0]}" for r in selected]
+                assert (Decimal(result["value"]) if result["value"] is not None else None) == (
+                    sum(r[1] for r in selected) if selected else None
+                )
+                checks += 1
             print({"source_rows": len(expected), "groups": len(groups), "query_checks": checks})
     finally:
         app.state.db.engine.dispose()
+
+
+def test_selected_header_row_preserves_physical_cell_provenance():
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.append(["매출 보고서"])
+    sheet.append(["품목", "금액"])
+    sheet.append(["A", 10])
+    sheet.append(["A", 20])
+    sheet.append(["B", 30])
+    output = io.BytesIO()
+    book.save(output)
+    book.close()
+    request = structured_csv.Query.model_validate(
+        {
+            "operation": "sum",
+            "column": "금액",
+            "filters": [{"column": "품목", "value": "A"}, {"column": "금액", "op": "gte", "value": "20"}],
+        }
+    )
+    result = structured_xlsx.execute(output.getvalue(), sheet.title, request, header_row=2)
+    assert result["value"] == "20" and result["value_cells"] == ["B4"]
+    assert result["header_row"] == 2

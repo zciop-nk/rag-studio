@@ -31,7 +31,11 @@ def _reject_merged_cells(data: bytes, worksheet_path: str) -> None:
         raise ValueError("시트 구조를 검증하지 못했어요") from exc
 
 
-def read(data: bytes, sheet_name: str | None) -> tuple[list[str], list[str], list[tuple[int, list[str]]]]:
+def read(
+    data: bytes, sheet_name: str | None, header_row: int = 1
+) -> tuple[list[str], list[str], list[tuple[int, list[str]]]]:
+    if not 1 <= header_row <= 100:
+        raise ValueError("머리글 행은 1~100 사이에서 선택하세요")
     if len(data) > MAX_BYTES:
         raise ValueError("Excel 직접 계산은 5MB까지 지원해요")
     validate_archive(data)
@@ -62,27 +66,29 @@ def read(data: bytes, sheet_name: str | None) -> tuple[list[str], list[str], lis
             if any(cell.data_type in ("f", "e") for cell in row if cell.value is not None):
                 raise ValueError("수식 또는 Excel 오류값이 있는 시트는 직접 계산하지 않아요")
             values = [str(cell.value).strip() if cell.value is not None else "" for cell in row]
-            if row_no == 1:
+            if row_no < header_row:
+                continue
+            if row_no == header_row:
                 while values and not values[-1]:
                     values.pop()
                 if not values or not all(values) or len(set(values)) != len(values):
-                    raise ValueError("첫 행의 비어 있거나 중복된 열 이름을 검토하세요")
+                    raise ValueError("선택한 머리글 행의 비어 있거나 중복된 열 이름을 검토하세요")
                 columns = values
                 continue
             if not any(values):
                 continue
             if not columns or any(values[len(columns) :]):
-                raise ValueError("첫 행 열 범위 밖의 데이터가 있어요")
+                raise ValueError("머리글 열 범위 밖의 데이터가 있어요")
             rows.append((row_no, (values + [""] * len(columns))[: len(columns)]))
         if not columns:
-            raise ValueError("읽을 수 있는 첫 행이 없어요")
+            raise ValueError("읽을 수 있는 머리글 행이 없어요")
         return visible, columns, rows
     finally:
         book.close()
 
 
-def execute(data: bytes, sheet_name: str, query: structured_csv.Query) -> dict[str, Any]:
-    _, columns, rows = read(data, sheet_name)
+def execute(data: bytes, sheet_name: str, query: structured_csv.Query, header_row: int = 1) -> dict[str, Any]:
+    _, columns, rows = read(data, sheet_name, header_row)
     result = structured_csv.execute(columns, rows, query)
     letters = {name: get_column_letter(i + 1) for i, name in enumerate(columns)}
     value_cells = (
@@ -93,6 +99,7 @@ def execute(data: bytes, sheet_name: str, query: structured_csv.Query) -> dict[s
     return {
         **result,
         "sheet": sheet_name,
+        "header_row": header_row,
         "value_cells": value_cells,
         "filter_columns": {f.column: letters[f.column] for f in query.filters},
         "numeric_scope": "decimal of openpyxl-decoded cell value; no formula evaluation",
