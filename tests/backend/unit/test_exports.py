@@ -349,7 +349,11 @@ def test_extractive_export_matches_studio_answer_and_search_only_is_blocked(clie
 def test_local_llm_export_opt_in_and_actual_endpoint(client: TestClient, app):
     spec = plsvc.guided_template(embedder="hash")
     spec["nodes"].append(
-        {"id": "ans", "type": "answer.llm", "params": {"model": "qwen2.5:1.5b", "prompt_profile": "grounded"}}
+        {
+            "id": "ans",
+            "type": "answer.llm",
+            "params": {"model": "qwen2.5:1.5b", "prompt_profile": "grounded", "recover_missing_citation": True},
+        }
     )
     spec["edges"] += [["q", "ans"], ["fuse", "ans"]]
     spec["lanes"]["online"].append("ans")

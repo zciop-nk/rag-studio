@@ -392,7 +392,9 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     answer_node = next((n for n in spec.nodes if n.type == "answer.extractive" and n.id in spec.lanes.online), None)
     answer_enabled = bool(answer_node and include_text and x.options.get("consented"))
     local_node = next((n for n in spec.nodes if n.type == "answer.llm" and n.id in spec.lanes.online), None)
-    local_enabled = bool(local_node and include_text and x.options.get("consented") and x.options.get("enable_local_answer"))
+    local_enabled = bool(
+        local_node and include_text and x.options.get("consented") and x.options.get("enable_local_answer")
+    )
     if x.options.get("enable_local_answer") and not local_enabled:
         raise ValueError("local answer consent or node unavailable")
     fixtures = []
