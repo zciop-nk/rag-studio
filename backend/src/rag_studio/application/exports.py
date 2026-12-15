@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from .. import secret_patterns
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
-from ..runtime import answer_evidence, artifacts, engine, generate, portable_llm
+from ..runtime import answer_evidence, artifacts, engine, generate, portable_external, portable_llm
 from ..runtime.cross_encoder import CrossEncoder
 from ..runtime.nodes import params_of
 from ..storage.files import FileStore, LocalFileStore
@@ -190,10 +190,38 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             checks.append(
                 {"key": "answer", "status": "warn", "message": "로컬 LLM 답변 · 인용 계약 검사 (문자열 동등성 아님)"}
             )
+    external_requested = body.get("enable_external_answer") is True
+    external_config = None
+    if external_requested and local_node is not None:
+        ep: Any = params_of(spec, local_node.id)
+        try:
+            provider = budget.provider(s, ep.provider_id)
+            external_config = portable_external.configuration(provider.kind, provider.base_url, ep.model, ep.max_tokens)
+        except DomainError:
+            pass
+    if external_requested:
+        if (
+            local_requested
+            or external_config is None
+            or policy != "include_text"
+            or body.get("confirm_include_text") is not True
+            or body.get("confirm_external_export") is not True
+        ):
+            blockers.append(
+                {"code": "EXTERNAL_ANSWER_REQUIRED", "message": "공식 API 구성·원문 및 외부 실행 동의가 필요해요"}
+            )
+        else:
+            checks.append(
+                {
+                    "key": "external_answer",
+                    "status": "warn",
+                    "message": "독립 실행 때 별도 키·소유자 인증·호출 한도·매 요청 동의 필요. 실제 과금은 별도예요.",
+                }
+            )
     extractive = any(n.type == "answer.extractive" for n in online) and policy == "include_text"
     if extractive:
         checks.append({"key": "answer", "status": "ok", "message": "추출형 /answer 지원 · 답변·인용 ID까지 검증해요"})
-    elif answer_nodes and not local_requested:
+    elif answer_nodes and not local_requested and not external_requested:
         checks.append(
             {
                 "key": "answer",
@@ -239,7 +267,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             + (f" — 확인 필요: {', '.join(unknown)}" if unknown else ""),
         }
     )
-    checks.append({"key": "cost", "status": "ok", "message": "검색 서버는 유료 API를 부르지 않아요"})
+    checks.append({"key": "cost", "status": "ok", "message": "생성·자동 검증·검색은 유료 API를 부르지 않아요"})
     files = (
         ["README.md", "pyproject.toml", "requirements.txt", "Dockerfile", "manifest.json", "spec.json", "server.py"]
         + [
@@ -262,6 +290,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "index_id": row.id if row else None,
             "data_policy": policy,
             "enable_local_answer": local_requested,
+            "external_config": external_config if external_requested else None,
         },
         "name": slug(str(body.get("name") or f"rag-v{v.seq}")),
         "checks": checks,
@@ -295,6 +324,7 @@ def create(s: Session, files: FileStore | None, pid: str, body: dict[str, Any]) 
             "data_policy": c["data_policy"],
             "consented": bool(body.get("confirm_include_text")),
             "enable_local_answer": c["enable_local_answer"],
+            "external_config": c["external_config"],
         },
         status="queued",
         checks=pv["checks"],
@@ -397,6 +427,20 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     if x.options.get("enable_local_answer") and not local_enabled:
         raise ValueError("local answer consent or node unavailable")
+    external_config = x.options.get("external_config")
+    external_enabled = bool(external_config)
+    if external_enabled:
+        if local_node is None or local_enabled or not include_text or not x.options.get("consented"):
+            raise ValueError("external answer consent or node unavailable")
+        external_params: Any = params_of(spec, local_node.id)
+        provider = budget.provider(s, external_params.provider_id)
+        if (
+            portable_external.configuration(
+                provider.kind, provider.base_url, external_params.model, external_params.max_tokens
+            )
+            != external_config
+        ):
+            raise ValueError("external answer configuration changed")
     fixtures = []
     for q in _fixture_questions(s, x.project_id):
         cands, _st, notes = engine.run_online(
@@ -446,7 +490,9 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
     _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
-    readme = _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled, local_enabled)
+    readme = _readme(
+        title, v.seq, v.config_hash, x, include_text, cross, answer_enabled, local_enabled, external_enabled
+    )
     _write(root, "README.md", readme.encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
@@ -471,7 +517,16 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         "files": hashes,
         "cross_model": cross_meta,
         "fixture_questions": len(fixtures),
-        "answer_capability": "local_llm" if local_enabled else "extractive" if answer_enabled else "none",
+        "answer_capability": (
+            "external_llm"
+            if external_enabled
+            else "local_llm"
+            if local_enabled
+            else "extractive"
+            if answer_enabled
+            else "none"
+        ),
+        "external_config": external_config,
     }
     _write(root, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
     return manifest
@@ -640,6 +695,7 @@ def _readme(
     cross: bool = False,
     answer_enabled: bool = False,
     local_enabled: bool = False,
+    external_enabled: bool = False,
 ) -> str:
     answer_note = (
         "추출형 답변: POST /answer (question, history). 답변·기권·인용 청크 ID 검증. 외부 API 호출 없음."
@@ -650,6 +706,15 @@ def _readme(
         answer_note = (
             "로컬 LLM: POST /answer. 같은 컴퓨터의 127.0.0.1:11434에 모델을 설치해야 해요. "
             "Docker 내부에서 호스트 Ollama 연결은 지원하지 않아요. 인용 계약 검증은 정답률 보장이 아니에요."
+        )
+    if external_enabled:
+        answer_note = (
+            "외부 LLM: POST /answer, confirm_paid=true 및 X-Export-Owner 헤더. "
+            "실행 전에 RS_EXPORT_ALLOW_PAID=1, RS_EXPORT_API_KEY, 32자 이상 RS_EXPORT_OWNER_TOKEN, "
+            "RS_EXPORT_MAX_CALLS(1~10000)를 직접 설정하세요. 자동 재시도·자동 유료 검증은 없어요. "
+            "호출 상한은 단일 프로세스에서만 유지되며 재시작 시 초기화돼요. "
+            "공급자 비용 한도는 별도로 설정하세요. 외부 전송 및 과금에 책임이 있어요. "
+            "로컬호스트 단일 worker로만 실행하고 공용 인터넷에 노출하지 마세요."
         )
     return f"""# {title}
 
@@ -676,12 +741,17 @@ python -m venv .venv
 ```
 
 macOS·Linux는 `.venv/bin/python`을 쓰세요.
-Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.name.lower()}`.
+Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 127.0.0.1:8000:8000 {x.name.lower()}`.
 
 ## 사용
 
 - `GET /health` — 상태와 구성 해시
 - `POST /query` — `{{"question": "..."}}` → 검색 후보(순위·청크 ID·점수·메타{"·청크 글" if include_text else ""})
+- 선택형 프레임워크 연동: 별도 환경에 langchain-core==1.9.2, langgraph==1.2.25 설치 후
+  Python에서 `from server import langchain_retriever, langgraph_search`를 사용하세요.
+  `langchain_retriever().invoke("질문")`는 Document 목록,
+  `langgraph_search().invoke({{"question": "질문"}})`는 검색 결과와 근거 상태를 돌려줘요.
+  유료 생성은 자동 실행하지 않아요. 외부 추적과 콜백은 끄고 별도 환경에서 사용하세요.
 
 ## 들어 있는 것 / 없는 것
 
@@ -691,5 +761,5 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
   원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
 - {answer_note}
-- 유료 API 및 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요.
+- 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요. 외부 답변의 실제 정답률 및 과금은 검증하지 않아요.
 """

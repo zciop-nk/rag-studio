@@ -11,11 +11,19 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from rag_studio.domain.schemas import PipelineSpec
-from rag_studio.runtime import answer_evidence, artifacts, engine, generate, portable_llm
+from rag_studio.runtime import (
+    answer_evidence,
+    artifacts,
+    engine,
+    generate,
+    portable_external,
+    portable_frameworks,
+    portable_llm,
+)
 from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from rag_studio.runtime.dense import Embedder, get_embedder
 from rag_studio.runtime.nodes import params_of
@@ -65,12 +73,21 @@ def search(question: str, history: list[str] | None = None) -> list[dict[str, An
     return out
 
 
+def langchain_retriever() -> Any:
+    return portable_frameworks.as_langchain(search)
+
+
+def langgraph_search() -> Any:
+    return portable_frameworks.as_langgraph(search)
+
+
 app = FastAPI(title="RAG Studio 내보내기 — 검색 서버")
 
 
 class Query(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     history: list[Annotated[str, Field(min_length=1, max_length=2000)]] = Field(default_factory=list, max_length=5)
+    confirm_paid: bool = False
 
 
 @app.get("/health")
@@ -90,12 +107,14 @@ def query(q: Query) -> dict[str, Any]:
 
 
 @app.post("/answer")
-def answer(q: Query) -> dict[str, Any]:
+def answer(q: Query, owner: Annotated[str | None, Header(alias="X-Export-Owner")] = None) -> dict[str, Any]:
     spec, art, manifest = _load()
     capability = manifest.get("answer_capability")
-    if capability not in ("extractive", "local_llm") or manifest.get("data_policy") != "include_text":
+    if capability not in ("extractive", "local_llm", "external_llm") or manifest.get("data_policy") != "include_text":
         raise HTTPException(status_code=409, detail="Answer requires an explicitly consented text export")
-    kind = "answer.llm" if capability == "local_llm" else "answer.extractive"
+    if capability == "external_llm" and not portable_external.authorized(owner, q.confirm_paid):
+        raise HTTPException(status_code=403, detail="Explicit owner approval is required")
+    kind = "answer.llm" if capability in ("local_llm", "external_llm") else "answer.extractive"
     node = next((n for n in spec.nodes if n.type == kind and n.id in spec.lanes.online), None)
     if node is None:
         raise HTTPException(status_code=409, detail="Extractive answer node unavailable")
@@ -103,7 +122,14 @@ def answer(q: Query) -> dict[str, Any]:
     p: Any = params_of(spec, node.id)
     rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q.question)
     evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
-    if capability == "local_llm":
+    if capability == "external_llm":
+        config = manifest.get("external_config")
+        if not isinstance(config, dict):
+            raise HTTPException(status_code=409, detail="External configuration unavailable")
+        result = portable_external.answer(rewritten, evidence, p, config, owner, q.confirm_paid)
+        if result.status == "error":
+            raise HTTPException(status_code=503, detail=(result.error or {}).get("code", "EXTERNAL_MODEL_FAILED"))
+    elif capability == "local_llm":
         result = portable_llm.answer(rewritten, evidence, p)
         if result.status == "error":
             raise HTTPException(status_code=503, detail=(result.error or {}).get("code", "LOCAL_MODEL_FAILED"))
@@ -118,4 +144,7 @@ def answer(q: Query) -> dict[str, Any]:
         )
     if generate.verify_citations(result.citations, [item.chunk_id for item in evidence]):
         raise HTTPException(status_code=500, detail="Invalid citation")
-    return {"answer": result.answer, "answer_status": result.status, "citations": result.citations}
+    out = {"answer": result.answer, "answer_status": result.status, "citations": result.citations}
+    if capability == "external_llm":
+        out["usage"] = result.notes.get("usage")
+    return out

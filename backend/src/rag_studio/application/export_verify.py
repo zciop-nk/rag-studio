@@ -44,7 +44,7 @@ def _clean_env() -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME") and not k.startswith("RAG_STUDIO_")
+        if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME") and not k.startswith(("RAG_STUDIO_", "RS_EXPORT_"))
     }
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -180,6 +180,14 @@ def serve_and_compare(root: Path, fixtures: list[dict[str, Any]]) -> tuple[str, 
                     diffs.append({"question": fx["question"], "kind": "local_answer_contract"})
             except (urllib.error.URLError, TimeoutError, ValueError, TypeError):
                 diffs.append({"question": fx["question"], "kind": "local_answer_endpoint_error"})
+        if health.get("answer_capability") == "external_llm":
+            try:
+                _http("POST", f"{base}/answer", {"question": "verification", "confirm_paid": True}, timeout=5)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 403:
+                    diffs.append({"question": "verification", "kind": "external_guard_failed"})
+            else:
+                diffs.append({"question": "verification", "kind": "external_guard_failed"})
         rank_diffs = [d for d in diffs if "first_diff_rank" in d]
         answer_diffs = len(diffs) - len(rank_diffs)
         compare_msg = (
@@ -192,6 +200,8 @@ def serve_and_compare(root: Path, fixtures: list[dict[str, Any]]) -> tuple[str, 
         if local_fixtures:
             failures = sum(str(d.get("kind", "")).startswith("local_answer") for d in diffs)
             compare_msg += f" · 로컬 생성 인용 계약 {len(local_fixtures)}문항 중 오류 {failures}개 (정답률 아님)"
+        if health.get("answer_capability") == "external_llm":
+            compare_msg += " · 외부 유료 호출 차단 계약 확인 (실제 API 답변 미검증)"
         return serve_msg, compare_msg, diffs
     finally:
         proc.terminate()

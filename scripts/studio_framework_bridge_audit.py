@@ -15,7 +15,7 @@ from studio_generalization import write
 from studio_hotpot_audit import graph, inputs, read_rows
 
 from rag_studio.adapters.langchain_bridge import retriever
-from rag_studio.runtime import engine, generate, improvement_guard
+from rag_studio.runtime import engine, generate, improvement_guard, portable_frameworks
 
 
 def native_rows(spec, art, cases):
@@ -61,10 +61,32 @@ def langgraph_run(corpus, cases):
         spec = graph(kind)
         art = engine.build_offline(spec, corpus)
         bridge = retriever(spec, art)
+
+        def portable_search(question, history=None):
+            hits, _, _ = engine.run_online(spec, art, question, history=history)
+            return [
+                {
+                    "chunk_id": h.chunk_id,
+                    "rank": h.rank,
+                    "score": h.score,
+                    "text": art.corpus[h.chunk_id].text,
+                    "meta": art.corpus[h.chunk_id].meta,
+                }
+                for h in hits
+            ]
+
+        portable_chain = portable_frameworks.as_langchain(portable_search)
+        portable_graph = portable_frameworks.as_langgraph(portable_search)
         ranked = {}
         for qid, case in cases.items():
             docs = bridge.invoke(case["question"])
             ranked[qid] = [doc.metadata["chunk_id"] for doc in docs]
+            other = portable_chain.invoke(case["question"])
+            state = portable_graph.invoke({"question": case["question"]})
+            if [doc.metadata["chunk_id"] for doc in other] != ranked[qid]:
+                raise ValueError("portable chain changed ranking")
+            if [hit["chunk_id"] for hit in state["candidates"]] != ranked[qid]:
+                raise ValueError("portable graph changed ranking")
             if any(doc.page_content != art.corpus[doc.metadata["chunk_id"]].text for doc in docs):
                 raise ValueError("document identity changed")
         if ranked != native_rows(spec, art, cases):
@@ -98,6 +120,7 @@ def langgraph_run(corpus, cases):
         "reports": result["reports"],
         "external_model_calls": 0,
         "production_activation": False,
+        "portable_chain_and_graph_rank_parity": True,
     }
 
 
