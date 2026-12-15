@@ -12,3 +12,19 @@ def test_focus_and_span_validation():
     assert focused_answer.parse("30일 [1]", selected).status == "error"
     assert focused_answer.parse("15일 [9]", selected).status == "error"
     assert focused_answer.parse("근거 부족", selected).status == "abstained"
+
+
+def test_unique_span_recovery_does_not_override_explicit_invalid_citation():
+    ev = [
+        generate.EvidenceItem("a", "연차 휴가는 15일입니다."),
+        generate.EvidenceItem("b", "신청은 하루 전입니다."),
+    ]
+    result = focused_answer.resolve_unique_span("15일", ev)
+    assert result.status == "answered" and result.citations == ["a"]
+    assert result.notes["citation_origin"] == "unique_literal_match"
+    assert focused_answer.resolve_unique_span("15일 [2]", ev).status == "error"
+    assert focused_answer.resolve_unique_span("15일 [99]", ev).status == "error"
+    assert focused_answer.resolve_unique_span("30일", ev).status == "error"
+    ambiguous = [*ev, generate.EvidenceItem("c", "15일 이후입니다.")]
+    assert focused_answer.resolve_unique_span("15일", ambiguous).status == "error"
+    assert focused_answer.resolve_unique_span("근거 부족", ev).status == "abstained"
