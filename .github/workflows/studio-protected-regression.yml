@@ -1,5 +1,7 @@
 name: Studio protected real data regression
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - 'backend/src/rag_studio/runtime/**'

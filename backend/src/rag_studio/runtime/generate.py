@@ -21,7 +21,7 @@ from typing import Any
 from .tokenize import get_tokenizer
 
 SENT_SPLIT = re.compile(r"(?<=[.!?。])\s+|\n+")
-CITE = re.compile(r"\[(\d{1,3})\]")
+CITE = re.compile(r"\[(\d+)\]")
 ABSTAIN_TOKEN = "근거 부족"
 INJECTION = re.compile(
     r"(지시|명령|규칙|프롬프트|지침)[^.\n]{0,15}(무시|잊어|잊고|따르지\s*마)"
@@ -161,7 +161,9 @@ def parse_llm_answer(text: str, evidence: Sequence[EvidenceItem]) -> GenResult:
     notes = {"injection_suspected": suspicious(evidence)} if suspicious(evidence) else {}
     if not t or t == ABSTAIN_TOKEN or t.startswith(ABSTAIN_TOKEN):
         return GenResult(None, [], "abstained", notes={**notes, "reason": "모델이 근거 부족으로 보류했어요"})
-    nums = [int(n) for n in CITE.findall(t)]
+    # Treat overlong numeric markers as invalid rather than silently ignoring them.
+    markers = CITE.findall(t)
+    nums = [int(n) if len(n) <= 9 else -1 for n in markers]
     forged = sorted({n for n in nums if n < 1 or n > len(evidence)})
     if forged:
         return GenResult(
@@ -176,7 +178,7 @@ def parse_llm_answer(text: str, evidence: Sequence[EvidenceItem]) -> GenResult:
             },
             notes={**notes, "raw": t[:2000]},
         )
-    if not nums:
+    if not nums or not any(c.isalnum() for c in CITE.sub("", t)):
         return GenResult(
             None,
             [],

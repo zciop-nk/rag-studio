@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from .generate import EvidenceItem, GenResult, suspicious
+from .generate import ABSTAIN_TOKEN, CITE, EvidenceItem, GenResult, suspicious
 
 
 def schema(count: int) -> dict:
@@ -51,7 +51,7 @@ def parse(text: str, evidence: Sequence[EvidenceItem]) -> GenResult:
         return error("CITATION_FORGED")
     if status == "abstained" and not answer.strip() and not citations:
         return GenResult(None, [], "abstained", notes=notes)
-    if status != "answered" or not answer.strip():
+    if status != "answered" or not answer.strip() or answer.strip().startswith(ABSTAIN_TOKEN) or CITE.search(answer):
         return error("INVALID_SCHEMA")
     if not citations:
         return error("CITATION_MISSING")
