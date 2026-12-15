@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rag_studio.app import create_app
+from rag_studio.application import jobs
 from rag_studio.domain.schemas import ErrorResponse
 from rag_studio.settings import Settings
 from rag_studio.storage.db import Project, UsageRecord
@@ -135,9 +136,10 @@ def test_sample_project(client: TestClient, app):
     assert p["is_sample"] is True
     assert len(app.state.files.list(p["id"], "sources/")) == 6
     ov = client.get(f"/api/v1/projects/{p['id']}/overview").json()["data"]
-    assert (
-        ov["source_count"] == 6 and ov["next_action"]["kind"] == "create_snapshot"
-    )  # 자료 다음은 스냅샷(STEP 07 개요)
+    assert ov["source_count"] == 6 and ov["next_action"]["kind"] == "review_sources"
+    jobs.run_pending(app.state.db, app.state.files)
+    ov = client.get(f"/api/v1/projects/{p['id']}/overview").json()["data"]
+    assert ov["source_count"] == 6 and ov["next_action"]["kind"] == "create_snapshot"
     assert ov["stages"][0] == {"key": "sources", "label": "자료", "status": "done", "detail": "6개"}
 
 
