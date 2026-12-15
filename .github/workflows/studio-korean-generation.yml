@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/studio_korean_generation_audit.py'
       - 'backend/src/rag_studio/runtime/generate.py'
+      - 'backend/src/rag_studio/runtime/focused_answer.py'
       - 'backend/src/rag_studio/runtime/structured_answer.py'
       - '.github/workflows/studio-korean-generation.yml'
   workflow_dispatch:
@@ -12,7 +13,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       PYTHONUTF8: "1"
       HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
