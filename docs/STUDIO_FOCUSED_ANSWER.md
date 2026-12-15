@@ -1,0 +1,2 @@
+# Focused short answer candidate
+The candidate ranks sentences using query term rarity, limits the context to six relevant sentences, asks the local model for a short source phrase and rejects missing or out-of-scope source spans. Existing grounded/structured arms remain unchanged on the paired Korean fixed-context cohort. Exact source occurrence is necessary, not sufficient for factual correctness. No default change, no paid API. Results must be measured before adoption.
