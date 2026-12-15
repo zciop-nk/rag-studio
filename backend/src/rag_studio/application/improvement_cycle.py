@@ -6,13 +6,13 @@ import copy
 import math
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from ..errors import DomainError, NotFoundError
 from ..runtime import improvement_guard
 from ..runtime import metrics as M
-from ..storage.models_data import EvaluationRow, Job, PipelineVersion
+from ..storage.models_data import EvaluationRow, Job, Pipeline, PipelineVersion
 from . import datasets, evaluations, experiments, final_test, jobs, learning, pipelines
 
 
@@ -372,3 +372,113 @@ def run_step(ctx: jobs.JobContext) -> None:
             _plan(s, root, state, current)
         else:
             _select(s, root, state, origin, current)
+
+
+def _review_conditions(state: dict[str, Any], origin: EvaluationRow, left: EvaluationRow, right: EvaluationRow) -> None:
+    """A separate frozen DEV pair, never the final test or the tuning questions."""
+    source = set(origin.preflight.get("question_hashes") or [])
+    review = set(left.preflight.get("question_hashes") or [])
+    candidate = set(right.preflight.get("question_hashes") or [])
+    if (
+        left.target != state["source_version"]
+        or right.target != state["recommended_version_id"]
+        or left.dataset_id == origin.dataset_id
+        or left.split != "dev"
+        or left.mode != "retrieve"
+        or left.snapshot_id != origin.snapshot_id
+        or left.k != origin.k
+        or left.metric_def_version != origin.metric_def_version
+        or set(left.metrics) != set(origin.metrics)
+        or evaluations.comparison_key(left) != evaluations.comparison_key(right)
+        or not left.preflight.get("case_input_sha256")
+        or not source
+        or not review
+        or review != candidate
+        or len(review) != len(left.case_ids)
+        or source.intersection(review)
+    ):
+        raise DomainError(
+            "CYCLE_REVIEW_MISMATCH", "새로운 DEV 문항과 동일 조건의 기준·후보 평가가 필요해요", status_code=409
+        )
+    for ev in (left, right):
+        conditions = ev.preflight.get("conditions") or {}
+        if any(conditions.get(key) for key in ("execution_cache", "execution_cache_persistent", "external")):
+            raise DomainError("CYCLE_REVIEW_MISMATCH", "캐시·외부 호출 없는 검색 평가가 필요해요", status_code=409)
+
+
+def _switch(s: Session, pid: str, expected: str, target: str) -> None:
+    pipeline = pipelines.get_pipeline(s, pid)
+    version = s.get(PipelineVersion, target)
+    if version is None or version.project_id != pid or version.pipeline_id != pipeline.id:
+        raise NotFoundError("버전")
+    changed = s.execute(
+        update(Pipeline)
+        .where(Pipeline.id == pipeline.id, Pipeline.active_version_id == expected)
+        .values(active_version_id=target)
+        .returning(Pipeline.id)
+    )
+    if changed.scalar_one_or_none() != pipeline.id:
+        raise DomainError("CONDITION_MISMATCH", "활성 버전이 변경됐어요. 다른 변경을 덮어쓰지 않아요", status_code=409)
+
+
+def adopt(s: Session, pid: str, root_id: str, baseline_id: str, candidate_id: str, confirmed: bool) -> dict[str, Any]:
+    final_test.lock(s)
+    root = _root(s, pid, root_id)
+    state = copy.deepcopy(root.params["cycle"])
+    if not confirmed:
+        raise DomainError("CONFIRM_REQUIRED", "평가 결과와 활성 버전 변경을 승인하세요", status_code=409)
+    if state["status"] != "completed" or not state["recommended_version_id"] or state.get("adoption"):
+        raise DomainError("CYCLE_ADOPT_BLOCKED", "완료된 신규 추천 후보만 한 번 적용할 수 있어요", status_code=409)
+    origin, winner = _check(s, pid, state)
+    if winner.target != state["recommended_version_id"]:
+        raise DomainError("CONDITION_MISMATCH", "추천 후보 평가가 일치하지 않아요", status_code=409)
+    left = evaluations.get_evaluation(s, pid, baseline_id)
+    right = evaluations.get_evaluation(s, pid, candidate_id)
+    _review_conditions(state, origin, left, right)
+    dataset = datasets.get_dataset(s, pid, left.dataset_id)
+    if not dataset.frozen or dataset.split_policy != "internal":
+        raise DomainError("CYCLE_REVIEW_MISMATCH", "잠긴 별도 내부 DEV 평가셋이 필요해요", status_code=409)
+    cases = [c for c in datasets.cases_of(s, dataset.id) if c.review_status == "reviewed" and c.split == "dev"]
+    if evaluations.case_digest(cases) != left.preflight["case_input_sha256"] or final_test.used_question_hashes(
+        s, pid, final_test.hashes(cases)
+    ):
+        raise DomainError("CYCLE_REVIEW_MISMATCH", "평가 문항 변경 또는 최종 test 재사용을 확인하세요", status_code=409)
+    gate = improvement_guard.compare(_values(s, left), _values(s, right), left.case_ids, left.metrics)
+    p95 = evaluations.summary(s, right)["latency_ms"]["p95"]
+    if not gate["passed"] or p95 is None or not math.isfinite(p95) or p95 > state["max_p95_ms"]:
+        raise DomainError("CYCLE_REVIEW_FAILED", "별도 DEV 회귀 또는 지연 기준을 통과하지 못했어요", status_code=409)
+    for ev in (left, right):
+        version = s.get(PipelineVersion, ev.target)
+        if version is None or version.config_hash != ev.config_hash:
+            raise DomainError("CONDITION_MISMATCH", "평가 버전이 일치하지 않아요", status_code=409)
+        index = pipelines.find_index(s, pid, ev.snapshot_id, version.offline_hash)
+        if index is None or index.id != ev.index_id:
+            raise DomainError("CONDITION_MISMATCH", "평가한 색인이 변경됐어요", status_code=409)
+    _switch(s, pid, state["source_version"], state["recommended_version_id"])
+    state["adoption"] = {
+        "status": "active",
+        "baseline_evaluation_id": left.id,
+        "candidate_evaluation_id": right.id,
+        "previous_version_id": state["source_version"],
+        "active_version_id": state["recommended_version_id"],
+        "p95_ms": p95,
+        "gate": gate,
+    }
+    _save(root, state)
+    return status(s, pid, root_id)
+
+
+def rollback(s: Session, pid: str, root_id: str, confirmed: bool) -> dict[str, Any]:
+    final_test.lock(s)
+    root = _root(s, pid, root_id)
+    state = copy.deepcopy(root.params["cycle"])
+    adoption = state.get("adoption") or {}
+    if not confirmed:
+        raise DomainError("CONFIRM_REQUIRED", "이전 버전 복원을 승인하세요", status_code=409)
+    if adoption.get("status") != "active":
+        raise DomainError("CYCLE_ROLLBACK_BLOCKED", "이 반복 개선으로 적용한 버전이 없어요", status_code=409)
+    _switch(s, pid, adoption["active_version_id"], adoption["previous_version_id"])
+    adoption["status"] = "rolled_back"
+    state["adoption"] = adoption
+    _save(root, state)
+    return status(s, pid, root_id)

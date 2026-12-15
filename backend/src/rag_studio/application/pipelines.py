@@ -25,8 +25,8 @@ from ..runtime.dense import Embedder, IndexMismatchError, get_embedder, index_fr
 from ..runtime.incremental import PassageReuse
 from ..runtime.nodes import REGISTRY, SpecError, validate_spec
 from ..storage.files import BlobFileStore, FileStore, StorageError
-from ..storage.models_data import Chunk, Document, IndexRow, Pipeline, PipelineVersion, Snapshot
-from . import jobs, model_library, snapshots
+from ..storage.models_data import Chunk, Document, ExperimentRow, IndexRow, Job, Pipeline, PipelineVersion, Snapshot
+from . import final_test, jobs, model_library, snapshots
 from .projects import get_project
 
 DEFAULT_NAME = "기본 파이프라인"
@@ -211,11 +211,27 @@ def freeze(s: Session, pid: str, pl: str, note: str | None) -> PipelineVersion:
     return v
 
 
+def require_manual_activation_allowed(s: Session, pid: str, version_id: str) -> None:
+    comparisons = s.scalars(select(Job).where(Job.project_id == pid, Job.kind == "learning.compare"))
+    for job in comparisons:
+        if version_id not in job.params.get("version_ids", []):
+            continue
+        exp = s.get(ExperimentRow, job.params.get("experiment_id"))
+        if exp is not None and exp.project_id == pid and exp.limits.get("cycle_root_id"):
+            raise DomainError(
+                "CYCLE_REVIEW_REQUIRED", "반복 개선 후보는 별도 검증과 승인으로만 적용하세요", status_code=409
+            )
+
+
 def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
+    final_test.lock(s)
     p = get_pipeline(s, pid, pl)
     v = s.get(PipelineVersion, version_id)
     if v is None or v.pipeline_id != p.id:
         raise NotFoundError("버전")
+    if p.active_version_id == v.id:
+        return p
+    require_manual_activation_allowed(s, pid, v.id)
     p.active_version_id = v.id
     return p
 

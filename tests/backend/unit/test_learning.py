@@ -519,3 +519,39 @@ def test_coverage_api_is_project_scoped(client: TestClient, app):
     assert response.json()["data"]["can_generate"] is False
     other = client.post("/api/v1/projects", json={"name": "coverage other"}).json()["data"]["id"]
     assert client.get(f"/api/v1/projects/{other}/datasets/{did}/coverage-plan").status_code == 404
+
+
+def test_independent_cycle_review_rejects_reused_questions_and_test():
+    from rag_studio.application import improvement_cycle
+    from rag_studio.errors import DomainError
+    from rag_studio.storage.models_data import EvaluationRow
+
+    def evaluation(target, dataset, question, split="dev"):
+        return EvaluationRow(
+            id=target + dataset,
+            target=target,
+            dataset_id=dataset,
+            split=split,
+            mode="retrieve",
+            snapshot_id="snap",
+            k=5,
+            metric_def_version="v1",
+            metrics=["recall"],
+            limits={},
+            case_ids=["case"],
+            preflight={"case_input_sha256": "digest", "question_hashes": [question]},
+        )
+
+    state = {"source_version": "base", "recommended_version_id": "best"}
+    origin = evaluation("base", "tuning", "old")
+    left = evaluation("base", "review", "new")
+    right = evaluation("best", "review", "new")
+    improvement_cycle._review_conditions(state, origin, left, right)
+    left.preflight = {**left.preflight, "question_hashes": ["old"]}
+    right.preflight = {**right.preflight, "question_hashes": ["old"]}
+    with pytest.raises(DomainError):
+        improvement_cycle._review_conditions(state, origin, left, right)
+    left = evaluation("base", "review", "new", "test")
+    right = evaluation("best", "review", "new", "test")
+    with pytest.raises(DomainError):
+        improvement_cycle._review_conditions(state, origin, left, right)
