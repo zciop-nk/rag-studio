@@ -56,7 +56,9 @@ def test_contrast_preserves_pixel_coordinate_space(monkeypatch):
     def run(path):
         with Image.open(path) as image:
             assert image.size == (100, 60)
-            assert image.getpixel((0, 0))[0] == image.getpixel((0, 0))[1]
+            pixel = image.getpixel((0, 0))
+            assert isinstance(pixel, tuple)
+            assert pixel[0] == pixel[1]
         return [{"text": "손글씨", "score": 0.8, "polygon": [[1, 2], [40, 2], [40, 20], [1, 20]]}], {}
 
     monkeypatch.setattr(paddle_ocr, "_run", run)
