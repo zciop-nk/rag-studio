@@ -110,7 +110,9 @@ def reparse(s: Session, pid: str, doc_id: str, options: dict[str, Any]) -> str:
     ):
         if rev.id in j.params.get("revision_ids", []):
             raise DomainError("SOURCE_BUSY", "자료 처리 중이에요. 완료 또는 취소 후 다시 읽으세요", status_code=409)
-    if s.info.get("remote") and (options.get("image_engine") == "paddle" or options.get("ocr_profile") == "ko-paddle"):
+    if s.info.get("remote") and (
+        options.get("image_engine") in ("paddle", "paddle-contrast") or options.get("ocr_profile") == "ko-paddle"
+    ):
         raise DomainError("LOCAL_ONLY", "PaddleOCR은 로컬 모드에서만 지원해요", status_code=409)
     allowed = {"csv_header", "ocr", "ocr_profile", "image_psm", "image_engine"}
     seq = (s.scalar(select(func.max(DocumentRevision.seq)).where(DocumentRevision.document_id == doc.id)) or 0) + 1
