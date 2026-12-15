@@ -12,7 +12,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
       PYTHONUTF8: "1"
@@ -24,6 +24,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --locked
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng
       - run: |
           uv venv --python 3.12 "$RUNNER_TEMP/clip"
           uv pip install --python "$RUNNER_TEMP/clip/bin/python" torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
@@ -32,8 +33,9 @@ jobs:
           uv run --no-sync python -c 'import os; from huggingface_hub import snapshot_download; snapshot_download("openai/clip-vit-base-patch32", revision="bf8895cff1da285aa497db31204d14464adcaa7c", local_dir=os.path.join(os.environ["RUNNER_TEMP"],"clip-model"), allow_patterns=["*.json","*.txt","*.safetensors"], token=False)'
           echo "RS_CLIP_MODEL_DIR=$RUNNER_TEMP/clip-model" >> "$GITHUB_ENV"
       - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_clip_audit.py --out dist/clip-audit.json
+      - run: uv run --locked --with pyarrow==19.0.1 python scripts/studio_clip_audit.py --fusion --out dist/clip-fusion-audit.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: clip-audit
-          path: dist/clip-audit.json
+          path: dist/clip*-audit.json
