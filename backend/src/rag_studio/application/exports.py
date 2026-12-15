@@ -26,12 +26,12 @@ from sqlalchemy.orm import Session
 from .. import secret_patterns
 from ..domain.schemas import PipelineSpec
 from ..errors import DomainError, NotFoundError
-from ..runtime import answer_evidence, artifacts, engine, generate
+from ..runtime import answer_evidence, artifacts, engine, generate, portable_llm
 from ..runtime.cross_encoder import CrossEncoder
 from ..runtime.nodes import params_of
 from ..storage.files import FileStore, LocalFileStore
 from ..storage.models_data import Chunk, EvalCaseRow, ExportRow, IndexRow, PipelineVersion, Snapshot
-from . import final_test, jobs, pipelines
+from . import budget, final_test, jobs, pipelines
 from .projects import get_project
 
 PKG_ROOT = Path(__file__).resolve().parents[1]  # backend/src/rag_studio
@@ -127,7 +127,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
                 {"code": "INDEX_REQUIRED", "message": "이 버전에 맞는 색인이 없어요 — Builder에서 색인을 만드세요"}
             )
     online = [n for n in spec.nodes if n.id in spec.lanes.online]
-    text_nodes = [n.id for n in online if n.type.startswith(NEEDS_TEXT)]
+    text_nodes = [n.id for n in spec.nodes if n.type.startswith(NEEDS_TEXT) or n.type == "index.graph"]
     answer_nodes = [n.id for n in online if n.type.startswith("answer.")]
     cross = any(n.type == "rerank.cross" for n in online)
     cross_meta = pipelines.cross_export_metadata() if cross else None
@@ -167,10 +167,33 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
     checks.append(
         {"key": "secrets", "status": "ok", "message": "API 키는 넣지 않아요 — 생성 후 비밀값 패턴을 검사해요"}
     )
+    local_requested = body.get("enable_local_answer") is True
+    local_node = next((n for n in online if n.type == "answer.llm"), None)
+    if local_requested:
+        local_ok = False
+        if local_node is not None:
+            p: Any = params_of(spec, local_node.id)
+            try:
+                provider = budget.provider(s, p.provider_id)
+                local_ok = (
+                    provider.kind == "ollama"
+                    and provider.base_url == portable_llm.BASE_URL
+                    and portable_llm.model_allowed(p.model)
+                )
+            except DomainError:
+                pass
+        if not local_ok or policy != "include_text" or body.get("confirm_include_text") is not True:
+            blockers.append(
+                {"code": "LOCAL_ANSWER_REQUIRED", "message": "원문 동의와 지원되는 로컬 Ollama Qwen 구성이 필요해요"}
+            )
+        else:
+            checks.append(
+                {"key": "answer", "status": "warn", "message": "로컬 LLM 답변 · 인용 계약 검사 (문자열 동등성 아님)"}
+            )
     extractive = any(n.type == "answer.extractive" for n in online) and policy == "include_text"
     if extractive:
         checks.append({"key": "answer", "status": "ok", "message": "추출형 /answer 지원 · 답변·인용 ID까지 검증해요"})
-    elif answer_nodes:
+    elif answer_nodes and not local_requested:
         checks.append(
             {
                 "key": "answer",
@@ -238,6 +261,7 @@ def preview(s: Session, pid: str, body: dict[str, Any]) -> dict[str, Any]:
             "snapshot_id": snap.id if snap else None,
             "index_id": row.id if row else None,
             "data_policy": policy,
+            "enable_local_answer": local_requested,
         },
         "name": slug(str(body.get("name") or f"rag-v{v.seq}")),
         "checks": checks,
@@ -267,7 +291,11 @@ def create(s: Session, files: FileStore | None, pid: str, body: dict[str, Any]) 
         version_id=c["version_id"],
         snapshot_id=c["snapshot_id"],
         index_id=c["index_id"],
-        options={"data_policy": c["data_policy"], "consented": bool(body.get("confirm_include_text"))},
+        options={
+            "data_policy": c["data_policy"],
+            "consented": bool(body.get("confirm_include_text")),
+            "enable_local_answer": c["enable_local_answer"],
+        },
         status="queued",
         checks=pv["checks"],
         verification={"status": "not_run", "steps": []},
@@ -363,6 +391,12 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         art.corpus = {k: engine.ChunkRecord(r.id, "", r.meta) for k, r in art.corpus.items()}
     answer_node = next((n for n in spec.nodes if n.type == "answer.extractive" and n.id in spec.lanes.online), None)
     answer_enabled = bool(answer_node and include_text and x.options.get("consented"))
+    local_node = next((n for n in spec.nodes if n.type == "answer.llm" and n.id in spec.lanes.online), None)
+    local_enabled = bool(
+        local_node and include_text and x.options.get("consented") and x.options.get("enable_local_answer")
+    )
+    if x.options.get("enable_local_answer") and not local_enabled:
+        raise ValueError("local answer consent or node unavailable")
     fixtures = []
     for q in _fixture_questions(s, x.project_id):
         cands, _st, notes = engine.run_online(
@@ -373,12 +407,23 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
             p: Any = params_of(spec, answer_node.id)
             rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q)
             evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
-            result = generate.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+            result = generate.extractive(
+                rewritten,
+                evidence,
+                p.max_sentences,
+                p.min_overlap,
+                deduplicate=p.deduplicate,
+                rare_terms=p.rare_terms,
+            )
             fixture["answer_result"] = {
                 "answer": result.answer,
                 "answer_status": result.status,
                 "citations": result.citations,
             }
+        if local_enabled and local_node is not None:
+            local_params: Any = params_of(spec, local_node.id)
+            evidence = answer_evidence.collect(cands, art, notes, local_params.evidence_k)
+            fixture["local_answer_evidence"] = [item.chunk_id for item in evidence]
         fixtures.append(fixture)
     _write(
         root,
@@ -401,7 +446,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
     _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
-    readme = _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled)
+    readme = _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled, local_enabled)
     _write(root, "README.md", readme.encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
@@ -426,7 +471,7 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
         "files": hashes,
         "cross_model": cross_meta,
         "fixture_questions": len(fixtures),
-        "answer_capability": "extractive" if answer_enabled else "none",
+        "answer_capability": "local_llm" if local_enabled else "extractive" if answer_enabled else "none",
     }
     _write(root, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
     return manifest
@@ -594,12 +639,18 @@ def _readme(
     include_text: bool,
     cross: bool = False,
     answer_enabled: bool = False,
+    local_enabled: bool = False,
 ) -> str:
     answer_note = (
         "추출형 답변: POST /answer (question, history). 답변·기권·인용 청크 ID 검증. 외부 API 호출 없음."
         if answer_enabled
         else "이 패키지는 검색 전용이며 /answer는 지원하지 않아요."
     )
+    if local_enabled:
+        answer_note = (
+            "로컬 LLM: POST /answer. 같은 컴퓨터의 127.0.0.1:11434에 모델을 설치해야 해요. "
+            "Docker 내부에서 호스트 Ollama 연결은 지원하지 않아요. 인용 계약 검증은 정답률 보장이 아니에요."
+        )
     return f"""# {title}
 
 RAG Studio에서 평가한 구성(v{seq}, 구성 해시 `{config_hash[:16]}`)을 RAG Studio 없이 실행하는 검색 서버예요.
@@ -640,5 +691,5 @@ Docker: `docker build -t {x.name.lower()} .` 후 `docker run -p 8000:8000 {x.nam
 - Cross-Encoder 모델 파일은 배포하지 않아요. 필요한 구성은 prepare_models.py로
   원본 고정 리비전을 내려받고 파일 해시를 확인하세요.
 - {answer_note}
-- LLM 생성, 유료 API, 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요.
+- 유료 API 및 원문 문자 좌표의 독립 인용 반환은 지원하지 않아요.
 """

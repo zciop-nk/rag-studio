@@ -13,7 +13,8 @@
       "param.retrieve.sparse.k",
       "param.retrieve.corrective.k",
       "param.retrieve.graph.k",
-      "param.retrieve.temporal.k"
+      "param.retrieve.temporal.k",
+      "param.retrieve.graph_indexed.k"
     ],
     "term": "후보 수 (Top-K)",
     "short": "검색이 다음 단계로 넘기는 후보 문단 수",
@@ -961,7 +962,27 @@
       "node.retrieve.graph",
       "param.retrieve.graph.seed_k",
       "param.retrieve.graph.max_depth",
-      "param.retrieve.graph.additions"
+      "param.retrieve.graph.additions",
+      "param.retrieve.graph.metadata_titles",
+      "node.index.graph",
+      "node.retrieve.graph_indexed",
+      "param.index.graph.metadata_titles",
+      "param.retrieve.graph_indexed.seed_k",
+      "param.retrieve.graph_indexed.max_depth",
+      "param.retrieve.graph_indexed.additions"
+    ]
+  },
+  "rare_answer_terms": {
+    "term": "희귀 핵심어 우선",
+    "short": "근거 문장에 드물게 등장하는 질문 단어를 더 중요하게 비교해요. 실험 기능이에요.",
+    "analogy": "흔한 단어보다 제품 번호나 사람 이름에 더 주목하기",
+    "when_to_change": "정답 근거는 있지만 관련 없는 원문 문장이 선택될 때, 동일 DEV에서 기존 방식과 비교하세요.",
+    "related": [
+      "extractive_answer",
+      "min_overlap"
+    ],
+    "aliases": [
+      "param.answer.extractive.rare_terms"
     ]
   }
 }

@@ -15,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from rag_studio.domain.schemas import PipelineSpec
-from rag_studio.runtime import answer_evidence, artifacts, engine, generate
+from rag_studio.runtime import answer_evidence, artifacts, engine, generate, portable_llm
 from rag_studio.runtime.cross_encoder import CrossEncoder, installed_cross, load_cross
 from rag_studio.runtime.dense import Embedder, get_embedder
 from rag_studio.runtime.nodes import params_of
@@ -92,16 +92,30 @@ def query(q: Query) -> dict[str, Any]:
 @app.post("/answer")
 def answer(q: Query) -> dict[str, Any]:
     spec, art, manifest = _load()
-    if manifest.get("answer_capability") != "extractive" or manifest.get("data_policy") != "include_text":
-        raise HTTPException(status_code=409, detail="Extractive answer requires an explicitly consented text export")
-    node = next((n for n in spec.nodes if n.type == "answer.extractive" and n.id in spec.lanes.online), None)
+    capability = manifest.get("answer_capability")
+    if capability not in ("extractive", "local_llm") or manifest.get("data_policy") != "include_text":
+        raise HTTPException(status_code=409, detail="Answer requires an explicitly consented text export")
+    kind = "answer.llm" if capability == "local_llm" else "answer.extractive"
+    node = next((n for n in spec.nodes if n.type == kind and n.id in spec.lanes.online), None)
     if node is None:
         raise HTTPException(status_code=409, detail="Extractive answer node unavailable")
     cands, _, notes = engine.run_online(spec, art, q.question, _embedder, history=q.history, cross_encoder=_cross)
     p: Any = params_of(spec, node.id)
     rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), q.question)
     evidence = answer_evidence.collect(cands, art, notes, p.evidence_k)
-    result = generate.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+    if capability == "local_llm":
+        result = portable_llm.answer(rewritten, evidence, p)
+        if result.status == "error":
+            raise HTTPException(status_code=503, detail=(result.error or {}).get("code", "LOCAL_MODEL_FAILED"))
+    else:
+        result = generate.extractive(
+            rewritten,
+            evidence,
+            p.max_sentences,
+            p.min_overlap,
+            deduplicate=p.deduplicate,
+            rare_terms=p.rare_terms,
+        )
     if generate.verify_citations(result.citations, [item.chunk_id for item in evidence]):
         raise HTTPException(status_code=500, detail="Invalid citation")
     return {"answer": result.answer, "answer_status": result.status, "citations": result.citations}

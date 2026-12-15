@@ -96,10 +96,12 @@ def chat(
     max_tokens: int = 512,
     temperature: float = 0.0,
     transport: httpx.BaseTransport | None = None,
+    *,
+    trust_env: bool = True,
 ) -> LLMReply:
     base = cfg.base_url.rstrip("/")
     try:
-        with httpx.Client(timeout=cfg.timeout, transport=transport, follow_redirects=False) as c:
+        with httpx.Client(timeout=cfg.timeout, transport=transport, follow_redirects=False, trust_env=trust_env) as c:
             if cfg.kind == "ollama":
                 r = c.post(
                     f"{base}/api/chat",

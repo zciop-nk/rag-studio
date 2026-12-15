@@ -30,14 +30,14 @@ from ..domain.schemas import (
     TokenUsage,
 )
 from ..errors import DomainError, NotFoundError
-from ..runtime import answer_evidence, engine, filters, llm
+from ..runtime import answer_evidence, engine, filters, llm, semantic_graph
 from ..runtime import generate as gen
 from ..runtime.dense import IndexMismatchError
 from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import SpecError, params_of, validate_spec
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Pipeline, PipelineVersion, RunRow
-from . import budget, jobs, pipelines
+from . import budget, jobs, pipelines, semantic_graphs
 from .pipelines import find_index, get_pipeline, load_artifacts, parse_spec, resolve_snapshot
 
 TRANSPORT: httpx.BaseTransport | None = None  # 테스트에서 제공자 HTTP 응답을 재현할 때만 바꾼다
@@ -131,6 +131,7 @@ def run_query(
     deadline: float | None = None,
     history: list[str] | None = None,
     execution_cache: ExecutionCache | None = None,
+    use_reviewed_graph: bool = False,
 ) -> dict[str, Any]:
     llm.check_deadline(deadline)
     question = question.strip()
@@ -179,6 +180,39 @@ def run_query(
         raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
 
     rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), question)
+    if use_reviewed_graph:
+        if kind != "query" or s.info.get("remote"):
+            raise DomainError("GRAPH_LOCAL_ONLY", "검토 그래프는 로컬 직접 질의 전용이에요", status_code=422)
+        if any(n.type == "filter.meta" or "temporal" in n.type for n in spec.nodes):
+            raise DomainError(
+                "GRAPH_FILTER_CONFLICT", "필터·시간 조건이 있는 구성은 그래프 결합을 지원하지 않아요", status_code=422
+            )
+        g0 = time.perf_counter()
+        graph = semantic_graphs.read(s, files, pid, snap.id)
+        relations = semantic_graph.reviewed_expansion(graph, rewritten, set(art.corpus))
+        ranked = semantic_graph.fuse_reviewed([c.chunk_id for c in cands], relations, min(100, max(5, len(cands))))
+        if ranked:
+            cands = [
+                Candidate(chunk_id=cid, rank=i, score=score, score_type=ScoreType.RRF)
+                for i, (cid, score) in enumerate(ranked, 1)
+            ]
+            stages.append(
+                Stage(
+                    name="reviewed_graph:rrf",
+                    latency_ms=round((time.perf_counter() - g0) * 1000, 3),
+                    candidates=cands,
+                )
+            )
+        notes.append(
+            {
+                "kind": "reviewed_graph",
+                "experimental": True,
+                "graph_model_digest": graph.get("model_digest"),
+                "relations": relations,
+                "matched": len(relations),
+                "baseline_preserved": not bool(ranked),
+            }
+        )
     answer_node = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
     answer: str | None = None
     ans_status: AnswerStatus | None = None
@@ -203,14 +237,29 @@ def run_query(
                         p.max_sentences,
                         p.min_overlap,
                         p.deduplicate,
+                        p.rare_terms,
                     ],
                     lambda: asdict(
-                        gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+                        gen.extractive(
+                            rewritten,
+                            evidence,
+                            p.max_sentences,
+                            p.min_overlap,
+                            deduplicate=p.deduplicate,
+                            rare_terms=p.rare_terms,
+                        )
                     ),
                 )
                 res = gen.GenResult(**cached)
             else:
-                res = gen.extractive(rewritten, evidence, p.max_sentences, p.min_overlap, deduplicate=p.deduplicate)
+                res = gen.extractive(
+                    rewritten,
+                    evidence,
+                    p.max_sentences,
+                    p.min_overlap,
+                    deduplicate=p.deduplicate,
+                    rare_terms=p.rare_terms,
+                )
         else:
             prov = budget.provider(s, p.provider_id)
             msgs = gen.build_messages(rewritten, evidence, p.prompt_profile)
@@ -344,6 +393,7 @@ def run_query(
         for i, cid in enumerate(cites, 1)
         if cid in locs
     ]
+    _graph_source_locations(s, pid, snap.revision_ids, notes)
     run_id = jobs.new_id("run")
     status = RunStatus.PARTIAL if ans_status == AnswerStatus.ERROR else RunStatus.SUCCEEDED
     run = Run(
@@ -397,6 +447,46 @@ def run_query(
         )
     )
     return {"run": payload, **extra}
+
+
+def _graph_source_locations(s: Session, pid: str, revision_ids: list[str], notes: list[dict[str, Any]]) -> None:
+    """Enrich graph paths using only project/snapshot-scoped persisted chunk coordinates."""
+    edges = [
+        edge
+        for note in notes
+        if note.get("kind") == "evidence_graph"
+        for path in note.get("paths", [])
+        for edge in path.get("edges", [])
+    ]
+    if not edges:
+        return
+    ids = {edge[key] for edge in edges for key in ("source", "target")}
+    rows = {
+        c.id: c
+        for c in s.scalars(
+            select(Chunk).where(Chunk.project_id == pid, Chunk.revision_id.in_(revision_ids), Chunk.id.in_(ids))
+        )
+    }
+    for edge in edges:
+        source, target = rows.get(edge["source"]), rows.get(edge["target"])
+        if source is not None:
+            start, end = edge["start"], edge["end"]
+            if 0 <= start < end <= len(source.text) and source.text[start:end] == edge["text"]:
+                edge["source_locator"] = Locator(
+                    document_id=source.document_id,
+                    revision_id=source.revision_id,
+                    page=source.page,
+                    char_start=source.char_start + start,
+                    char_end=source.char_start + end,
+                ).model_dump(mode="json")
+        if target is not None:
+            edge["target_locator"] = Locator(
+                document_id=target.document_id,
+                revision_id=target.revision_id,
+                page=target.page,
+                char_start=target.char_start,
+                char_end=target.char_end,
+            ).model_dump(mode="json")
 
 
 def get_run(s: Session, pid: str, run_id: str) -> dict[str, Any]:

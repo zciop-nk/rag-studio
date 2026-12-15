@@ -53,6 +53,7 @@ def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> d
             mode=mode,
             confirm_cost=body.get("confirm_cost") is True,
             history=_history(body),
+            use_reviewed_graph=body.get("use_reviewed_graph") is True,
         )
     }
 

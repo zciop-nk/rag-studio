@@ -1,0 +1,102 @@
+"""Paired actual Korean OCR audit using the existing pinned public source manifest."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import time
+from pathlib import Path
+
+from PIL import Image, ImageOps
+from studio_public_ocr_audit import REPO, REVISION, download
+
+from rag_studio.adapters.parsers import ParseError, parse
+from rag_studio.runtime.ocr_metrics import evaluate
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    rows = [json.loads(line) for line in download("manifest.jsonl", args.cache).read_text().splitlines() if line]
+    groups = {
+        "printed": [r for r in rows if r["slice"] == "gwanbo_table" and r["truth"].get("type") == "page_text"],
+        "handwritten_unknown": [
+            r
+            for r in rows
+            if r["truth"].get("type") == "page_text"
+            and any(key in r["slice"].casefold() for key in ("handwritten", "handwriting", "손글씨"))
+        ],
+    }
+    samples = {"tesseract": [], "paddle": []}
+    details = []
+    for group, eligible in groups.items():
+        selected = sorted(eligible, key=lambda r: hashlib.sha256(("rs-paddle-v1:" + r["id"]).encode()).hexdigest())[:3]
+        if len(selected) != 3:
+            raise ValueError("insufficient fixed samples")
+        for row in selected:
+            image = download(row["image"], args.cache)
+            truth = download(row["truth"]["text"], args.cache).read_text(encoding="utf-8")
+            if not truth.strip() or len(truth) > 10000:
+                raise ValueError("invalid reference length")
+            output = io.BytesIO()
+            with Image.open(image) as source:
+                ImageOps.exif_transpose(source).convert("RGB").save(output, format="PNG")
+            for name, opts in (
+                ("tesseract", {"image_psm": 11 if group == "printed" else 6}),
+                ("paddle", {"image_engine": "paddle"}),
+            ):
+                start = time.perf_counter()
+                error = None
+                model_hashes = None
+                try:
+                    result = parse("png", output.getvalue(), opts)
+                    prediction = result.text
+                    for block in result.blocks:
+                        assert result.text[block.char_start : block.char_end] == block.text
+                        x0, y0, x1, y1 = block.meta["bbox_px"]
+                        width, height = block.meta["image_size"]
+                        assert 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height
+                        model_hashes = block.meta.get("model_sha256")
+                except ParseError as exc:
+                    prediction, error = "", exc.code
+                samples[name].append({"id": row["id"], "group": group, "reference": truth, "prediction": prediction})
+                details.append(
+                    {
+                        "id": row["id"],
+                        "group": group,
+                        "engine": name,
+                        "error": error,
+                        "ms": (time.perf_counter() - start) * 1000,
+                        "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
+                        "model_sha256": model_hashes,
+                    }
+                )
+            if group == "printed":
+                pdf = io.BytesIO()
+                with Image.open(image) as source:
+                    source.convert("RGB").save(pdf, format="PDF", resolution=150)
+                result = parse("pdf", pdf.getvalue(), {"ocr": True, "ocr_profile": "ko-paddle"})
+                assert result.page_count == 1 and result.blocks
+                assert all(
+                    block.page == 1 and block.meta["coordinate_space"] == "rendered-pdf-page" for block in result.blocks
+                )
+    report = {
+        "dataset": REPO,
+        "revision": REVISION,
+        "metrics": {k: evaluate(v) for k, v in samples.items()},
+        "details": details,
+        "automatic_promotion": False,
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False))
+    if any(row["error"] for row in details):
+        raise RuntimeError("OCR failure recorded")
+
+
+if __name__ == "__main__":
+    main()

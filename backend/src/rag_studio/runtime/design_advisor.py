@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 TASKS: dict[str, dict[str, Any]] = {
@@ -92,6 +93,25 @@ def adapt(result: dict[str, Any], purpose: str, task: str, priority: str) -> dic
         add_query("expand", "query.expand", {"method": "keywords", "max_queries": 2})
         hypothesis["reasons"].append("질의 확장 가설을 비교하되 실제 의미 검색은 모델 준비 후 별도 평가")
         hypothesis["tradeoffs"].append("BM25+TF-IDF이며 Dense 또는 Cross-Encoder가 아님")
+    if selected == "complex" and result["stats"].get("reference_signal_chunks", 0) and result["stats"]["documents"] > 1:
+        # Compare a graph-only intervention without hiding its added evidence behind a reranker.
+        base = copy.deepcopy(result["candidates"][0]["spec"])
+        retrieve = next(node for node in base["nodes"] if node["type"] == "retrieve.bm25")
+        retrieve["type"] = "retrieve.graph"
+        retrieve["params"].update(seed_k=2, max_depth=2, additions=1)
+        hypothesis["spec"] = base
+        hypothesis["reasons"] = ["자료에 명시 참조가 있어 원문 관계 검색을 별도 후보로 비교"]
+        hypothesis["tradeoffs"] = ["제목·참조 기반 관계만 지원하며 기존 순위 또는 정답률 향상은 미검증"]
+    if selected == "semantic" and result["stats"].get("dense_ready") and result["profile"] != "low":
+        base = copy.deepcopy(result["candidates"][1]["spec"])
+        for node in base["nodes"]:
+            if node["type"] == "index.sparse":
+                node.update(type="index.dense", params={"embedder": "onnx.e5_small_q8"})
+            elif node["type"] == "retrieve.sparse":
+                node["type"] = "retrieve.dense"
+        hypothesis["spec"] = base
+        hypothesis["reasons"] = ["설치된 E5 모델의 실제 의미 검색과 BM25를 RRF로 결합해 비교"]
+        hypothesis["tradeoffs"] = ["로컬 임베딩 모델 설치 상태·색인 시간·메모리·검색 품질을 확인해야 함"]
     if selected == "technical":
         nodes.append({"id": "parent", "type": "expand.parent", "params": {"window": 1}})
         spec["edges"].append(["rerank", "parent"])
@@ -102,8 +122,14 @@ def adapt(result: dict[str, Any], purpose: str, task: str, priority: str) -> dic
         result["recommended"] = "fast"
     elif priority == "quality" or selected != "general":
         result["recommended"] = "quality"
+    if (
+        any(node["type"] in ("retrieve.graph", "retrieve.dense") for node in hypothesis["spec"]["nodes"])
+        and priority != "quality"
+        and result["recommended"] == "quality"
+    ):
+        result["recommended"] = "balanced"
     hypothesis["label"] = "목적별 검증 가설"
-    result["rule_version"] = "2.0"
+    result["rule_version"] = "2.1"
     result["design"] = {
         "purpose": purpose,
         "task": selected,

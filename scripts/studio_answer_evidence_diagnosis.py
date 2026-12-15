@@ -19,9 +19,11 @@ from rag_studio.settings import Settings
 from rag_studio.storage.migrate import upgrade
 
 
-def run(cache: Path) -> dict[str, Any]:
+def run(cache: Path, offset: int = 16) -> dict[str, Any]:
     rows, digest = read_rows(cache)
-    corpus, cases = inputs(rows[16:32])
+    if offset not in (16, 32, 80):
+        raise ValueError("invalid fixed cohort")
+    corpus, cases = inputs(rows[offset : offset + 16])
     with tempfile.TemporaryDirectory(prefix="rs-public-cycle-") as temp:
         root = Path(temp)
         url = f"sqlite:///{(root / 'app.db').as_posix()}"
@@ -132,7 +134,8 @@ def run(cache: Path) -> dict[str, Any]:
                 assert a["values"]["recall"] == b["values"]["recall"]
             assert before["generation_evidence"]["measured"] == len(cases)
             assert after["generation_evidence"]["measured"] == len(cases)
-            assert before["generation_evidence"]["generation_input_incomplete"] > 0
+            if offset == 16:
+                assert before["generation_evidence"]["generation_input_incomplete"] > 0
             assert after["generation_evidence"]["generation_input_incomplete"] == 0
             metric_ids = list(before["metrics"])
             gate = improvement_guard.compare(
@@ -152,9 +155,19 @@ def run(cache: Path) -> dict[str, Any]:
             concise_gate = improvement_guard.compare(
                 {k: v["values"] for k, v in old.items()}, concise_values, list(old), metric_ids
             )
+            next(n for n in raw["nodes"] if n["id"] == "ans")["params"]["rare_terms"] = True
+            data("PUT", base + "/pipelines/default/draft", json=raw)
+            vid4 = data("POST", base + "/pipelines/default/versions", json={})["id"]
+            weighted, weighted_rows, _ = evaluate(vid4)
+            weighted_values = {x["case_id"]: x["values"] for x in weighted_rows}
+            assert weighted["generation_evidence"] == concise["generation_evidence"]
+            assert all(weighted_values[k]["recall"] == concise_values[k]["recall"] for k in concise_values)
+            weighted_gate = improvement_guard.compare(concise_values, weighted_values, list(old), metric_ids)
             preview = client.get(f"/api/v1{base}/evaluations/{eid}/improvement", params={"strategy": "auto"})
             result = {
                 "dataset_sha256": digest,
+                "offset": offset,
+                "sample_ids": list(cases),
                 "documents": len(corpus),
                 "questions": len(cases),
                 "before": before["generation_evidence"],
@@ -164,6 +177,8 @@ def run(cache: Path) -> dict[str, Any]:
                 "input_count_gate": gate,
                 "concise_metrics": concise["metrics"],
                 "concise_vs_original_gate": concise_gate,
+                "weighted_metrics": weighted["metrics"],
+                "weighted_vs_concise_gate": weighted_gate,
                 "auto_plan_status": preview.status_code,
                 "auto_plan": preview.json(),
                 "automatic_promotion": False,
@@ -176,8 +191,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--offset", type=int, default=16, choices=(16, 32, 80))
     args = parser.parse_args()
-    result = run(args.cache)
+    result = run(args.cache, args.offset)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, result)
     print(json.dumps({k: v for k, v in result.items() if k != "auto_plan"}), flush=True)

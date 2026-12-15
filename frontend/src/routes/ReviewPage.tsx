@@ -46,6 +46,11 @@ export function ReviewPage() {
   });
   const items = useMemo(() => (chunks.data?.items ?? []).filter((c) => c.revision_id === revId), [chunks.data, revId]);
   const sel = items.find((c) => c.id === selected) ?? null;
+  const [dismissedRange, setDismissedRange] = useState("");
+  const rangeKey = `${doc}:${revId}:${params.get("start")}:${params.get("end")}`;
+  const start = Number(params.get("start") ?? -1), end = Number(params.get("end") ?? -1);
+  const linkedRange = dismissedRange !== rangeKey && Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start ? {char_start:start,char_end:end} : null;
+  const linkedVisible = !!linkedRange && (blocks.data?.blocks ?? []).some(b => b.locator.char_start < end && b.locator.char_end > start);
 
   // 키보드로 청크 이동(↑/↓)
   useEffect(() => {
@@ -55,11 +60,12 @@ export function ReviewPage() {
       e.preventDefault();
       const i = items.findIndex((c) => c.id === selected);
       const next = e.key === "ArrowDown" ? Math.min(i + 1, items.length - 1) : Math.max(i - 1, 0);
+      setDismissedRange(rangeKey);
       setSelected(items[next].id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, selected]);
+  }, [items, selected, rangeKey]);
 
   useEffect(() => {
     if (selected) document.getElementById(`chunk-${selected}`)?.scrollIntoView({ block: "nearest" });
@@ -74,6 +80,7 @@ export function ReviewPage() {
     next.set("page", String(n));
     setParams(next);
     setSelected(null);
+    setDismissedRange(rangeKey);
   };
 
   return (
@@ -116,6 +123,7 @@ export function ReviewPage() {
       {isImage && <Notice tone="warn">이미지에서 인식된 글자는 검증되지 않았어요. 픽셀 위치는 이미지 표시 방향 기준이며 인식 정확도를 보장하지 않아요.</Notice>}
       {rev.parse_status === "needs_ocr" && <Notice tone="warn">텍스트 층이 없는 쪽이 있어요 — 자료 화면에서 ‘OCR로 다시 읽기’를 실행하세요.</Notice>}
 
+      {linkedRange && <Notice tone={linkedVisible ? undefined : "warn"}>{linkedVisible ? `연결된 근거 위치 ${start}–${end}자` : "이 쪽에서 연결된 원문 범위를 확인할 수 없어요."}</Notice>}
       <div className="split">
         <section className="split__source card" aria-label="원문">
           {view === "original" ? (
@@ -135,9 +143,9 @@ export function ReviewPage() {
           ) : (
             <div className="source-text">
               {blocks.data!.blocks.map((b) => (
-                <SourceBlock key={b.locator.char_start} block={b} hl={sel?.locator ?? null} onPick={(pos) => {
+                <SourceBlock key={b.locator.char_start} block={b} hl={linkedVisible ? linkedRange : sel?.locator ?? null} onPick={(pos) => {
                   const hit = items.find((c) => c.locator.char_start <= pos && pos < c.locator.char_end);
-                  if (hit) setSelected(hit.id);
+                  if (hit) { setDismissedRange(rangeKey); setSelected(hit.id); }
                 }} />
               ))}
             </div>
@@ -154,7 +162,7 @@ export function ReviewPage() {
               <ol className="chunk-list" ref={listRef}>
                 {items.map((c) => (
                   <li key={c.id} id={`chunk-${c.id}`}>
-                    <button type="button" className={`chunk ${c.id === selected ? "is-selected" : ""}`} aria-pressed={c.id === selected} onClick={() => setSelected(c.id)}>
+                    <button type="button" className={`chunk ${c.id === selected ? "is-selected" : ""}`} aria-pressed={c.id === selected} onClick={() => { setDismissedRange(rangeKey); setSelected(c.id); }}>
                       <span className="chunk__head">
                         <Badge>#{c.seq + 1}</Badge>
                         <span className="muted">
@@ -201,19 +209,25 @@ function SourceBlock({ block, hl, onPick }: { block: Block; hl: { char_start: nu
   const a = hl ? Math.max(hl.char_start, s) : 0;
   const b = hl ? Math.min(hl.char_end, e) : 0;
   const overlap = hl !== null && a < b;
+  // Server offsets count Unicode code points rather than UTF-16 code units.
+  const points = Array.from(block.text);
+  const slice = (from: number, to?: number) => points.slice(from, to).join("");
   const cls = `source-block source-block--${block.kind}`;
   const click = (ev: React.MouseEvent<HTMLParagraphElement>) => {
     const sel = window.getSelection();
-    const offset = sel && sel.anchorNode && ev.currentTarget.contains(sel.anchorNode) ? sel.anchorOffset : 0;
-    onPick(s + offset);
+    if (!sel?.anchorNode || !ev.currentTarget.contains(sel.anchorNode)) { onPick(s); return; }
+    const range = document.createRange();
+    range.setStart(ev.currentTarget, 0);
+    range.setEnd(sel.anchorNode, sel.anchorOffset);
+    onPick(s + Math.min(points.length, Array.from(range.toString()).length));
   };
   return (
     <p className={cls} onClick={click} data-start={s}>
       {overlap ? (
         <>
-          {block.text.slice(0, a - s)}
-          <mark className="evidence">{block.text.slice(a - s, b - s)}</mark>
-          {block.text.slice(b - s)}
+          {slice(0, a - s)}
+          <mark className="evidence">{slice(a - s, b - s)}</mark>
+          {slice(b - s)}
         </>
       ) : (
         block.text

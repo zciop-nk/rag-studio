@@ -274,6 +274,10 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
                 from .docling_parser import parse_pdf_docling
 
                 profile = options.get("ocr_profile", "default")
+                if profile == "ko-paddle":
+                    from .paddle_ocr import parse_pdf_paddle
+
+                    return parse_pdf_paddle(data)
                 if not isinstance(profile, str) or profile not in ("default", "ko-tesseract"):
                     raise ParseError("OCR_PROFILE_INVALID", "지원하지 않는 OCR 설정이에요")
                 return parse_pdf_docling(data, profile=profile)
@@ -291,6 +295,13 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
         case "png" | "jpg" | "jpeg":
             from .image_ocr import parse_image
 
+            engine = options.get("image_engine", "tesseract")
+            if engine == "paddle":
+                from .paddle_ocr import parse_image_paddle
+
+                return parse_image_paddle(kind, data)
+            if engine != "tesseract":
+                raise ParseError("OCR_PROFILE_INVALID", "지원하지 않는 이미지 OCR 엔진이에요")
             return parse_image(kind, data, psm=options.get("image_psm", 11))
         case "xlsx":
             from .xlsx_parser import parse_xlsx

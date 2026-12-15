@@ -15,7 +15,7 @@ const ANSWER_STATUS: Record<string, { tone: "ok" | "warn" | "err" | "neutral"; l
   error: { tone: "err", label: "생성 오류" },
 };
 
-type QueryInput = { question: string; mode: "retrieve" | "answer"; version_id?: string; history: string[] };
+type QueryInput = { question: string; mode: "retrieve" | "answer"; version_id?: string; history: string[]; use_reviewed_graph?: boolean };
 type CostAsk = { message: string; estimate?: number; remaining?: number; input: QueryInput };
 
 export function PlaygroundPage() {
@@ -28,6 +28,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
   const [history, setHistory] = useState<string[]>([]);
   const [useHistory, setUseHistory] = useState(false);
   const [retrieveOnly, setRetrieveOnly] = useState(false);
+  const [reviewedGraph,setReviewedGraph]=useState(false);
   const [mode, setMode] = useState<"single" | "compare">("single");
   const [versionId, setVersionId] = useState("");
   const [compareIds, setCompareIds] = useState<[string, string]>(["", ""]);
@@ -77,7 +78,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
     if (submitting.current || !question.trim() || run.isPending || cmp.isPending || versions.isError || costAsk) return;
     submitting.current = true;
     if (mode === "compare") cmp.mutate();
-    else run.mutate({ input: { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, history: useHistory ? [...history] : [] }, confirm: false });
+    else run.mutate({ input: { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, history: useHistory ? [...history] : [], use_reviewed_graph: reviewedGraph }, confirm: false });
   };
 
   return (
@@ -123,6 +124,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           )}
           <Checkbox id="pg-history" label="이전 질문 맥락 사용" checked={useHistory} disabled={run.isPending || cmp.isPending || !!costAsk} onChange={(e) => setUseHistory(e.target.checked)} />
           <Button size="sm" disabled={!history.length || run.isPending || cmp.isPending || !!costAsk} onClick={() => setHistory([])}>대화 이력 초기화</Button>
+          {mode==="single"&&<Checkbox id="pg-reviewed-graph" label="검토 승인한 의미 그래프 결합 (실험)" checked={reviewedGraph} disabled={run.isPending||!!costAsk} onChange={e=>setReviewedGraph(e.target.checked)}/>}
           <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
         </div>
         {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드에서 재작성에 사용해요. 생성 모델에 재작성된 질문이 전달될 수 있어요. 이전 답변은 사용하지 않아요.</p>}
@@ -133,7 +135,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
 
       {mode === "single" && result && (
         <div className="grid-2">
-          <AnswerCard r={result} selected={selectedCite} onCite={setSelectedCite} onTrace={() => setTrace(result)} />
+          <AnswerCard pid={pid} r={result} selected={selectedCite} onCite={setSelectedCite} onTrace={() => setTrace(result)} />
           <EvidencePanel r={result} selected={selectedCite} pid={pid} />
         </div>
       )}
@@ -154,7 +156,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
               <div key={i}>
                 <h2 className="section-title">{i === 0 ? "A" : "B"}</h2>
                 {res.ok ? (
-                  <AnswerCard r={res} selected={null} onCite={() => {}} onTrace={() => setTrace(res)} />
+                  <AnswerCard pid={pid} r={res} selected={null} onCite={() => {}} onTrace={() => setTrace(res)} />
                 ) : (
                   <Notice tone="err">
                     {res.error.message} ({res.error.code})
@@ -205,7 +207,7 @@ function FailureNotice({ e, pid }: { e: ApiError; pid: string }) {
   );
 }
 
-function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected: string | null; onCite: (id: string) => void; onTrace: () => void }) {
+function AnswerCard({ pid, r, selected, onCite, onTrace }: { pid: string; r: QueryResult; selected: string | null; onCite: (id: string) => void; onTrace: () => void }) {
   const run: RunRecord = r.run;
   const st = run.answer_status ? ANSWER_STATUS[run.answer_status] : null;
   return (
@@ -221,11 +223,14 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       }
     >
       <p className="muted">{run.question}</p>
+      {r.notes.filter(n=>n.kind==="reviewed_graph").map((n,i)=><Notice key={`graph-${i}`} tone="warn">실험 그래프 결합 · 검토 관계 {Number(n.matched??0)}개 · 관계 승인 및 원문 일치가 정답률을 보장하지 않아요.</Notice>)}
       {r.notes.filter((n) => n.kind === "temporal").map((n, i) => {
         const overlaps = Array.isArray(n.potential_conflicts) ? n.potential_conflicts as { subject: string; revisions: string[]; overlap_from: string; overlap_to: string }[] : [];
         const numbers = Array.isArray(n.numeric_conflicts) ? n.numeric_conflicts as { fact: string; unit: string; values: number[]; revisions: string[] }[] : [];
         return <div key={i}>
           {typeof n.warning === "string" && <Notice tone="warn">{n.warning}</Notice>}
+          {n.conflict_check_skipped === true && <Notice tone="warn">검사 대상 문서가 많아 유효기간 충돌 검사를 생략했어요. 충돌이 없다는 뜻은 아니에요.</Notice>}
+          {n.conflict_output_truncated === true && <Notice tone="warn">충돌 경고 일부만 표시했어요. 원문과 적용 기간을 추가 확인하세요.</Notice>}
           {overlaps.length > 0 && <Notice tone="warn">
             <strong>같은 주제의 문서 유효기간이 겹쳐요.</strong>
             <p>내용이 서로 모순된다는 뜻은 아니에요. 적용할 문서 버전과 원문을 확인하세요.</p>
@@ -238,7 +243,7 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
           </Notice>}
         </div>;
       })}
-      {r.notes.filter((n) => n.kind === "evidence_graph").map((n, i) => <Notice key={i}><strong>근거 관계 검색 · 실험 기능</strong><p>{Array.isArray(n.added) ? n.added.length : 0}개 추가 근거 · 관계는 원문 제목 언급 또는 명시 참조이며 사실 검증된 지식 관계는 아니에요. 아래 검색 과정에서 출처와 위치를 확인하세요.</p></Notice>)}
+      {r.notes.filter((n) => n.kind === "evidence_graph").map((n, i) => <GraphPaths key={i} note={n} pid={pid} />)}
       {r.notes.filter((n) => ["context", "temporal", "reasoning_steps"].includes(String(n.kind)) || n.experimental === true).map((n, i) => <details key={i}><summary>{n.kind === "context" ? "질문 재작성" : n.kind === "temporal" ? "시간 조건·버전 겹침" : n.kind === "evidence_graph" ? "근거 관계 경로·원문 위치" : "추가 검색 과정"} · 실험적</summary><pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{JSON.stringify(n, null, 2)}</pre></details>)}
       {run.answer && <p className="answer">{run.answer}</p>}
       {run.answer_status === "abstained" && <p>근거 문서에서 답을 찾지 못해 보류했어요 — 지어내지 않았어요. 질문을 바꾸거나 자료를 추가해 보세요.</p>}
@@ -261,6 +266,31 @@ function AnswerCard({ r, selected, onCite, onTrace }: { r: QueryResult; selected
       </p>
     </Card>
   );
+}
+
+type GraphLocator = { document_id: string; revision_id: string; page?: number | null; char_start: number; char_end: number };
+type GraphEdge = { source: string; target: string; text: string; relation: string; source_locator?: GraphLocator; target_locator?: GraphLocator };
+type GraphPath = { target: string; edges: GraphEdge[] };
+
+function GraphSourceLink({ pid, loc, label }: { pid: string; loc?: GraphLocator; label: string }) {
+  if (!loc) return <span className="muted">원문 위치 미확인</span>;
+  const href = `/projects/${pid}/sources/${loc.document_id}/review?rev=${encodeURIComponent(loc.revision_id)}${loc.page ? `&page=${loc.page}` : ""}&start=${loc.char_start}&end=${loc.char_end}`;
+  return <Link to={href}>{label} · {loc.page ? `${loc.page}쪽 · ` : ""}{loc.char_start}–{loc.char_end}자</Link>;
+}
+
+function GraphPaths({ note, pid }: { note: Record<string, unknown>; pid: string }) {
+  const paths = Array.isArray(note.paths) ? note.paths as GraphPath[] : [];
+  return <div className="stack" aria-label="근거 관계 경로">
+    <Notice><strong>근거 관계 검색 · 실험 기능</strong><p>{paths.length}개 추가 근거 · 문서에서 확인한 제목 언급 또는 명시 참조예요. 의미 관계나 사실 자체가 검증됐다는 뜻은 아니에요.</p></Notice>
+    {note.index_mode === "persisted" && <p className="muted">저장된 문서 관계 색인 · {String(note.edge_count ?? 0)}개 관계</p>}
+    {paths.map((path, i) => <div key={i} className="stack">
+      <strong>경로 {i + 1} · {path.edges.length}단계</strong>
+      <ol>{path.edges.map((edge, j) => <li key={j}>
+        <p><strong>{edge.text}</strong> · {edge.relation === "explicit_reference" ? "명시 참조" : "제목 언급"}</p>
+        <div className="row wrap"><GraphSourceLink pid={pid} loc={edge.source_locator} label="참조 문장 원문" /><GraphSourceLink pid={pid} loc={edge.target_locator} label="연결 문서 원문" /></div>
+      </li>)}</ol>
+    </div>)}
+  </div>;
 }
 
 function EvidencePanel({ r, selected, pid }: { r: QueryResult; selected: string | null; pid: string }) {

@@ -12,6 +12,7 @@ import {
   type UploadResult,
 } from "../api/client";
 import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField, Spinner, TextField } from "../components/ui";
+import { parseTableQuestion } from "../features/tables/questionPlan";
 import { useToast } from "../components/Toast";
 import { formatBytes, PARSE_STATUS } from "../components/status";
 
@@ -291,8 +292,8 @@ export function SourcesPage() {
                     {sel.current_revision?.parse_options.csv_header === false ? "1행을 머리글로" : "1행을 데이터로"}
                   </Button>
                 )}
-                {sel.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <><Notice>이미지 OCR은 글자 추출만 지원해요. 손글씨·숫자·표는 원문과 대조하세요. Tesseract 및 한국어 언어팩, Pillow가 필요해요.</Notice><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:11}})}>이미지 다시 읽기 (흩어진 글자)</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:6}})}>이미지 다시 읽기 (한 블록)</Button></>}
-                {sel.current_revision?.kind === "pdf" && <><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "default" } })}>OCR로 다시 읽기</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "ko-tesseract" } })}>한국어 OCR 실험 (로컬 Tesseract)</Button></>}
+                {sel.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <><Notice>이미지 OCR은 글자 추출만 지원해요. 손글씨·숫자·표는 원문과 대조하세요. Tesseract 및 한국어 언어팩, Pillow가 필요해요.</Notice><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:11,image_engine:"tesseract"}})}>이미지 다시 읽기 (흩어진 글자)</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_psm:6,image_engine:"tesseract"}})}>이미지 다시 읽기 (한 블록)</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{image_engine:"paddle"}})}>한국어 PaddleOCR로 다시 읽기 (실험)</Button><p className="muted">별도 로컬 모델 설치가 필요해요. 기존 리비전은 유지되며 결과는 원문과 대조하세요.</p></>}
+                {sel.current_revision?.kind === "pdf" && <><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "default" } })}>OCR로 다시 읽기</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={() => reparse.mutate({ doc: sel.id, options: { ocr: true, ocr_profile: "ko-tesseract" } })}>한국어 OCR 실험 (로컬 Tesseract)</Button><Button disabled={reparse.isPending || sel.status === "pending"} onClick={()=>reparse.mutate({doc:sel.id,options:{ocr:true,ocr_profile:"ko-paddle"}})}>스캔 쪽 PaddleOCR (실험)</Button></>}
               </div>
             </>
           )}
@@ -343,6 +344,8 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
   const [groupBy, setGroupBy] = useState("");
   const [filters, setFilters] = useState<TableFilter[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const [tableQuestion, setTableQuestion] = useState("");
+  const [planError, setPlanError] = useState("");
   const schema = useQuery({ queryKey: ["structured-table", pid, docId, revisionId, sheet, headerRow], enabled: !excel || (!!sheet && Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100), queryFn: () => api.get<TableSchema>(endpoint + suffix) });
   const run = useMutation({ mutationFn: () => api.post<TableResult>(endpoint + ":query" + suffix, {
     operation, column: operation === "count" ? null : column, group_by: groupBy || null,
@@ -350,10 +353,11 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
   }), onSuccess: () => setExpanded(false) });
   const columns = [{ value: "", label: "선택 안 함" }, ...(schema.data?.columns ?? []).map((v) => ({ value: v, label: v }))];
   const result = run.data;
-  const resetTable = () => { setOperation("count"); setColumn(""); setGroupBy(""); setFilters([]); run.reset(); setExpanded(false); };
+  const resetTable = () => { setOperation("count"); setColumn(""); setGroupBy(""); setFilters([]); setTableQuestion(""); setPlanError(""); run.reset(); setExpanded(false); };
   const updateFilter = (index: number, patch: Partial<TableFilter>) => { setFilters(old => old.map((f, i) => i === index ? {...f, ...patch} : f)); run.reset(); };
   const validHeader = Number.isInteger(headerRow) && headerRow >= 1 && headerRow <= 100;
   return (
+    <>
     <Card title="표 자료 직접 계산" actions={<Badge tone="neutral">읽기 전용</Badge>}>
       <p className="muted">{excel ? "원본 Excel의 선택 시트에서 직접 계산해요. 선택한 머리글 행을 기준으로 읽어요. 단순 표만 지원하며 병합 셀·수식·오류가 있는 시트는 계산하지 않아요. 복합 표는 검토가 필요해요." : "LLM이나 임베딩 없이 원본 CSV에서 정확히 계산해요. 현재 리비전만 조회하며, RAG 평가 결과와는 별개예요."}</p>
       {excel && (sheets.isLoading ? <Spinner /> : sheets.isError ? <Notice tone="warn">{errorMessage(sheets.error)}</Notice> : <SelectField id="xlsx-sheet" label="계산할 시트" value={sheet} options={[{value:"",label:"시트 선택"},...(sheets.data?.sheets ?? []).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);setHeaderRow(1);resetTable();}} />)}
@@ -361,6 +365,15 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
       {excel && !sheet ? <p className="muted">시트를 선택하면 사용할 열을 보여 줘요.</p> : excel && !validHeader ? <Notice tone="warn">머리글 행 번호를 1~100 사이 정수로 입력하세요.</Notice> : schema.isLoading ? <Spinner /> : schema.isError ? <Notice tone="warn">{errorMessage(schema.error)}</Notice> : (
         <>
           <p className="muted">전체 {schema.data?.rows.toLocaleString("ko-KR")}개 레코드 · {schema.data?.columns.length}개 열</p>
+          <details><summary>질문으로 계산 조건 설정</summary>
+            <p className="muted">지원 형식: "지역"별 "매출" 합계 또는 "지역"별 개수, 조건 "연도" = "2026". 실제 열 이름을 큰따옴표 안에 넣어 주세요. 해석된 조건을 확인한 뒤 직접 계산을 누르세요.</p>
+            <TextField id="table-question" label="표 계산 질문" value={tableQuestion} disabled={run.isPending} onChange={e=>{setTableQuestion(e.target.value);setPlanError("");}} />
+            <Button size="sm" disabled={run.isPending||!tableQuestion.trim()||!schema.data} onClick={()=>{
+              try { const plan=parseTableQuestion(tableQuestion,schema.data?.columns??[]);setOperation(plan.operation);setColumn(plan.column??"");setGroupBy(plan.group_by??"");setFilters(plan.filters);setPlanError("");run.reset(); }
+              catch(e){setPlanError(e instanceof Error?e.message:"질문 형식을 확인하세요");}
+            }}>계산 조건에 반영</Button>
+            {planError&&<Notice tone="warn">{planError}</Notice>}
+          </details>
           <div className="grid-2">
             <SelectField id="table-operation" label="계산 방식" value={operation} options={[{value:"count",label:"개수 (COUNT)"},{value:"sum",label:"합계 (SUM)"},{value:"avg",label:"평균 (AVG)"},{value:"min",label:"최솟값 (MIN)"},{value:"max",label:"최댓값 (MAX)"}]} disabled={run.isPending} onChange={(e) => { setOperation(e.target.value as TableOperation); run.reset(); }} />
             <SelectField id="table-column" label="계산할 열" value={column} options={columns} disabled={operation === "count" || run.isPending} onChange={(e) => { setColumn(e.target.value); run.reset(); }} />
@@ -384,7 +397,80 @@ function StructuredTable({ pid, docId, revisionId, kind }: { pid: string; docId:
         </>
       )}
     </Card>
+    {excel && sheet && validHeader && schema.data && <ExcelJoin key={`${sheet}:${headerRow}`} endpoint={endpoint} leftSheet={sheet} leftHeader={headerRow} leftColumns={schema.data.columns} sheets={sheets.data?.sheets ?? []} />}
+    </>
   );
+}
+
+type JoinCell = { sheet: string; cell: string };
+type JoinResult = {
+  value: string | null; matched_rows: number; joined_rows: number; unmatched_left_rows: number;
+  left_rows: number; right_rows: number; sha256: string; value_cells: JoinCell[];
+  groups?: { key: string; value: string | null; matched_rows: number }[];
+  join_pairs: { left_row: number; right_row: number; left_key_cell: JoinCell; right_key_cell: JoinCell }[];
+};
+
+function ExcelJoin({endpoint,leftSheet,leftHeader,leftColumns,sheets}: {
+  endpoint:string; leftSheet:string; leftHeader:number; leftColumns:string[]; sheets:string[];
+}) {
+  const [right,setRight]=useState("");
+  const [rightHeader,setRightHeader]=useState(1);
+  const [leftKey,setLeftKey]=useState("");
+  const [rightKey,setRightKey]=useState("");
+  const [operation,setOperation]=useState<TableOperation>("count");
+  const [column,setColumn]=useState("");
+  const [groupBy,setGroupBy]=useState("");
+  const [showEvidence,setShowEvidence]=useState(false);
+  const [joinFilters,setJoinFilters]=useState<TableFilter[]>([]);
+  const validHeader=Number.isInteger(rightHeader)&&rightHeader>=1&&rightHeader<=100;
+  const schema=useQuery({queryKey:["xlsx-join-schema",endpoint,right,rightHeader],enabled:!!right&&validHeader,
+    queryFn:()=>api.get<TableSchema>(endpoint+`?sheet=${encodeURIComponent(right)}&header_row=${rightHeader}`)});
+  const run=useMutation({mutationFn:()=>api.post<JoinResult>(endpoint+":join",{
+    left_sheet:leftSheet,right_sheet:right,left_header_row:leftHeader,right_header_row:rightHeader,
+    left_key:leftKey,right_key:rightKey,query:{operation,column:operation==="count"?null:column,group_by:groupBy||null,filters:joinFilters},
+  }),onSuccess:()=>setShowEvidence(false)});
+  const options=(values:string[])=>[{value:"",label:"선택"},...values.map(v=>({value:v,label:v}))];
+  const joinedColumns=[{value:"",label:"선택 안 함"},
+    ...leftColumns.map(v=>({value:"left."+v,label:leftSheet+" · "+v})),
+    ...(schema.data?.columns??[]).map(v=>({value:"right."+v,label:right+" · "+v}))];
+  const resetRight=()=>{setRightKey("");setColumn("");setGroupBy("");setJoinFilters([]);run.reset();};
+  const result=run.data;
+  return <Card title="두 시트 연결 계산" actions={<Badge tone="neutral">읽기 전용</Badge>}>
+    <p className="muted">기준 시트 {leftSheet}의 각 행을 다른 시트의 고유 키와 연결해 계산해요. 빈 키와 일치하지 않는 행은 제외하고, 연결 시트에 중복 키가 있으면 계산하지 않아요.</p>
+    <SelectField id="join-right-sheet" label="연결할 시트" value={right} options={options(sheets.filter(v=>v!==leftSheet))} disabled={run.isPending} onChange={e=>{setRight(e.target.value);setRightHeader(1);resetRight();}}/>
+    {right&&<>
+      <TextField id="join-right-header" label="연결 시트 머리글 행 (1~100)" value={String(rightHeader||"")} disabled={run.isPending} onChange={e=>{setRightHeader(Number(e.target.value));resetRight();}}/>
+      {!validHeader&&<Notice tone="warn">머리글은 1~100 사이 정수로 입력하세요.</Notice>}
+      {schema.isLoading&&validHeader&&<Spinner/>}
+      {schema.isError&&<Notice tone="warn">{errorMessage(schema.error)}</Notice>}
+      {schema.data&&validHeader&&<>
+        <div className="grid-2">
+          <SelectField id="join-left-key" label={leftSheet+" 연결 기준 열"} value={leftKey} options={options(leftColumns)} disabled={run.isPending} onChange={e=>{setLeftKey(e.target.value);run.reset();}}/>
+          <SelectField id="join-right-key" label={right+" 고유 키 열"} value={rightKey} options={options(schema.data.columns)} disabled={run.isPending} onChange={e=>{setRightKey(e.target.value);run.reset();}}/>
+          <SelectField id="join-operation" label="계산 방식" value={operation} options={[{value:"count",label:"개수"},{value:"sum",label:"합계"},{value:"avg",label:"평균"},{value:"min",label:"최솟값"},{value:"max",label:"최댓값"}]} disabled={run.isPending} onChange={e=>{setOperation(e.target.value as TableOperation);run.reset();}}/>
+          <SelectField id="join-value-column" label="계산할 열" value={column} options={joinedColumns} disabled={operation==="count"||run.isPending} onChange={e=>{setColumn(e.target.value);run.reset();}}/>
+        </div>
+        <SelectField id="join-group-by" label="그룹별 계산 (선택)" value={groupBy} options={joinedColumns} disabled={run.isPending} onChange={e=>{setGroupBy(e.target.value);run.reset();}}/>
+        <div className="stack">
+          {joinFilters.map((f,i)=><div key={i} className="grid-2">
+            <SelectField id={`join-filter-col-${i}`} label={`조건 ${i+1} 열`} value={f.column} options={joinedColumns} disabled={run.isPending} onChange={e=>{setJoinFilters(old=>old.map((v,j)=>i===j?{...v,column:e.target.value}:v));run.reset();}}/>
+            <SelectField id={`join-filter-op-${i}`} label="비교 방식" value={f.op} options={FILTER_OPTIONS} disabled={run.isPending} onChange={e=>{setJoinFilters(old=>old.map((v,j)=>i===j?{...v,op:e.target.value,value:""}:v));run.reset();}}/>
+            {!["empty","not_empty"].includes(f.op)&&<TextField id={`join-filter-val-${i}`} label="조건 값" value={f.value} disabled={run.isPending} onChange={e=>{setJoinFilters(old=>old.map((v,j)=>i===j?{...v,value:e.target.value}:v));run.reset();}}/>}
+            <Button size="sm" disabled={run.isPending} onClick={()=>{setJoinFilters(old=>old.filter((_,j)=>i!==j));run.reset();}}>조건 삭제</Button>
+          </div>)}
+          <Button size="sm" disabled={run.isPending||joinFilters.length>=8} onClick={()=>{setJoinFilters(old=>[...old,{column:"",op:"eq",value:""}]);run.reset();}}>연결 조건 추가 ({joinFilters.length}/8)</Button>
+        </div>
+        <Button variant="primary" disabled={run.isPending||!leftKey||!rightKey||(operation!=="count"&&!column)||joinFilters.some(f=>!f.column||(["gt","gte","lt","lte"].includes(f.op)&&!f.value.trim()))} onClick={()=>run.mutate()}>{run.isPending?"연결 계산 중…":"연결하여 계산"}</Button>
+      </>}
+    </>}
+    {run.isError&&<Notice tone="err">{errorMessage(run.error)}</Notice>}
+    {result&&<div className="stack" aria-live="polite">
+      <dl className="kv"><dt>계산 결과</dt><dd className="mono" style={{overflowWrap:"anywhere"}}>{result.value??"일치하는 행 없음"}</dd><dt>연결된 행</dt><dd>{result.joined_rows} / {result.left_rows}</dd><dt>연결되지 않은 행</dt><dd>{result.unmatched_left_rows}</dd><dt>계산 행</dt><dd>{result.matched_rows}</dd><dt>원문 지문</dt><dd className="mono">{result.sha256.slice(0,16)}…</dd></dl>
+      {result.groups&&<table className="table"><thead><tr><th>그룹</th><th>계산값</th><th>행 수</th></tr></thead><tbody>{result.groups.map(g=><tr key={g.key}><td>{g.key||"(빈 값)"}</td><td>{g.value??"없음"}</td><td>{g.matched_rows}</td></tr>)}</tbody></table>}
+      <Button size="sm" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"연결 근거 닫기":"연결 근거 보기"}</Button>
+      {showEvidence&&<div className="stack"><p className="muted">양쪽 시트의 실제 키 셀 · 처음 200건 표시</p><table className="table"><thead><tr><th>기준 시트 셀</th><th>연결 시트 셀</th></tr></thead><tbody>{result.join_pairs.slice(0,200).map(p=><tr key={p.left_row}><td>{p.left_key_cell.sheet}!{p.left_key_cell.cell}</td><td>{p.right_key_cell.sheet}!{p.right_key_cell.cell}</td></tr>)}</tbody></table><p className="mono review-preview">계산 셀: {result.value_cells.slice(0,200).map(c=>c.sheet+"!"+c.cell).join(", ")||"행 개수 집계"}</p></div>}
+    </div>}
+  </Card>;
 }
 
 function ImageQuestion({pid,docId,revisionId}: {pid:string;docId:string;revisionId:string}) {
