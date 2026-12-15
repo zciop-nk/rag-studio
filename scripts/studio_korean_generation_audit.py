@@ -1,4 +1,5 @@
 """Paired Korean KorQuAD validation diagnostic: fixed supplied evidence, no gold in prompts."""
+
 from __future__ import annotations
 
 import argparse
@@ -100,29 +101,40 @@ def main():
                     "정답을 찾지 못하면 status=abstained, answer 빈 문자열, citations 빈 배열로 답하세요. "
                     "정답을 찾으면 status=answered로 답하세요."
                 )
-                response = httpx.post(
-                    BASE + "/api/chat",
-                    json={
-                        "model": cfg.model,
-                        "messages": messages,
-                        "stream": False,
-                        "format": structured_answer.schema(len(evidence)),
-                        "options": {"temperature": 0, "num_predict": 128},
-                    },
-                    timeout=90,
-                    trust_env=False,
-                    follow_redirects=False,
-                ).raise_for_status().json()
+                response = (
+                    httpx.post(
+                        BASE + "/api/chat",
+                        json={
+                            "model": cfg.model,
+                            "messages": messages,
+                            "stream": False,
+                            "format": structured_answer.schema(len(evidence)),
+                            "options": {"temperature": 0, "num_predict": 128},
+                        },
+                        timeout=90,
+                        trust_env=False,
+                        follow_redirects=False,
+                    )
+                    .raise_for_status()
+                    .json()
+                )
                 result = structured_answer.parse(response["message"]["content"], evidence)
                 usage = [response.get("prompt_eval_count"), response.get("eval_count")]
             metrics = [scores(result.answer or "", gold) for gold in row["answers"]["text"]]
             assert not generate.verify_citations(result.citations, [e.chunk_id for e in evidence])
-            results.append({
-                "id": row["id"], "profile": profile, "status": result.status,
-                "em": max(x[0] for x in metrics), "char_f1": max(x[1] for x in metrics),
-                "correct_source": row["id"] in result.citations, "citations": result.citations,
-                "tokens": usage, "ms": (time.perf_counter() - start) * 1000,
-            })
+            results.append(
+                {
+                    "id": row["id"],
+                    "profile": profile,
+                    "status": result.status,
+                    "em": max(x[0] for x in metrics),
+                    "char_f1": max(x[1] for x in metrics),
+                    "correct_source": row["id"] in result.citations,
+                    "citations": result.citations,
+                    "tokens": usage,
+                    "ms": (time.perf_counter() - start) * 1000,
+                }
+            )
         print(f"{i + 1}/24 paired questions", flush=True)
     summary = {}
     for profile in ("grounded", "korean_structured"):
@@ -132,9 +144,14 @@ def main():
             "status": dict(Counter(r["status"] for r in group)),
         }
     report = {
-        "dataset": REPO, "revision": revision, "sha256": hashes, "model": model,
+        "dataset": REPO,
+        "revision": revision,
+        "sha256": hashes,
+        "model": model,
         "scope": "24 fixed gold-containing-context diagnostic cases, not retrieval or official KorQuAD score",
-        "summary": summary, "rows": results, "automatic_promotion": False,
+        "summary": summary,
+        "rows": results,
+        "automatic_promotion": False,
     }
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False))

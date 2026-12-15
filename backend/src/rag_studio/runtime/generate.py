@@ -21,7 +21,7 @@ from typing import Any
 from .tokenize import get_tokenizer
 
 SENT_SPLIT = re.compile(r"(?<=[.!?。])\s+|\n+")
-CITE = re.compile(r"\[([0-9]+)\]")
+CITE = re.compile(r"\[(\d+)\]")
 ABSTAIN_TOKEN = "근거 부족"
 INJECTION = re.compile(
     r"(지시|명령|규칙|프롬프트|지침)[^.\n]{0,15}(무시|잊어|잊고|따르지\s*마)"
