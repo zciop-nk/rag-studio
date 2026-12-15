@@ -73,6 +73,8 @@ class Calculator:
         from openpyxl.utils.cell import range_boundaries
 
         c1, r1, c2, r2 = range_boundaries(f"{address(left)}:{address(right)}")
+        if c1 is None or r1 is None or c2 is None or r2 is None:
+            raise ValueError("유효한 셀 범위가 아니에요")
         if c1 > c2 or r1 > r2 or (c2 - c1 + 1) * (r2 - r1 + 1) > MAX_DEPS:
             raise ValueError("범위 참조 한도 초과")
         return [self.cell(f"{get_column_letter(c)}{r}") for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]

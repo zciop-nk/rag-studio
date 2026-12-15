@@ -9,6 +9,7 @@ from rag_studio.runtime.excel_formula import FormulaRequest, execute
 def workbook(formula: str) -> bytes:
     book = Workbook()
     sheet = book.active
+    assert sheet is not None
     sheet.title = "Data"
     sheet["A1"] = 10
     sheet["A2"] = 20
