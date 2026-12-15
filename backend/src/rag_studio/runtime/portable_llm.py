@@ -154,9 +154,7 @@ def answer(
         if p.recover_missing_citation and result.error and result.error.get("code") == "CITATION_MISSING":
             try:
                 retry = structured_recovery(question, evidence, p.model, p.max_tokens, deadline, transport)
-                if retry.status == "answered" and retry.answer and retry.citations:
-                    result = retry
-                elif retry.status == "abstained":
+                if retry.status == "answered" and retry.answer and retry.citations or retry.status == "abstained":
                     result = retry
             except (llm.LLMError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
                 pass
