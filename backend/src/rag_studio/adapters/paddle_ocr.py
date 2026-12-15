@@ -70,7 +70,7 @@ def _blocks(
         if not isinstance(row, dict):
             raise ParseError("OCR_OUTPUT_INVALID", "인식 결과 형식이 올바르지 않아요")
         text, score, polygon = row.get("text"), row.get("score"), row.get("polygon")
-        if not isinstance(text, str) or len(text) > 5000 or not isinstance(score, (int, float)):
+        if not isinstance(text, str) or len(text) > 5000 or type(score) not in (int, float):
             raise ParseError("OCR_OUTPUT_INVALID", "인식 결과 형식이 올바르지 않아요")
         if not text.strip():
             continue
@@ -138,14 +138,28 @@ def _image_blocks(data: bytes, kind: str, page: int = 1, space: str = "exif-orie
     return _blocks(rows, width, height, page, hashes, space)
 
 
-def _warnings() -> list[dict[str, Any]]:
-    return [{"code": "OCR_UNVERIFIED", "message": "PaddleOCR 결과와 인식 점수는 원문 검수가 필요해요"}]
+def _warnings(blocks: list[ParsedBlock]) -> list[dict[str, Any]]:
+    warnings: list[dict[str, Any]] = [
+        {"code": "OCR_UNVERIFIED", "message": "PaddleOCR 결과와 인식 점수는 원문 검수가 필요해요"}
+    ]
+    low = [b for b in blocks if b.meta.get("source") == "paddleocr" and b.meta.get("confidence", 1.0) < 0.7]
+    if low:
+        pages = sorted({b.page for b in low if b.page is not None})
+        warnings.append(
+            {
+                "code": "OCR_LOW_CONFIDENCE",
+                "message": f"인식 점수 0.7 미만 {len(low)}개 영역이 있어요 — 원본에서 숫자와 글자를 확인하세요",
+                "pages": pages,
+                "count": len(low),
+            }
+        )
+    return warnings
 
 
 def parse_image_paddle(kind: str, data: bytes) -> ParseResult:
     blocks = _image_blocks(data, kind)
     return assemble(
-        blocks, "image.paddleocr", page_count=1, needs_ocr_pages=[] if blocks else [1], warnings=_warnings()
+        blocks, "image.paddleocr", page_count=1, needs_ocr_pages=[] if blocks else [1], warnings=_warnings(blocks)
     )
 
 
@@ -189,5 +203,5 @@ def parse_pdf_paddle(data: bytes) -> ParseResult:
         doc.close()
     blocks.sort(key=lambda block: block.page or 0)
     return assemble(
-        blocks, "pdf.paddleocr", page_count=original.page_count, needs_ocr_pages=still_missing, warnings=_warnings()
+        blocks, "pdf.paddleocr", page_count=original.page_count, needs_ocr_pages=still_missing, warnings=_warnings(blocks)
     )

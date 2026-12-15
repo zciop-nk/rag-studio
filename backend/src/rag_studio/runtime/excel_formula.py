@@ -37,13 +37,18 @@ def address(raw: str) -> str:
 
 
 class Calculator:
-    def __init__(self, values: dict[str, Any]) -> None:
+    def __init__(self, values: dict[str, Any], formulas: set[str]) -> None:
         self.values = values
+        self.formulas = formulas
+        self.calls = 0
         self.cache: dict[str, Decimal] = {}
         self.active: set[str] = set()
         self.dependencies: dict[str, dict[str, str]] = {}
 
     def cell(self, raw: str) -> Decimal:
+        self.calls += 1
+        if self.calls > 20_000:
+            raise ValueError("누적 참조 연산 한도 초과")
         name = address(raw)
         if name in self.active or len(self.active) >= 32:
             raise ValueError("순환 참조 또는 수식 깊이 한도")
@@ -54,7 +59,7 @@ class Calculator:
         value = self.values.get(name)
         self.active.add(name)
         try:
-            if isinstance(value, str) and value.startswith("="):
+            if name in self.formulas and isinstance(value, str) and value.startswith("="):
                 number = Parser(value[1:], self).parse()
                 source = value
             elif type(value) in (int, float, Decimal):
@@ -188,6 +193,7 @@ def execute(data: bytes, request: FormulaRequest) -> dict[str, Any]:
         structured_xlsx._reject_merged_cells(data, path)
         sheet.reset_dimensions()
         values: dict[str, Any] = {}
+        formulas: set[str] = set()
         seen = 0
         for row_no, row in enumerate(sheet.iter_rows(), 1):
             seen += len(row)
@@ -195,8 +201,11 @@ def execute(data: bytes, request: FormulaRequest) -> dict[str, Any]:
                 raise ValueError("셀 처리 한도")
             for col, cell in enumerate(row, 1):
                 if cell.value is not None:
-                    values[f"{get_column_letter(col)}{row_no}"] = cell.value
-        calc = Calculator(values)
+                    name = f"{get_column_letter(col)}{row_no}"
+                    values[name] = cell.value
+                    if cell.data_type == "f":
+                        formulas.add(name)
+        calc = Calculator(values, formulas)
         target = address(request.cell)
         with localcontext() as ctx:
             ctx.prec = 50
