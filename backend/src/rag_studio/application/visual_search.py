@@ -71,6 +71,7 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
     visual_order = {(records[i]["revision_id"], records[i]["page"]): rank for rank, i in enumerate(ranked, 1)}
     text_order: dict[tuple[str, int], int] = {}
     fused = body.get("include_text_search") is True
+    guarded = body.get("fusion_strategy") == "guarded_rrf"
     if fused:
         result = query_svc.run_query(s, fs, pid, question.strip(), mode="retrieve", snapshot_id=sid)
         stages = result["run"]["stages"]
@@ -93,13 +94,13 @@ def search(s: Session, fs: FileStore, pid: str, body: dict[str, Any]) -> dict[st
                 page_key = (chunk.revision_id, chunk.page or 1)
                 if page_key in visual_order and page_key not in text_order:
                     text_order[page_key] = len(text_order) + 1
-    hits = fuse_pages(records, rows[0], visual_order, text_order, fused)
+    hits = fuse_pages(records, rows[0], visual_order, text_order, fused, guarded=guarded)
     return {
         "snapshot_id": sid,
         "model_sha256": digest,
         "candidate_count": len(images),
         "status": "experimental",
-        "strategy": "page_rrf" if fused else "visual",
+        "strategy": ("guarded_rrf" if guarded else "page_rrf") if fused else "visual",
         "text_matched_pages": len(text_order),
         "embedding_cache": {"enabled": cache_enabled, "hit": cache_hit},
         "hits": hits[:5],
@@ -112,6 +113,8 @@ def fuse_pages(
     visual_order: dict[tuple[str, int], int],
     text_order: dict[tuple[str, int], int],
     fused: bool,
+    *,
+    guarded: bool = False,
 ) -> list[dict[str, Any]]:
     hits = []
     for record, similarity in zip(records, scores, strict=True):
@@ -129,7 +132,13 @@ def fuse_pages(
             }
         )
     if fused:
-        return sorted(hits, key=lambda hit: (-hit["fusion_score"], hit["visual_rank"]))
+        ranked = sorted(hits, key=lambda hit: (-hit["fusion_score"], hit["visual_rank"]))
+        if guarded:
+            # Preserve the visual top two; use fusion to select the remaining positions.
+            protected = sorted(hits, key=lambda hit: hit["visual_rank"])[:2]
+            keys = {(hit["revision_id"], hit["page"]) for hit in protected}
+            return protected + [hit for hit in ranked if (hit["revision_id"], hit["page"]) not in keys]
+        return ranked
     return sorted(hits, key=lambda hit: hit["visual_rank"])
 
 

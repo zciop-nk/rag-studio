@@ -94,19 +94,24 @@ def fusion_audit(images, questions, matrix, baseline_ranks):
         raise ValueError("OCR produced no indexable chart text")
     spec = graph("bm25")
     art = engine.build_offline(spec, corpus)
-    fused_ranks, text_ranks = [], []
+    fused_ranks, text_ranks, guarded_ranks = [], [], []
     for i, question in enumerate(questions):
         hits, _, _ = engine.run_online(spec, art, question)
         visual = {(str(j), 1): rank for rank, j in enumerate(visual_retrieval.rank(matrix[i], len(images)), 1)}
         text = {(hit.chunk_id, 1): rank for rank, hit in enumerate(hits, 1)}
         fused = fuse_pages(records, matrix[i], visual, text, True)
         fused_ranks.append(next(rank for rank, hit in enumerate(fused, 1) if hit["revision_id"] == str(i)))
+        guarded = fuse_pages(records, matrix[i], visual, text, True, guarded=True)
+        guarded_ranks.append(next(rank for rank, hit in enumerate(guarded, 1) if hit["revision_id"] == str(i)))
         text_ranks.append(text.get((str(i), 1), len(images) + 1))
     return {
         "ocr_indexed_pages": len(corpus),
         "visual_ranks": baseline_ranks,
         "text_ranks": text_ranks,
         "fused_ranks": fused_ranks,
+        "guarded_ranks": guarded_ranks,
+        "guarded_recall_at_3": sum(r <= 3 for r in guarded_ranks) / len(images),
+        "guarded_regressed": sum(b > a for a, b in zip(baseline_ranks, guarded_ranks, strict=True)),
         "visual_recall_at_3": sum(r <= 3 for r in baseline_ranks) / len(images),
         "fused_recall_at_3": sum(r <= 3 for r in fused_ranks) / len(images),
         "improved": sum(b < a for a, b in zip(baseline_ranks, fused_ranks, strict=True)),
