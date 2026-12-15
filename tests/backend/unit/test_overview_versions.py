@@ -187,9 +187,7 @@ def test_change_impact_tracks_descendants_and_offline_changes():
 
 def test_unparsed_source_is_next_action_before_snapshot(client: TestClient, app):
     pid = client.post("/api/v1/projects", json={"name": "처리 확인"}).json()["data"]["id"]
-    response = client.post(
-        f"/api/v1/projects/{pid}/sources", files=[("files", ("source.txt", b"pending source"))]
-    )
+    response = client.post(f"/api/v1/projects/{pid}/sources", files=[("files", ("source.txt", b"pending source"))])
     assert response.is_success
     assert ov(client, pid)["next_action"]["kind"] == "review_sources"
     drain(app)
