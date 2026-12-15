@@ -487,7 +487,9 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
     )
     _write(root, "pyproject.toml", pyproject.encode("utf-8"))
     _write(root, "Dockerfile", _dockerfile(cross).encode("utf-8"))
-    readme = _readme(title, v.seq, v.config_hash, x, include_text, cross, answer_enabled, local_enabled, external_enabled)
+    readme = _readme(
+        title, v.seq, v.config_hash, x, include_text, cross, answer_enabled, local_enabled, external_enabled
+    )
     _write(root, "README.md", readme.encode("utf-8"))
 
     # 5) manifest(파일 해시·라이선스·모델)
