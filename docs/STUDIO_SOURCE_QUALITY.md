@@ -1,0 +1,2 @@
+# Source quality and user flow
+PaddleOCR confidence below 0.7 is an uncalibrated review hint, never a deletion or correctness decision. Expanded pinned Korean OCR cohort keeps the previous three samples per group and reports additional rows separately, without inferring writer age. Numeric formula cells are identified by the actual Excel cell type, and total reference operations are bounded. Source tools use distinct component keys; the home no longer advertises quick query/export when sources are pending or stale. Tests and real audits must pass before merging.

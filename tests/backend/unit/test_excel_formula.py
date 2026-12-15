@@ -31,3 +31,18 @@ def test_formula_dependencies():
 def test_formula_fails_closed(formula):
     with pytest.raises(ValueError):
         execute(workbook(formula), FormulaRequest(sheet="Data", cell="B2"))
+
+
+def test_formula_looking_text_is_not_evaluated():
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "Data"
+    sheet["A1"] = "=10+20"
+    sheet["A1"].data_type = "s"
+    sheet["A2"] = "=A1+1"
+    out = io.BytesIO()
+    book.save(out)
+    book.close()
+    with pytest.raises(ValueError):
+        execute(out.getvalue(), FormulaRequest(sheet="Data", cell="A2"))

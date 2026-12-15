@@ -301,9 +301,9 @@ export function SourcesPage() {
       </div>
 
       {sel?.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <ImageQuestion key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} />}
-      {sel?.status==="parsed"&&sel.current_revision?.kind==="xlsx"&&<FormulaCell key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id}/>}
+      {sel?.status==="parsed"&&sel.current_revision?.kind==="xlsx"&&<FormulaCell key={`formula-${sel.current_revision.id}`} pid={pid} docId={sel.id} revisionId={sel.current_revision.id}/>}
       {sel?.status === "parsed" && (sel.current_revision?.kind === "csv" || sel.current_revision?.kind === "xlsx") && (
-        <StructuredTable key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} kind={sel.current_revision.kind} />
+        <StructuredTable key={`table-${sel.current_revision.id}`} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} kind={sel.current_revision.kind} />
       )}
       <div className="action-bar" aria-label="자료 스냅샷 설정">
         <span className="muted">
@@ -501,8 +501,8 @@ function FormulaCell({pid,docId,revisionId}:{pid:string;docId:string;revisionId:
     <p className="muted">같은 시트의 숫자·사칙연산·SUM/AVERAGE/MIN/MAX와 범위 참조만 지원해요. Excel 전체 수식과 동일한 결과를 보장하지 않아요.</p>
     <SelectField id="formula-sheet" label="시트" value={sheet} options={[{value:"",label:"선택"},...(sheets.data?.sheets??[]).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);run.reset();}}/>
     <TextField id="formula-cell" label="셀 주소 (예: D12)" value={cell} disabled={run.isPending} onChange={e=>{setCell(e.target.value);run.reset();}}/>
-    <Button disabled={!sheet||!cell.trim()||run.isPending} onClick={()=>run.mutate()}>수식 계산 및 근거 확인</Button>
+    <Button disabled={!sheet||!/^[$]?[A-Za-z]{1,3}[$]?[1-9][0-9]{0,5}$/.test(cell.trim())||run.isPending} onClick={()=>run.mutate()}>{run.isPending?"계산 중…":"수식 계산 및 근거 확인"}</Button>
     {(run.isError||sheets.isError)&&<Notice tone="warn">{errorMessage(run.error??sheets.error)}</Notice>}
-    {run.data&&<div className="stack"><p><strong>{run.data.sheet}!{run.data.cell} = {run.data.value}</strong></p><p className="muted">원본 해시 {run.data.sha256.slice(0,16)} · 참조 {run.data.dependencies.length}셀</p><details><summary>계산에 사용한 셀과 수식</summary><table className="table"><thead><tr><th>셀</th><th>원본</th><th>계산값</th></tr></thead><tbody>{run.data.dependencies.map(d=><tr key={d.cell}><td>{d.cell}</td><td>{d.source}</td><td>{d.value}</td></tr>)}</tbody></table></details></div>}
+    {run.data&&<div className="stack" aria-live="polite"><p><strong>{run.data.sheet}!{run.data.cell} = {run.data.value}</strong></p><p className="muted">원본 해시 {run.data.sha256.slice(0,16)} · 참조 {run.data.dependencies.length}셀</p><details><summary>계산에 사용한 셀과 수식</summary><table className="table"><thead><tr><th>셀</th><th>원본</th><th>계산값</th></tr></thead><tbody>{run.data.dependencies.map(d=><tr key={d.cell}><td>{d.cell}</td><td>{d.source}</td><td>{d.value}</td></tr>)}</tbody></table></details></div>}
   </Card>;
 }

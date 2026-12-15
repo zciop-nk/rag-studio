@@ -41,3 +41,12 @@ def test_missing_model_is_explicit(monkeypatch):
     monkeypatch.delenv("RS_PADDLE_PYTHON", raising=False)
     with pytest.raises(ParseError, match="모델 경로"):
         paddle_ocr._local_config()
+
+
+def test_low_confidence_warning_retains_source():
+    rows = [{"text": "금액 15원", "score": 0.45, "polygon": [[1, 2], [40, 2], [40, 20], [1, 20]]}]
+    blocks = paddle_ocr._blocks(rows, 100, 60, 1, {}, "image")
+    warnings = paddle_ocr._warnings(blocks)
+    assert blocks[0].text == "금액 15원"
+    assert warnings[-1]["code"] == "OCR_LOW_CONFIDENCE"
+    assert warnings[-1]["pages"] == [1] and warnings[-1]["count"] == 1

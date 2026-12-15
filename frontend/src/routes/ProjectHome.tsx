@@ -24,6 +24,7 @@ export function ProjectHome() {
   const d = ov.data!;
   const done = d.readiness.filter(s=>s.status==="done").length;
   const indexReady = d.readiness.some(s=>s.key==="index"&&s.status==="done");
+  const sourceBlocked = ["review_sources","refresh_snapshot"].includes(d.next_action.kind);
   const evaluated = d.readiness.some(s=>s.key==="quality"&&s.status==="done");
   const base = `/projects/${pid}`;
 
@@ -41,10 +42,11 @@ export function ProjectHome() {
         <p className="muted">다음 할 일</p>
         <h2>{d.next_action.label}</h2>
         <p>{d.next_action.reason}</p>
+        {sourceBlocked&&<p className="muted">현재 자료의 처리 상태를 확인한 뒤 질문과 내보내기를 진행하세요.</p>}
         <div className="row wrap">
           <Button variant="primary" onClick={() => nav(d.next_action.href)}>{d.next_action.label}</Button>
-          {indexReady&&d.next_action.kind!=="open_playground"&&<Button onClick={()=>nav(base+"/playground")}>실제 질문으로 확인</Button>}
-          {evaluated&&indexReady&&<Button onClick={()=>nav(base+"/export")}>내보내기 점검</Button>}
+          {indexReady&&!sourceBlocked&&d.next_action.kind!=="open_playground"&&<Button onClick={()=>nav(base+"/playground")}>실제 질문으로 확인</Button>}
+          {evaluated&&indexReady&&!sourceBlocked&&<Button onClick={()=>nav(base+"/export")}>내보내기 점검</Button>}
         </div>
       </section>
 

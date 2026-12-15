@@ -20,6 +20,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--per-group", type=int, choices=(3, 6), default=6)
     args = parser.parse_args()
     rows = [json.loads(line) for line in download("manifest.jsonl", args.cache).read_text().splitlines() if line]
     groups = {
@@ -33,11 +34,15 @@ def main() -> None:
     }
     samples = {"tesseract": [], "paddle": []}
     details = []
+    cohorts = {"previous": {"tesseract": [], "paddle": []}, "new": {"tesseract": [], "paddle": []}}
     for group, eligible in groups.items():
-        selected = sorted(eligible, key=lambda r: hashlib.sha256(("rs-paddle-v1:" + r["id"]).encode()).hexdigest())[:3]
-        if len(selected) != 3:
+        selected = sorted(eligible, key=lambda r: hashlib.sha256(("rs-paddle-v1:" + r["id"]).encode()).hexdigest())[
+            : args.per_group
+        ]
+        if len(selected) < 3:
             raise ValueError("insufficient fixed samples")
-        for row in selected:
+        for i, row in enumerate(selected):
+            cohort = "previous" if i < 3 else "new"
             image = download(row["image"], args.cache)
             truth = download(row["truth"]["text"], args.cache).read_text(encoding="utf-8")
             if not truth.strip() or len(truth) > 10000:
@@ -52,6 +57,7 @@ def main() -> None:
                 start = time.perf_counter()
                 error = None
                 model_hashes = None
+                low_confidence = 0
                 try:
                     result = parse("png", output.getvalue(), opts)
                     prediction = result.text
@@ -61,21 +67,27 @@ def main() -> None:
                         width, height = block.meta["image_size"]
                         assert 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height
                         model_hashes = block.meta.get("model_sha256")
+                        if name == "paddle" and block.meta.get("confidence", 1.0) < 0.7:
+                            low_confidence += 1
                 except ParseError as exc:
                     prediction, error = "", exc.code
-                samples[name].append({"id": row["id"], "group": group, "reference": truth, "prediction": prediction})
+                sample = {"id": row["id"], "group": group, "reference": truth, "prediction": prediction}
+                samples[name].append(sample)
+                cohorts[cohort][name].append(sample)
                 details.append(
                     {
                         "id": row["id"],
                         "group": group,
                         "engine": name,
+                        "cohort": cohort,
+                        "low_confidence_blocks": low_confidence,
                         "error": error,
                         "ms": (time.perf_counter() - start) * 1000,
                         "source_sha256": hashlib.sha256(image.read_bytes()).hexdigest(),
                         "model_sha256": model_hashes,
                     }
                 )
-            if group == "printed":
+            if group == "printed" and cohort == "previous":
                 pdf = io.BytesIO()
                 with Image.open(image) as source:
                     source.convert("RGB").save(pdf, format="PDF", resolution=150)
@@ -89,6 +101,11 @@ def main() -> None:
         "revision": REVISION,
         "metrics": {k: evaluate(v) for k, v in samples.items()},
         "details": details,
+        "cohort_metrics": {
+            cohort: {name: evaluate(rows) for name, rows in arms.items() if rows} for cohort, arms in cohorts.items()
+        },
+        "requested_per_group": args.per_group,
+        "actual_group_counts": {group: sum(r["group"] == group for r in samples["paddle"]) for group in groups},
         "automatic_promotion": False,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
