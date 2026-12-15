@@ -301,6 +301,7 @@ export function SourcesPage() {
       </div>
 
       {sel?.current_revision && ["png","jpg","jpeg"].includes(sel.current_revision.kind) && <ImageQuestion key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} />}
+      {sel?.status==="parsed"&&sel.current_revision?.kind==="xlsx"&&<FormulaCell key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id}/>}
       {sel?.status === "parsed" && (sel.current_revision?.kind === "csv" || sel.current_revision?.kind === "xlsx") && (
         <StructuredTable key={sel.current_revision.id} pid={pid} docId={sel.id} revisionId={sel.current_revision.id} kind={sel.current_revision.kind} />
       )}
@@ -485,5 +486,23 @@ function ImageQuestion({pid,docId,revisionId}: {pid:string;docId:string;revision
     <Button variant="primary" disabled={!confirm||!question.trim()||question.length>1000||run.isPending} onClick={()=>run.mutate()}>{run.isPending?"이미지 분석 중…":"이미지에 질문하기"}</Button>
     {run.isError&&<Notice tone="err">{errorMessage(run.error)}</Notice>}
     {run.data&&<div className="stack" aria-live="polite"><Badge tone="warn">미검증 시각 답변</Badge><p>{run.data.answer??"이미지에서 답을 확인하지 못했어요."}</p><Link to={`/projects/${pid}/sources/${docId}/review?rev=${encodeURIComponent(revisionId)}`}>원본 이미지 확인</Link><p className="muted">{run.data.model} · 원문 지문 {run.data.sha256.slice(0,16)} · 근거 범위 전체 이미지</p></div>}
+  </Card>;
+}
+
+
+type FormulaResult={sheet:string;cell:string;value:string;dependencies:{cell:string;source:string;value:string}[];sha256:string};
+function FormulaCell({pid,docId,revisionId}:{pid:string;docId:string;revisionId:string}) {
+  const endpoint=`/projects/${pid}/sources/${docId}/revisions/${revisionId}/xlsx-table`;
+  const [sheet,setSheet]=useState("");
+  const [cell,setCell]=useState("");
+  const sheets=useQuery({queryKey:["xlsx-sheets",pid,docId,revisionId],queryFn:()=>api.get<TableSchema>(endpoint)});
+  const run=useMutation({mutationFn:()=>api.post<FormulaResult>(endpoint+":formula",{sheet,cell:cell.trim().toUpperCase()})});
+  return <Card title="Excel 셀 수식 확인" actions={<Badge tone="neutral">제한 계산</Badge>}>
+    <p className="muted">같은 시트의 숫자·사칙연산·SUM/AVERAGE/MIN/MAX와 범위 참조만 지원해요. Excel 전체 수식과 동일한 결과를 보장하지 않아요.</p>
+    <SelectField id="formula-sheet" label="시트" value={sheet} options={[{value:"",label:"선택"},...(sheets.data?.sheets??[]).map(v=>({value:v,label:v}))]} disabled={run.isPending} onChange={e=>{setSheet(e.target.value);run.reset();}}/>
+    <TextField id="formula-cell" label="셀 주소 (예: D12)" value={cell} disabled={run.isPending} onChange={e=>{setCell(e.target.value);run.reset();}}/>
+    <Button disabled={!sheet||!cell.trim()||run.isPending} onClick={()=>run.mutate()}>수식 계산 및 근거 확인</Button>
+    {(run.isError||sheets.isError)&&<Notice tone="warn">{errorMessage(run.error??sheets.error)}</Notice>}
+    {run.data&&<div className="stack"><p><strong>{run.data.sheet}!{run.data.cell} = {run.data.value}</strong></p><p className="muted">원본 해시 {run.data.sha256.slice(0,16)} · 참조 {run.data.dependencies.length}셀</p><details><summary>계산에 사용한 셀과 수식</summary><table className="table"><thead><tr><th>셀</th><th>원본</th><th>계산값</th></tr></thead><tbody>{run.data.dependencies.map(d=><tr key={d.cell}><td>{d.cell}</td><td>{d.source}</td><td>{d.value}</td></tr>)}</tbody></table></details></div>}
   </Card>;
 }

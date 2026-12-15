@@ -1,0 +1,3 @@
+# Excel numeric formula evidence
+
+Read-only selected-cell calculation on the original immutable XLSX revision. Bounded same-sheet numeric arithmetic, SUM/AVERAGE/MIN/MAX, exact cell and range references, recursive dependency provenance. No eval, external references, unsupported functions, strings, dates, booleans, blank coercion or workbook mutation. Cycles and division by zero fail. Uses Decimal precision 50, not Excel binary floating-point semantics. Existing table and join calculation remains unchanged; formula-aware aggregate and cross-sheet formulas are not yet supported.
