@@ -1,0 +1,2 @@
+# Graph and visual evidence
+Local graph extraction uses a bounded JSON relation schema; review remains mandatory. Traversal favors longer exact seed entities before its cap. The actual eight-chunk public extraction audit measures coverage and exact source spans, not factual correctness. ChartQA fusion compares real OCR + BM25 and CLIP page ranks on 20 charts, retains the original eight-chart cache parity run, and records regressions without changing defaults.

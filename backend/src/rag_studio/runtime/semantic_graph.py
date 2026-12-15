@@ -11,6 +11,28 @@ from typing import Any
 import httpx
 
 RELATIONS = {"part_of", "located_in", "created_by", "uses", "founded_by", "related_to", "requires", "causes"}
+RELATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "edges": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "subject": {"type": "string", "maxLength": 100},
+                    "relation": {"type": "string", "enum": sorted(RELATIONS)},
+                    "object": {"type": "string", "maxLength": 100},
+                    "quote": {"type": "string", "maxLength": 500},
+                },
+                "required": ["subject", "relation", "object", "quote"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["edges"],
+    "additionalProperties": False,
+}
 MODEL = "qwen2.5:3b"
 URL = "http://127.0.0.1:11434"
 
@@ -37,7 +59,14 @@ def validate_edges(rows: Any, chunk: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if relation not in RELATIONS or not 1 <= len(subject) <= 100 or not 1 <= len(obj) <= 100:
             continue
-        if not 1 <= len(quote) <= 500 or subject not in quote or obj not in quote or key(subject) == key(obj):
+        if (
+            not 1 <= len(quote) <= 500
+            or not key(subject)
+            or not key(obj)
+            or subject not in quote
+            or obj not in quote
+            or key(subject) == key(obj)
+        ):
             continue
         start = text.find(quote)
         if start < 0 or text.find(quote, start + 1) >= 0:
@@ -66,7 +95,9 @@ def extract(chunks: list[dict[str, Any]], transport: httpx.BaseTransport | None 
     if not 1 <= len(chunks) <= 8:
         raise ValueError("청크를 1~8개 선택하세요")
     edges: list[dict[str, Any]] = []
-    with httpx.Client(timeout=60, trust_env=False, follow_redirects=False, transport=transport) as client:
+    with httpx.Client(
+        timeout=httpx.Timeout(180.0, connect=5.0), trust_env=False, follow_redirects=False, transport=transport
+    ) as client:
         tags = client.get(URL + "/api/tags")
         tags.raise_for_status()
         models = tags.json()["models"]
@@ -83,7 +114,7 @@ def extract(chunks: list[dict[str, Any]], transport: httpx.BaseTransport | None 
                 json={
                     "model": MODEL,
                     "stream": False,
-                    "format": "json",
+                    "format": RELATION_SCHEMA,
                     "messages": [
                         {
                             "role": "system",
@@ -95,12 +126,13 @@ def extract(chunks: list[dict[str, Any]], transport: httpx.BaseTransport | None 
                                 "No inference or negated facts. "
                                 "Allowed relations: "
                                 + ", ".join(sorted(RELATIONS))
-                                + ". Return empty edges if uncertain."
+                                + ". Return at most three strongest explicit edges per chunk. "
+                                "Return empty edges if uncertain."
                             ),
                         },
                         {"role": "user", "content": chunk["text"]},
                     ],
-                    "options": {"temperature": 0, "num_predict": 600},
+                    "options": {"temperature": 0, "num_predict": 384},
                 },
             )
             response.raise_for_status()
@@ -145,7 +177,13 @@ def reviewed_expansion(graph: dict[str, Any], question: str, allowed: set[str], 
     result = []
     for hop in range(1, max_hops + 1):
         upcoming = set()
-        for edge in sorted(edges, key=lambda e: e["id"]):
+        for edge in sorted(
+            edges,
+            key=lambda e: (
+                -max((len(n) for n in (e["subject_id"], e["object_id"]) if n in frontier), default=0),
+                e["id"],
+            ),
+        ):
             if edge["id"] in used or not frontier.intersection((edge["subject_id"], edge["object_id"])):
                 continue
             result.append({**edge, "hop": hop})

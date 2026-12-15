@@ -30,3 +30,12 @@ def test_reviewed_expansion_two_hops_and_scope():
     assert reviewed_expansion(graph, "Malice", {"a"}) == []
     assert fuse_reviewed(["x", "b"], rows, 3)[0][0] == "b"
     assert fuse_reviewed(["x"], [], 3) == []
+
+
+def test_reviewed_expansion_prioritizes_specific_entity_before_cap():
+    crowded = [edge("ab", f"other{i}", f"noise{i}") for i in range(40)]
+    target = edge("long exact entity", "answer", "target")
+    graph = {"edges": [*crowded, target]}
+    rows = reviewed_expansion(graph, "ab and long exact entity?", {e["chunk_id"] for e in graph["edges"]})
+    assert len(rows) == 30
+    assert rows[0]["chunk_id"] == "target"
