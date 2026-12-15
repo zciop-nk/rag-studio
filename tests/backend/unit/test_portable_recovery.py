@@ -11,7 +11,7 @@ def test_structured_recovery_requires_real_evidence_indices():
         '{"answer":"15일","citations":[true]}',
         '{"answer":"15일 [2]","citations":[1]}',
         '{"answer":"근거 부족","citations":[1]}',
-        'not JSON',
+        "not JSON",
     ):
         assert portable_llm.parse_structured_recovery(raw, evidence).status == "error"
     assert portable_llm.parse_structured_recovery('{"answer":"","citations":[]}', evidence).status == "abstained"
