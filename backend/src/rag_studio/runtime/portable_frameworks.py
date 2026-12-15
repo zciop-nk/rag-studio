@@ -57,7 +57,7 @@ def as_langgraph(search: Search) -> Any:
 
     def retrieve(state: SearchState) -> dict[str, Any]:
         _guard()
-        question = state["question"]
+        question = state.get("question")
         history = state.get("history", [])
         if not isinstance(question, str) or not 1 <= len(question.strip()) <= 2000:
             raise ValueError("question required")
@@ -66,7 +66,10 @@ def as_langgraph(search: Search) -> Any:
         return {"candidates": search(question, history)}
 
     def decide(state: SearchState) -> dict[str, Any]:
-        return {"status": "retrieved" if state["candidates"] else "no_evidence"}
+        candidates = state.get("candidates")
+        if candidates is None:
+            raise ValueError("retrieval must run before evidence check")
+        return {"status": "retrieved" if candidates else "no_evidence"}
 
     builder = graph.StateGraph(SearchState)
     builder.add_node("retrieve", retrieve)
