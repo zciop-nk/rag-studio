@@ -163,6 +163,7 @@ def diff(s: Session, pid: str, a_id: str, b_id: str) -> dict[str, Any]:
 def restore(s: Session, pid: str, vid: str) -> dict[str, Any]:
     """vid의 사본을 새 버전으로 만들고 활성화한다. 기존 버전·이력은 그대로 둔다."""
     src = get_version(s, pid, vid)
+    pipelines.require_manual_activation_allowed(s, pid, src.id)
     p = pipelines.get_pipeline(s, pid)
     previous = p.active_version_id
     seq = (s.scalar(select(func.max(PipelineVersion.seq)).where(PipelineVersion.pipeline_id == p.id)) or 0) + 1

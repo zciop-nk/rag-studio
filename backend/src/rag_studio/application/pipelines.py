@@ -211,6 +211,18 @@ def freeze(s: Session, pid: str, pl: str, note: str | None) -> PipelineVersion:
     return v
 
 
+def require_manual_activation_allowed(s: Session, pid: str, version_id: str) -> None:
+    comparisons = s.scalars(select(Job).where(Job.project_id == pid, Job.kind == "learning.compare"))
+    for job in comparisons:
+        if version_id not in job.params.get("version_ids", []):
+            continue
+        exp = s.get(ExperimentRow, job.params.get("experiment_id"))
+        if exp is not None and exp.project_id == pid and exp.limits.get("cycle_root_id"):
+            raise DomainError(
+                "CYCLE_REVIEW_REQUIRED", "반복 개선 후보는 별도 검증과 승인으로만 적용하세요", status_code=409
+            )
+
+
 def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
     final_test.lock(s)
     p = get_pipeline(s, pid, pl)
@@ -219,15 +231,7 @@ def activate(s: Session, pid: str, pl: str, version_id: str) -> Pipeline:
         raise NotFoundError("버전")
     if p.active_version_id == v.id:
         return p
-    comparisons = s.scalars(select(Job).where(Job.project_id == pid, Job.kind == "learning.compare"))
-    for job in comparisons:
-        if v.id not in job.params.get("version_ids", []):
-            continue
-        exp = s.get(ExperimentRow, job.params.get("experiment_id"))
-        if exp is not None and exp.project_id == pid and exp.limits.get("cycle_root_id"):
-            raise DomainError(
-                "CYCLE_REVIEW_REQUIRED", "반복 개선 후보는 별도 검증과 승인으로만 적용하세요", status_code=409
-            )
+    require_manual_activation_allowed(s, pid, v.id)
     p.active_version_id = v.id
     return p
 

@@ -143,6 +143,9 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0, adoption: bool = Fals
                 direct = client.post(f"/api/v1{base}/pipelines/default/versions/{candidate_id}:activate")
                 if direct.status_code != 409 or direct.json()["error"]["code"] != "CYCLE_REVIEW_REQUIRED":
                     raise ValueError("direct activation bypass")
+                restored = client.post(f"/api/v1{base}/pipelines/default/versions/{candidate_id}:restore")
+                if restored.status_code != 409 or restored.json()["error"]["code"] != "CYCLE_REVIEW_REQUIRED":
+                    raise ValueError("restore activation bypass")
                 # Independent public questions, not an official score: use internal reviewed DEV split.
                 review_id = data("POST", base + "/datasets", json={"name": "Independent internal review"})["id"]
                 question_map = {case["question"]: case for case in review_cases.values()}
@@ -171,6 +174,7 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0, adoption: bool = Fals
                 applied = client.post("/api/v1" + root_path + ":adopt", json=adopt_request)
                 adoption_report.update(
                     direct_activation_blocked=True,
+                    restore_activation_blocked=True,
                     no_consent_blocked=True,
                     review_baseline=data("GET", f"{base}/evaluations/{left['evaluation_id']}")["metrics"],
                     review_candidate=data("GET", f"{base}/evaluations/{right['evaluation_id']}")["metrics"],
