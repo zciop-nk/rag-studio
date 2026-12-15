@@ -203,5 +203,9 @@ def parse_pdf_paddle(data: bytes) -> ParseResult:
         doc.close()
     blocks.sort(key=lambda block: block.page or 0)
     return assemble(
-        blocks, "pdf.paddleocr", page_count=original.page_count, needs_ocr_pages=still_missing, warnings=_warnings(blocks)
+        blocks,
+        "pdf.paddleocr",
+        page_count=original.page_count,
+        needs_ocr_pages=still_missing,
+        warnings=_warnings(blocks),
     )
