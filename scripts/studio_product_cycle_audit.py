@@ -18,11 +18,18 @@ from rag_studio.settings import Settings
 from rag_studio.storage.migrate import upgrade
 
 
-def run(cache: Path, baseline_k: int = 1, offset: int = 0) -> dict[str, Any]:
+def run(cache: Path, baseline_k: int = 1, offset: int = 0, adoption: bool = False) -> dict[str, Any]:
     rows, digest = read_rows(cache)
     if baseline_k not in (1, 5) or offset not in (0, 16) or len(rows) < offset + 16:
         raise ValueError("unsupported audit cohort or baseline")
     corpus, cases = inputs(rows[offset : offset + 16])
+    review_cases: dict[str, Any] = {}
+    if adoption:
+        if len(rows) < 32:
+            raise ValueError("independent cohort missing")
+        other = 16 if offset == 0 else 0
+        review_corpus, review_cases = inputs(rows[other : other + 16])
+        corpus = sorted({d.id: d for d in [*corpus, *review_corpus]}.values(), key=lambda d: d.id)
     with tempfile.TemporaryDirectory(prefix="rs-public-cycle-") as temp:
         root = Path(temp)
         url = f"sqlite:///{(root / 'app.db').as_posix()}"
@@ -130,6 +137,62 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0) -> dict[str, Any]:
                     ev.split != "dev" for ev in s.scalars(select(EvaluationRow).where(EvaluationRow.project_id == pid))
                 ):
                     raise ValueError("unexpected split")
+            adoption_report: dict[str, Any] = {"enabled": adoption}
+            if adoption and result["recommended_version_id"]:
+                candidate_id = result["recommended_version_id"]
+                direct = client.post(f"/api/v1{base}/pipelines/default/versions/{candidate_id}:activate")
+                if direct.status_code != 409 or direct.json()["error"]["code"] != "CYCLE_REVIEW_REQUIRED":
+                    raise ValueError("direct activation bypass")
+                # Independent public questions, not an official score: use internal reviewed DEV split.
+                review_id = data("POST", base + "/datasets", json={"name": "Independent internal review"})["id"]
+                question_map = {case["question"]: case for case in review_cases.values()}
+                if set(question_map) & {case["question"] for case in cases.values()}:
+                    raise ValueError("question leakage")
+                text = "\n".join(json.dumps({"question": question}) for question in question_map)
+                data("POST", f"{base}/datasets/{review_id}:import-questions", json={"format": "jsonl", "text": text})
+                for case in data("GET", f"{base}/datasets/{review_id}/cases"):
+                    for cid in question_map[case["question"]]["gold"]:
+                        data("POST", f"{base}/cases/{case['id']}/gold-locators", json=locators[cid])
+                    data("PATCH", f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
+                data("POST", f"{base}/datasets/{review_id}:freeze")
+                review_request = {"dataset_id": review_id, "split": "dev", "k": 5}
+                left = data("POST", base + "/evaluations", json={**review_request, "version_id": vid})
+                right = data("POST", base + "/evaluations", json={**review_request, "version_id": candidate_id})
+                drain()
+                root_path = f"{base}/improvement-cycles/{result['id']}"
+                adopt_request = {
+                    "baseline_evaluation_id": left["evaluation_id"],
+                    "candidate_evaluation_id": right["evaluation_id"],
+                    "confirmed": True,
+                }
+                refused = client.post("/api/v1" + root_path + ":adopt", json={**adopt_request, "confirmed": False})
+                if refused.status_code != 409:
+                    raise ValueError("missing confirmation bypass")
+                applied = client.post("/api/v1" + root_path + ":adopt", json=adopt_request)
+                adoption_report.update(
+                    direct_activation_blocked=True,
+                    no_consent_blocked=True,
+                    review_baseline=data("GET", f"{base}/evaluations/{left['evaluation_id']}")["metrics"],
+                    review_candidate=data("GET", f"{base}/evaluations/{right['evaluation_id']}")["metrics"],
+                    applied=applied.is_success,
+                )
+                if applied.is_success:
+                    if applied.json()["data"]["adoption"]["status"] != "active":
+                        raise ValueError("adoption state missing")
+                    with app.state.db.session() as s:
+                        if pipelines.get_pipeline(s, pid).active_version_id != candidate_id:
+                            raise ValueError("candidate not activated")
+                    rolled = data("POST", root_path + ":rollback", json={"confirmed": True})
+                    if rolled["adoption"]["status"] != "rolled_back":
+                        raise ValueError("rollback failed")
+                    adoption_report["rollback"] = True
+                elif applied.status_code == 409 and applied.json()["error"]["code"] == "CYCLE_REVIEW_FAILED":
+                    adoption_report["rejected_by_independent_gate"] = True
+                else:
+                    raise ValueError(f"unexpected adoption result: {applied.text[:1000]}")
+                with app.state.db.session() as s:
+                    if pipelines.get_pipeline(s, pid).active_version_id != vid:
+                        raise ValueError("baseline not restored or preserved")
             cancelled = data("POST", path, json=config)
             cancel_path = f"{base}/improvement-cycles/{cancelled['id']}:cancel"
             if data("POST", cancel_path, json={})["status"] != "cancelled":
@@ -154,6 +217,7 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0) -> dict[str, Any]:
                 "stop_reason": result["reason"],
                 "cancelled": True,
                 "auto_activation": False,
+                "adoption": adoption_report,
             }
 
 
@@ -163,8 +227,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--baseline-k", type=int, choices=(1, 5), default=1)
     parser.add_argument("--offset", type=int, choices=(0, 16), default=0)
+    parser.add_argument("--adoption", action="store_true")
     args = parser.parse_args()
-    report = run(args.cache, args.baseline_k, args.offset)
+    report = run(args.cache, args.baseline_k, args.offset, args.adoption)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write(args.out, report)
     print(json.dumps({k: v for k, v in report.items() if k != "rounds"}, ensure_ascii=False), flush=True)
