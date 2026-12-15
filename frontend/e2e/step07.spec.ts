@@ -212,6 +212,9 @@ test("P06: 설정 차이·같은 조건 결과 → 되돌리기는 새 버전 ·
   expect(after.find((v: { seq: number }) => v.seq === 3).active).toBe(true);
 
   await page.goto(`/projects/${pid}`);
+  await expect(page.getByRole("region", { name: "지금 할 일" })).toBeVisible();
+  await expect(page.getByRole("progressbar", { name: "실행 기록으로 확인한 준비 단계" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "실제 질문으로 확인" })).toBeVisible();
   await expect(page.getByText(/의 Recall@5는 이전 평가\(v\d\)보다 .*(으로 같아요|→)/)).toBeVisible();
   await expect(page.getByText("활성 버전 v3", { exact: false })).toBeVisible();
   await expect(page.getByRole("link", { name: /^이전 평가 eval_/ })).toBeVisible();

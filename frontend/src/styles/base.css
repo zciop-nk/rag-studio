@@ -1065,3 +1065,43 @@ legend {
 .action-bar > * { min-width: 0; }
 .action-bar .field { flex: 1 1 auto; }
 .row > .field { min-width: 0; }
+
+
+/* Project home: readable, linear task flow, using the shared spacing and type tokens. */
+.project-home { max-width: 960px; }
+.project-home__next {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  padding: var(--space-6);
+  margin-bottom: var(--space-7);
+}
+.project-home__next > p { margin: 0 0 var(--space-3); }
+.project-home__next h2 { margin: 0 0 var(--space-2); font-size: var(--fs-title); line-height: var(--lh-title); }
+.project-home__next .row { margin-top: var(--space-4); }
+.project-home__section { margin-bottom: var(--space-7); min-width: 0; }
+.project-home__section h2 { margin: 0 0 var(--space-3); font-size: var(--fs-section); line-height: var(--lh-section); }
+.project-home__heading { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
+.project-home__progress { display: block; width: 100%; height: 8px; accent-color: var(--color-accent); }
+.project-home__steps, .project-home__jobs { margin: 0; padding: 0; list-style: none; }
+.project-home__steps li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-line);
+}
+.project-home__step-number { color: var(--color-ink-2); font-variant-numeric: tabular-nums; }
+.project-home__step-copy { min-width: 0; overflow-wrap: anywhere; }
+.project-home__step-copy p { margin: var(--space-1) 0 0; }
+.project-home__history { border-block: 1px solid var(--color-line); padding: var(--space-4) 0; margin-bottom: var(--space-5); }
+.project-home__history summary { cursor: pointer; }
+.project-home__history[open] summary { margin-bottom: var(--space-3); }
+.project-home__jobs li { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-2) 0; }
+.project-home__jobs time { margin-inline-start: auto; }
+@media (max-width: 640px) {
+  .project-home__next { padding: var(--space-4); }
+  .project-home__steps li { grid-template-columns: 20px minmax(0, 1fr); }
+  .project-home__steps li > .badge { grid-column: 2; justify-self: start; }
+  .project-home__jobs time { margin-inline-start: 0; }
+}

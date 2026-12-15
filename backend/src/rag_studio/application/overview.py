@@ -22,9 +22,8 @@ from ..storage.models_data import (
     Job,
     PipelineVersion,
     RunRow,
-    Snapshot,
 )
-from . import evaluations, pipelines
+from . import evaluations, pipelines, snapshots
 from .projects import get_project, source_count, to_out
 
 CHANGE_METRIC = "recall"
@@ -121,7 +120,7 @@ def overview(s: Session, pid: str) -> Overview:
     p = get_project(s, pid)
     base = f"/projects/{pid}"
     n_src = source_count(s, pid)
-    has_snap = s.scalar(select(func.count()).select_from(Snapshot).where(Snapshot.project_id == pid)) or 0
+    has_snap = snapshots.latest_regular(s, pid) is not None
     pl = pipelines.get_pipeline(s, pid)
     active = s.get(PipelineVersion, pl.active_version_id) if pl.active_version_id else None
     ds_rows = list(s.scalars(select(Dataset).where(Dataset.project_id == pid).order_by(Dataset.created_at.desc())))
@@ -195,6 +194,13 @@ def overview(s: Session, pid: str) -> Overview:
             reason="아직 자료가 없어요 — 문서를 넣어야 구성을 시작할 수 있어요",
             href=f"{base}/sources",
         )
+    elif pending or failed:
+        nxt = NextAction(
+            kind="review_sources",
+            label="자료 처리 상태 확인",
+            reason="아직 읽지 못했거나 처리 중인 자료가 있어요.",
+            href=f"{base}/sources",
+        )
     elif not has_snap:
         nxt = NextAction(
             kind="create_snapshot",
@@ -208,13 +214,6 @@ def overview(s: Session, pid: str) -> Overview:
             label="파이프라인 구성하기",
             reason="활성 구성 버전이 없어요 — Builder에서 색인을 만들고 버전을 저장·적용하세요",
             href=f"{base}/builder",
-        )
-    elif pending or failed:
-        nxt = NextAction(
-            kind="review_sources",
-            label="자료 처리 상태 확인",
-            reason="아직 읽지 못했거나 처리 중인 자료가 있어요.",
-            href=f"{base}/sources",
         )
     elif not snapshot_current:
         nxt = NextAction(
