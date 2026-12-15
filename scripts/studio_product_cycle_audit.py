@@ -148,13 +148,15 @@ def run(cache: Path, baseline_k: int = 1, offset: int = 0, adoption: bool = Fals
                     raise ValueError("restore activation bypass")
                 # Independent public questions, not an official score: use internal reviewed DEV split.
                 review_id = data("POST", base + "/datasets", json={"name": "Independent internal review"})["id"]
-                question_map = {case["question"]: case for case in review_cases.values()}
-                if set(question_map) & {case["question"] for case in cases.values()}:
+                question_map = {case["question"].strip(): case for case in review_cases.values()}
+                if len(question_map) != len(review_cases) or set(question_map) & {
+                    case["question"].strip() for case in cases.values()
+                }:
                     raise ValueError("question leakage")
                 text = "\n".join(json.dumps({"question": question}) for question in question_map)
                 data("POST", f"{base}/datasets/{review_id}:import-questions", json={"format": "jsonl", "text": text})
                 for case in data("GET", f"{base}/datasets/{review_id}/cases"):
-                    for cid in question_map[case["question"]]["gold"]:
+                    for cid in question_map[case["question"].strip()]["gold"]:
                         data("POST", f"{base}/cases/{case['id']}/gold-locators", json=locators[cid])
                     data("PATCH", f"{base}/cases/{case['id']}", json={"review_status": "reviewed"})
                 data("POST", f"{base}/datasets/{review_id}:freeze")
