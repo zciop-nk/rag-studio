@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -34,8 +35,10 @@ def test_local_model_answer_contract_and_no_remote_provider():
 @pytest.mark.parametrize(
     ("first", "second", "expected_status", "expected_calls"),
     [
-        ("15일", "15일 [1]", "answered", 2),
-        ("15일", "15일 [9]", "error", 2),
+        ("15일", '{"answer":"15일","citations":[1]}', "answered", 2),
+        ("15일", '{"answer":"15일","citations":[9]}', "error", 2),
+        ("15일", "15일 [1]", "error", 2),
+        ("15일", '{"answer":"","citations":[]}', "abstained", 2),
         ("15일 [9]", "15일 [1]", "error", 1),
         ("15일 [1]", "15일 [9]", "answered", 1),
     ],
@@ -49,6 +52,12 @@ def test_portable_citation_recovery_is_bounded(first, second, expected_status, e
         if request.url.path == "/api/show":
             return httpx.Response(200, json={})
         calls.append(request.url.path)
+        payload = json.loads(request.content)
+        if len(calls) == 2:
+            assert payload["format"]["properties"]["citations"]["items"]["maximum"] == 1
+            assert payload["options"]["temperature"] == 0
+        else:
+            assert "format" not in payload
         return httpx.Response(200, json={"message": {"content": first if len(calls) == 1 else second}})
 
     params = SimpleNamespace(

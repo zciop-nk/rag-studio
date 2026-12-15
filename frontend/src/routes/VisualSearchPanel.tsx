@@ -5,7 +5,7 @@ import { api, errorMessage } from "../api/client";
 
 type Snapshot = { id: string; seq: number; documents: { id: string; name: string; revision_id: string }[] };
 type Hit = { document_id: string; revision_id: string; name: string; page: number; similarity: number; visual_rank: number; text_rank: number | null; fusion_score: number | null };
-type Result = { candidate_count: number; hits: Hit[]; model_sha256: string; strategy: string; text_matched_pages: number };
+type Result = { candidate_count: number; hits: Hit[]; model_sha256: string; strategy: string; text_matched_pages: number; embedding_cache: { enabled: boolean; hit: boolean } };
 type Answer = { answer: string | null; status: string; model: string; evidence: { document_id: string; revision_id: string; page: number; source_sha256: string } };
 
 export function VisualSearchPanel({ pid }: { pid: string }) {
@@ -14,11 +14,12 @@ export function VisualSearchPanel({ pid }: { pid: string }) {
   const [question, setQuestion] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [fuse,setFuse]=useState(false);
+  const [cache,setCache]=useState(false);
   const [selected,setSelected]=useState<Hit|null>(null);
   const [answerConsent,setAnswerConsent]=useState(false);
   const snapshots = useQuery({ queryKey: ["visual-snapshots", pid], queryFn: () => api.get<Snapshot[]>(`/projects/${pid}/snapshots`) });
   const search = useMutation({ mutationFn: () => api.post<Result>(`/projects/${pid}/visual-search`, {
-    snapshot_id: sid, revision_id: rid || null, question, confirm_local: confirm, include_text_search: fuse,
+    snapshot_id: sid, revision_id: rid || null, question, confirm_local: confirm, include_text_search: fuse, use_embedding_cache: cache,
   }) });
   const answer=useMutation({mutationFn: (hit:Hit)=>api.post<Answer>(`/projects/${pid}/visual-search:answer`, {
     snapshot_id:sid,revision_id:hit.revision_id,page:hit.page,question,confirm_local:answerConsent,
@@ -36,9 +37,11 @@ export function VisualSearchPanel({ pid }: { pid: string }) {
     <label>시각 검색 질문 <input disabled={busy} value={question} maxLength={1000} onChange={e => { setQuestion(e.target.value); reset(); }} /></label>
     <label><input type="checkbox" checked={confirm} disabled={busy} onChange={e => setConfirm(e.target.checked)} /> 로컬 모델 실행에 동의</label>
     <label><input type="checkbox" checked={fuse} disabled={busy} onChange={e=>{setFuse(e.target.checked);reset();}}/> 현재 RAG 텍스트 검색과 페이지 순위 결합 (실험)</label>
+    <label><input type="checkbox" checked={cache} disabled={busy} onChange={e=>{setCache(e.target.checked);reset();}}/> 이 프로젝트에 이미지 임베딩 저장 (최근 검색 대상 1세트)</label>
     <button type="button" disabled={!sid || !question.trim() || !confirm || busy} onClick={() => {reset();search.mutate();}}>{search.isPending ? "검색 중…" : "시각 검색"}</button>
     {search.isError && <p role="alert">{errorMessage(search.error)}</p>}
     {search.data && <div aria-live="polite"><p>{search.data.candidate_count}개 후보 · 모델 해시 {search.data.model_sha256.slice(0, 12)}</p>
+      <p>이미지 임베딩 캐시: {search.data.embedding_cache.enabled?(search.data.embedding_cache.hit?"재사용":"새로 계산"):"사용 안 함"}</p>
       <p>{search.data.strategy==="page_rrf"?`텍스트와 일치한 페이지 ${search.data.text_matched_pages}개 · 순위 결합`:"시각 유사도 순위"}</p>
       <ol>{search.data.hits.map(h => <li key={h.revision_id + ":" + h.page}>
         {h.name} · {h.page}페이지 · 시각 유사도 {h.similarity.toFixed(3)} · 시각 순위 {h.visual_rank} · 텍스트 순위 {h.text_rank??"없음"}
