@@ -178,7 +178,6 @@ def extract(
                 URL + "/api/chat",
                 json={
                     "model": MODEL,
-        "extraction_mode": mode,
                     "stream": False,
                     "format": fmt,
                     "messages": [
