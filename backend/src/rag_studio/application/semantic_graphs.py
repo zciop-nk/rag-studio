@@ -51,7 +51,10 @@ def build(s: Session, fs: FileStore | None, pid: str, sid: str, body: dict[str, 
         for c in sorted(rows, key=lambda c: c.id)
     ]
     try:
-        graph = semantic_graph.extract(chunks)
+        mode = body.get("extraction_mode", "verbatim")
+        if not isinstance(mode, str):
+            raise ValueError("invalid extraction mode")
+        graph = semantic_graph.extract(chunks, mode=mode)
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise DomainError("GRAPH_EXTRACTION_FAILED", "로컬 관계 추출에 실패했어요", status_code=422) from exc
     graph.update({"snapshot_id": sid, "snapshot_hash": snap.content_hash, "chunk_ids": ids})

@@ -30,10 +30,12 @@ def main():
         for c in selected
     ]
     graph = semantic_graph.extract(chunks)
+    candidate = semantic_graph.extract(chunks, mode="sentence_index")
     source = {c["id"]: c for c in chunks}
-    for edge in graph["edges"]:
-        assert edge["status"] == "unverified_draft"
-        assert semantic_graph.validate_edges([edge], source[edge["chunk_id"]]) == [edge]
+    for arm in (graph, candidate):
+        for edge in arm["edges"]:
+            assert edge["status"] == "unverified_draft"
+            assert semantic_graph.validate_edges([edge], source[edge["chunk_id"]]) == [edge]
     assert not semantic_graph.reviewed_expansion(graph, " ".join(c["text"] for c in chunks), set(source))
     report = {
         "dataset_sha256": digest,
@@ -43,6 +45,9 @@ def main():
         "chunk_ids": list(source),
         "edges": graph["edges"],
         "n_edges": len(graph["edges"]),
+        "candidate_edges": candidate["edges"],
+        "candidate_count": len(candidate["edges"]),
+        "candidate_covered_chunks": len({e["chunk_id"] for e in candidate["edges"]}),
         "covered_chunks": len({e["chunk_id"] for e in graph["edges"]}),
         "exact_span_contract": True,
         "semantic_truth_reviewed": False,
@@ -50,7 +55,7 @@ def main():
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps({k: v for k, v in report.items() if k != "edges"}, ensure_ascii=False))
+    print(json.dumps({k: v for k, v in report.items() if k not in ("edges", "candidate_edges")}, ensure_ascii=False))
     if not graph["edges"]:
         raise ValueError("model produced no valid relation drafts")
 
