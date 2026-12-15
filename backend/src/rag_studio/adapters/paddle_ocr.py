@@ -120,7 +120,9 @@ def _blocks(
     return blocks
 
 
-def _image_blocks(data: bytes, kind: str, page: int = 1, space: str = "exif-oriented-image") -> list[ParsedBlock]:
+def _image_blocks(
+    data: bytes, kind: str, page: int = 1, space: str = "exif-oriented-image", *, contrast: bool = False
+) -> list[ParsedBlock]:
     if len(data) > MAX_BYTES:
         raise ParseError("FILE_TOO_LARGE", "이미지는 15MB까지 지원해요")
     from PIL import Image, ImageOps
@@ -136,11 +138,17 @@ def _image_blocks(data: bytes, kind: str, page: int = 1, space: str = "exif-orie
                     raise ParseError("IMAGE_TOO_LARGE", "이미지는 2천만 픽셀까지 지원해요")
                 oriented = ImageOps.exif_transpose(image).convert("RGB")
                 width, height = oriented.size
+                if contrast:
+                    oriented = ImageOps.autocontrast(ImageOps.grayscale(oriented), cutoff=1).convert("RGB")
                 oriented.save(path, format="PNG")
         except (OSError, ValueError, Image.DecompressionBombError) as exc:
             raise ParseError("IMAGE_CORRUPT", "이미지를 읽지 못했어요") from exc
         rows, hashes = _run(path)
-    return _blocks(rows, width, height, page, hashes, space)
+    blocks = _blocks(rows, width, height, page, hashes, space)
+    if contrast:
+        for block in blocks:
+            block.meta["preprocessing"] = "grayscale_autocontrast_1pct"
+    return blocks
 
 
 def _warnings(blocks: list[ParsedBlock]) -> list[dict[str, Any]]:
@@ -161,8 +169,8 @@ def _warnings(blocks: list[ParsedBlock]) -> list[dict[str, Any]]:
     return warnings
 
 
-def parse_image_paddle(kind: str, data: bytes) -> ParseResult:
-    blocks = _image_blocks(data, kind)
+def parse_image_paddle(kind: str, data: bytes, *, contrast: bool = False) -> ParseResult:
+    blocks = _image_blocks(data, kind, contrast=contrast)
     return assemble(
         blocks, "image.paddleocr", page_count=1, needs_ocr_pages=[] if blocks else [1], warnings=_warnings(blocks)
     )

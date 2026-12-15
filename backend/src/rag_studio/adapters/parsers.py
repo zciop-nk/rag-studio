@@ -296,10 +296,10 @@ def parse(kind: str, data: bytes, options: dict[str, Any] | None = None) -> Pars
             from .image_ocr import parse_image
 
             engine = options.get("image_engine", "tesseract")
-            if engine == "paddle":
+            if engine in ("paddle", "paddle-contrast"):
                 from .paddle_ocr import parse_image_paddle
 
-                return parse_image_paddle(kind, data)
+                return parse_image_paddle(kind, data, contrast=engine == "paddle-contrast")
             if engine != "tesseract":
                 raise ParseError("OCR_PROFILE_INVALID", "지원하지 않는 이미지 OCR 엔진이에요")
             return parse_image(kind, data, psm=options.get("image_psm", 11))

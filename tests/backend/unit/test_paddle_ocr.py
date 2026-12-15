@@ -50,3 +50,19 @@ def test_low_confidence_warning_retains_source():
     assert blocks[0].text == "금액 15원"
     assert warnings[-1]["code"] == "OCR_LOW_CONFIDENCE"
     assert warnings[-1]["pages"] == [1] and warnings[-1]["count"] == 1
+
+
+def test_contrast_preserves_pixel_coordinate_space(monkeypatch):
+    def run(path):
+        with Image.open(path) as image:
+            assert image.size == (100, 60)
+            assert image.getpixel((0, 0))[0] == image.getpixel((0, 0))[1]
+        return [{"text": "손글씨", "score": 0.8, "polygon": [[1, 2], [40, 2], [40, 20], [1, 20]]}], {}
+
+    monkeypatch.setattr(paddle_ocr, "_run", run)
+    raw = io.BytesIO()
+    Image.new("RGB", (100, 60), (200, 180, 150)).save(raw, "PNG")
+    result = parse("png", raw.getvalue(), {"image_engine": "paddle-contrast"})
+    assert result.blocks[0].meta["preprocessing"] == "grayscale_autocontrast_1pct"
+    assert result.blocks[0].meta["bbox_px"] == [1, 2, 40, 20]
+    assert result.blocks[0].meta["image_size"] == [100, 60]

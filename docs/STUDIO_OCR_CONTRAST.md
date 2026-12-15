@@ -1,0 +1,2 @@
+# Experimental contrast OCR
+Explicit image_engine=paddle-contrast applies grayscale autocontrast to the EXIF-oriented image before local inference without resizing or changing its pixel geometry. Metadata records preprocessing and original coordinates. Compare the same 12 public images against Tesseract and unmodified PaddleOCR; preserve separate handwriting and printed metrics. Confidence is not used to select a winner and no default changes. No external source transfer.

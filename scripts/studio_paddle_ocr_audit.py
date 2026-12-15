@@ -32,9 +32,9 @@ def main() -> None:
             and any(key in r["slice"].casefold() for key in ("handwritten", "handwriting", "손글씨"))
         ],
     }
-    samples = {"tesseract": [], "paddle": []}
+    samples = {"tesseract": [], "paddle": [], "paddle_contrast": []}
     details = []
-    cohorts = {"previous": {"tesseract": [], "paddle": []}, "new": {"tesseract": [], "paddle": []}}
+    cohorts = {cohort: {name: [] for name in samples} for cohort in ("previous", "new")}
     for group, eligible in groups.items():
         selected = sorted(eligible, key=lambda r: hashlib.sha256(("rs-paddle-v1:" + r["id"]).encode()).hexdigest())[
             : args.per_group
@@ -53,6 +53,7 @@ def main() -> None:
             for name, opts in (
                 ("tesseract", {"image_psm": 11 if group == "printed" else 6}),
                 ("paddle", {"image_engine": "paddle"}),
+                ("paddle_contrast", {"image_engine": "paddle-contrast"}),
             ):
                 start = time.perf_counter()
                 error = None
@@ -67,7 +68,7 @@ def main() -> None:
                         width, height = block.meta["image_size"]
                         assert 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height
                         model_hashes = block.meta.get("model_sha256")
-                        if name == "paddle" and block.meta.get("confidence", 1.0) < 0.7:
+                        if name.startswith("paddle") and block.meta.get("confidence", 1.0) < 0.7:
                             low_confidence += 1
                 except ParseError as exc:
                     prediction, error = "", exc.code
