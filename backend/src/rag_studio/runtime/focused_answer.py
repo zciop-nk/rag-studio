@@ -84,11 +84,7 @@ def resolve_unique_span(text: str, evidence: Sequence[generate.EvidenceItem]) ->
     phrase = text.strip()
     if not 1 <= len(phrase) <= 160 or generate.INJECTION.search(phrase) or not any(c.isalnum() for c in phrase):
         return parsed
-    matches = {
-        item.chunk_id
-        for item in evidence
-        if phrase in item.text and not generate.INJECTION.search(item.text)
-    }
+    matches = {item.chunk_id for item in evidence if phrase in item.text and not generate.INJECTION.search(item.text)}
     if len(matches) != 1:
         return parsed
     return generate.GenResult(
