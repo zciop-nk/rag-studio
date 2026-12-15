@@ -56,7 +56,9 @@ def main() -> None:
         assert not cold_hit and warm_hit and digest == warm_digest
         max_error = max(abs(a - b) for x, y in zip(matrix, warm, strict=True) for a, b in zip(x, y, strict=True))
         assert max_error <= 0.00001
-        assert [visual_retrieval.rank(row, count) for row in matrix] == [visual_retrieval.rank(row, count) for row in warm]
+        assert [visual_retrieval.rank(row, count) for row in matrix] == [
+            visual_retrieval.rank(row, count) for row in warm
+        ]
     ranks = [visual_retrieval.rank(scores, count).index(i) + 1 for i, scores in enumerate(matrix)]
     report = {
         "dataset": REPO,

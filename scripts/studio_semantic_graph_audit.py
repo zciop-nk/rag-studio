@@ -1,4 +1,5 @@
 """Actual local semantic extraction audit; extracted drafts are never approved automatically."""
+
 from __future__ import annotations
 
 import argparse
