@@ -70,7 +70,12 @@ def _blocks(
         if not isinstance(row, dict):
             raise ParseError("OCR_OUTPUT_INVALID", "인식 결과 형식이 올바르지 않아요")
         text, score, polygon = row.get("text"), row.get("score"), row.get("polygon")
-        if not isinstance(text, str) or len(text) > 5000 or type(score) not in (int, float):
+        if (
+            not isinstance(text, str)
+            or len(text) > 5000
+            or not isinstance(score, (int, float))
+            or isinstance(score, bool)
+        ):
             raise ParseError("OCR_OUTPUT_INVALID", "인식 결과 형식이 올바르지 않아요")
         if not text.strip():
             continue
