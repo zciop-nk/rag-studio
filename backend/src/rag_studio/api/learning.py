@@ -334,3 +334,8 @@ def build_semantic_graph(pid: str, sid: str, s: DB, fs: FS, body: dict[str, Any]
 @router.get("/projects/{pid}/snapshots/{sid}/semantic-graph")
 def read_semantic_graph(pid: str, sid: str, s: DB, fs: FS, query: str | None = None) -> dict[str, Any]:
     return {"data": semantic_graphs.read(s, fs, pid, sid, query)}
+
+
+@router.post("/projects/{pid}/snapshots/{sid}/semantic-graph:review")
+def review_semantic_graph(pid: str, sid: str, s: DB, fs: FS, body: dict[str, Any]) -> dict[str, Any]:
+    return {"data": semantic_graphs.review(s, fs, pid, sid, body)}

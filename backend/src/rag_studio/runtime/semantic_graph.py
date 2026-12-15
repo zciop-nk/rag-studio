@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import unicodedata
 from typing import Any
 
@@ -122,3 +124,47 @@ def search(graph: dict[str, Any], query: str) -> list[dict[str, Any]]:
         return []
     direct = {node for e in graph["edges"] for node in (e["subject_id"], e["object_id"]) if term in node}
     return [e for e in graph["edges"] if e["subject_id"] in direct or e["object_id"] in direct]
+
+
+def edge_id(edge: dict[str, Any]) -> str:
+    fields = ("subject_id", "relation", "object_id", "chunk_id", "char_start", "char_end", "quote")
+    raw = json.dumps([edge[k] for k in fields], ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def reviewed_expansion(graph: dict[str, Any], question: str, allowed: set[str], max_hops: int = 2) -> list[dict]:
+    """Exact entity mentions seed only reviewed edges; bounded undirected evidence traversal."""
+    if not 1 <= max_hops <= 2:
+        raise ValueError("invalid hop limit")
+    edges = [e for e in graph["edges"] if e["status"] == "reviewed" and e["chunk_id"] in allowed]
+    text = key(question)
+    nodes = {n for e in edges for n in (e["subject_id"], e["object_id"])}
+    frontier = {n for n in nodes if len(n) >= 2 and re.search(r"(?<![a-z0-9])" + re.escape(n) + r"(?![a-z0-9])", text)}
+    visited = set(frontier)
+    used: set[str] = set()
+    result = []
+    for hop in range(1, max_hops + 1):
+        upcoming = set()
+        for edge in sorted(edges, key=lambda e: e["id"]):
+            if edge["id"] in used or not frontier.intersection((edge["subject_id"], edge["object_id"])):
+                continue
+            result.append({**edge, "hop": hop})
+            used.add(edge["id"])
+            upcoming.update((edge["subject_id"], edge["object_id"]))
+            if len(result) >= 30:
+                return result
+        frontier = upcoming - visited
+        visited.update(frontier)
+        if not frontier:
+            break
+    return result
+
+
+def fuse_reviewed(baseline: list[str], relations: list[dict], limit: int) -> list[tuple[str, float]]:
+    if not relations:
+        return []
+    graph_ids = list(dict.fromkeys(e["chunk_id"] for e in relations))
+    base_scores = {cid: 1 / (60 + i) for i, cid in enumerate(baseline, 1)}
+    for i, cid in enumerate(graph_ids, 1):
+        base_scores[cid] = base_scores.get(cid, 0) + 1 / (60 + i)
+    return sorted(base_scores.items(), key=lambda item: -item[1])[:limit]
