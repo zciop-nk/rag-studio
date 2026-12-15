@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import parsers
-from ..application import budget, final_test, learning, pipelines, snapshots, sources
+from ..application import budget, final_test, learning, pipelines, semantic_graphs, snapshots, sources
 from ..application.projects import get_project
 from ..errors import DomainError
 from ..runtime import llm, topic_advisor
@@ -324,3 +324,18 @@ def compare_parameter(pid: str, s: DB, body: ParameterInput) -> dict[str, Any]:
             s, pid, body.dataset_id, body.split, snap.id, variants, f"설정 비교: {body.parameter}"
         )
     }
+
+
+@router.post("/projects/{pid}/snapshots/{sid}/semantic-graph")
+def build_semantic_graph(pid: str, sid: str, s: DB, fs: FS, body: dict[str, Any]) -> dict[str, Any]:
+    return {"data": semantic_graphs.build(s, fs, pid, sid, body)}
+
+
+@router.get("/projects/{pid}/snapshots/{sid}/semantic-graph")
+def read_semantic_graph(pid: str, sid: str, s: DB, fs: FS, query: str | None = None) -> dict[str, Any]:
+    return {"data": semantic_graphs.read(s, fs, pid, sid, query)}
+
+
+@router.post("/projects/{pid}/snapshots/{sid}/semantic-graph:review")
+def review_semantic_graph(pid: str, sid: str, s: DB, fs: FS, body: dict[str, Any]) -> dict[str, Any]:
+    return {"data": semantic_graphs.review(s, fs, pid, sid, body)}

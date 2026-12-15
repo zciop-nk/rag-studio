@@ -30,14 +30,14 @@ from ..domain.schemas import (
     TokenUsage,
 )
 from ..errors import DomainError, NotFoundError
-from ..runtime import answer_evidence, engine, filters, llm
+from ..runtime import answer_evidence, engine, filters, llm, semantic_graph
 from ..runtime import generate as gen
 from ..runtime.dense import IndexMismatchError
 from ..runtime.execution_cache import ExecutionCache
 from ..runtime.nodes import SpecError, params_of, validate_spec
 from ..storage.files import FileStore
 from ..storage.models_data import Chunk, Pipeline, PipelineVersion, RunRow
-from . import budget, jobs, pipelines
+from . import budget, jobs, pipelines, semantic_graphs
 from .pipelines import find_index, get_pipeline, load_artifacts, parse_spec, resolve_snapshot
 
 TRANSPORT: httpx.BaseTransport | None = None  # 테스트에서 제공자 HTTP 응답을 재현할 때만 바꾼다
@@ -131,6 +131,7 @@ def run_query(
     deadline: float | None = None,
     history: list[str] | None = None,
     execution_cache: ExecutionCache | None = None,
+    use_reviewed_graph: bool = False,
 ) -> dict[str, Any]:
     llm.check_deadline(deadline)
     question = question.strip()
@@ -179,6 +180,39 @@ def run_query(
         raise DomainError("SPEC_INVALID", str(e), status_code=422, details={"issues": e.issues}) from e
 
     rewritten = next((n["question"] for n in notes if n["kind"] == "answer_query"), question)
+    if use_reviewed_graph:
+        if kind != "query" or s.info.get("remote"):
+            raise DomainError("GRAPH_LOCAL_ONLY", "검토 그래프는 로컬 직접 질의 전용이에요", status_code=422)
+        if any(n.type == "filter.meta" or "temporal" in n.type for n in spec.nodes):
+            raise DomainError(
+                "GRAPH_FILTER_CONFLICT", "필터·시간 조건이 있는 구성은 그래프 결합을 지원하지 않아요", status_code=422
+            )
+        g0 = time.perf_counter()
+        graph = semantic_graphs.read(s, files, pid, snap.id)
+        relations = semantic_graph.reviewed_expansion(graph, rewritten, set(art.corpus))
+        ranked = semantic_graph.fuse_reviewed([c.chunk_id for c in cands], relations, min(100, max(5, len(cands))))
+        if ranked:
+            cands = [
+                Candidate(chunk_id=cid, rank=i, score=score, score_type=ScoreType.RRF)
+                for i, (cid, score) in enumerate(ranked, 1)
+            ]
+            stages.append(
+                Stage(
+                    name="reviewed_graph:rrf",
+                    latency_ms=round((time.perf_counter() - g0) * 1000, 3),
+                    candidates=cands,
+                )
+            )
+        notes.append(
+            {
+                "kind": "reviewed_graph",
+                "experimental": True,
+                "graph_model_digest": graph.get("model_digest"),
+                "relations": relations,
+                "matched": len(relations),
+                "baseline_preserved": not bool(ranked),
+            }
+        )
     answer_node = next((n for n in spec.nodes if n.type.startswith("answer.") and n.id in spec.lanes.online), None)
     answer: str | None = None
     ans_status: AnswerStatus | None = None

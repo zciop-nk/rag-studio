@@ -80,6 +80,7 @@ jobs:
           mkdir -p dist
           curl -fsS http://127.0.0.1:11434/api/tags > dist/ollama-model-manifest.json
       - run: uv run --no-sync pytest tests/backend/unit/test_generation.py -k test_actual_ollama_pipeline -v
+      - run: uv run --no-sync pytest tests/backend/unit/test_exports.py -k test_local_llm_export_opt_in_and_actual_endpoint -v
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -122,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -179,7 +180,7 @@ jobs:
 
   e2e:
     name: E2E (ubuntu, 실제 백엔드 + axe + 3폭 스크린샷)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       PYTHONUTF8: "1"
     steps:

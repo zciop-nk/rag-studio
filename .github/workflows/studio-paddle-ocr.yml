@@ -1,0 +1,45 @@
+name: Studio Korean PaddleOCR actual audit
+on:
+  pull_request:
+    paths:
+      - 'backend/src/rag_studio/adapters/paddle_*.py'
+      - 'backend/src/rag_studio/adapters/parsers.py'
+      - 'scripts/studio_paddle_ocr_audit.py'
+      - '.github/workflows/studio-paddle-ocr.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK: "True"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-kor tesseract-ocr-eng libgl1
+      - name: Separate local PaddleOCR environment
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/paddle"
+          uv pip install --python "$RUNNER_TEMP/paddle/bin/python" paddleocr==3.3.0 paddlepaddle==3.2.0
+          echo "RS_PADDLE_PYTHON=$RUNNER_TEMP/paddle/bin/python" >> "$GITHUB_ENV"
+      - name: Prepare public models before source inference
+        run: |
+          uv run --no-sync python -c 'import os; from huggingface_hub import snapshot_download; from pathlib import Path; p=Path(os.environ["RUNNER_TEMP"]); snapshot_download("PaddlePaddle/PP-OCRv5_mobile_det", local_dir=p/"det", token=False); snapshot_download("PaddlePaddle/korean_PP-OCRv5_mobile_rec", local_dir=p/"rec", token=False)'
+          echo "RS_PADDLE_DET_DIR=$RUNNER_TEMP/det" >> "$GITHUB_ENV"
+          echo "RS_PADDLE_REC_DIR=$RUNNER_TEMP/rec" >> "$GITHUB_ENV"
+          sha256sum "$RUNNER_TEMP/det/inference.pdiparams" "$RUNNER_TEMP/rec/inference.pdiparams"
+      - run: uv run --locked --with pypdfium2==4.30.0 python scripts/studio_paddle_ocr_audit.py --cache "$RUNNER_TEMP/hf" --out dist/paddle-ocr-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paddle-ocr-audit
+          path: dist/paddle-ocr-audit.json

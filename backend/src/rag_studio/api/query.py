@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
-from ..application import budget, jobs
+from ..application import budget, jobs, visual_search
 from ..application import query as svc
 from ..application.projects import get_project
 from ..errors import DomainError
@@ -53,6 +53,7 @@ def query(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> d
             mode=mode,
             confirm_cost=body.get("confirm_cost") is True,
             history=_history(body),
+            use_reviewed_graph=body.get("use_reviewed_graph") is True,
         )
     }
 
@@ -148,3 +149,15 @@ def test_provider(provider_id: str, s: DB, body: Annotated[dict[str, Any], Body(
             "cost": cost,
         }
     }
+
+
+@router.post("/projects/{pid}/visual-search")
+def search_visual(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": visual_search.search(s, _fs(fs), pid, body)}
+
+
+@router.post("/projects/{pid}/visual-search:answer")
+def answer_visual(pid: str, s: DB, fs: FS, body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    get_project(s, pid)
+    return {"data": visual_search.answer_page(s, _fs(fs), pid, body)}

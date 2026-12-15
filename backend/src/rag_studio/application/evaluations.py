@@ -17,7 +17,7 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -443,6 +443,10 @@ def _locators(s: Session, chunk_ids: list[str]) -> dict[str, Locator]:
     }
 
 
+class _CacheArgs(TypedDict, total=False):
+    execution_cache: ExecutionCache
+
+
 def run_case(
     s: Session,
     files: Any,
@@ -458,6 +462,7 @@ def run_case(
     deadline = t0 + ev.limits.get("timeout_s", 30)
     out: dict[str, Any] | None = None
     sys_err: str | None = None
+    cache_args: _CacheArgs = {"execution_cache": execution_cache} if execution_cache is not None else {}
     try:
         out = query.run_query(
             s,
@@ -472,7 +477,7 @@ def run_case(
             kind="eval_case",
             deadline=deadline,
             history=ev.preflight.get("conversation", {}).get(case.id, {}).get("history", []),
-            **({"execution_cache": execution_cache} if execution_cache is not None else {}),
+            **cache_args,
         )
         if (out["run"].get("error") or {}).get("code") == "LLM_TIMEOUT":
             sys_err = "TIMEOUT"

@@ -5,6 +5,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api, ApiError, errorMessage, type CompareResult, type QueryResult, type RunRecord } from "../api/client";
 import { Badge, Button, Card, Checkbox, EmptyState, Notice, Segmented, SelectField } from "../components/ui";
+import { VisualSearchPanel } from "./VisualSearchPanel";
 import { Modal } from "../components/Modal";
 import type { VersionInfo } from "../features/builder/types";
 
@@ -14,7 +15,7 @@ const ANSWER_STATUS: Record<string, { tone: "ok" | "warn" | "err" | "neutral"; l
   error: { tone: "err", label: "생성 오류" },
 };
 
-type QueryInput = { question: string; mode: "retrieve" | "answer"; version_id?: string; history: string[] };
+type QueryInput = { question: string; mode: "retrieve" | "answer"; version_id?: string; history: string[]; use_reviewed_graph?: boolean };
 type CostAsk = { message: string; estimate?: number; remaining?: number; input: QueryInput };
 
 export function PlaygroundPage() {
@@ -27,6 +28,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
   const [history, setHistory] = useState<string[]>([]);
   const [useHistory, setUseHistory] = useState(false);
   const [retrieveOnly, setRetrieveOnly] = useState(false);
+  const [reviewedGraph,setReviewedGraph]=useState(false);
   const [mode, setMode] = useState<"single" | "compare">("single");
   const [versionId, setVersionId] = useState("");
   const [compareIds, setCompareIds] = useState<[string, string]>(["", ""]);
@@ -76,7 +78,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
     if (submitting.current || !question.trim() || run.isPending || cmp.isPending || versions.isError || costAsk) return;
     submitting.current = true;
     if (mode === "compare") cmp.mutate();
-    else run.mutate({ input: { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, history: useHistory ? [...history] : [] }, confirm: false });
+    else run.mutate({ input: { question, mode: retrieveOnly ? "retrieve" : "answer", version_id: versionId || undefined, history: useHistory ? [...history] : [], use_reviewed_graph: reviewedGraph }, confirm: false });
   };
 
   return (
@@ -122,6 +124,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
           )}
           <Checkbox id="pg-history" label="이전 질문 맥락 사용" checked={useHistory} disabled={run.isPending || cmp.isPending || !!costAsk} onChange={(e) => setUseHistory(e.target.checked)} />
           <Button size="sm" disabled={!history.length || run.isPending || cmp.isPending || !!costAsk} onClick={() => setHistory([])}>대화 이력 초기화</Button>
+          {mode==="single"&&<Checkbox id="pg-reviewed-graph" label="검토 승인한 의미 그래프 결합 (실험)" checked={reviewedGraph} disabled={run.isPending||!!costAsk} onChange={e=>setReviewedGraph(e.target.checked)}/>}
           <Checkbox id="pg-retrieve" label="검색만(생성 생략)" checked={retrieveOnly} onChange={(e) => setRetrieveOnly(e.target.checked)} />
         </div>
         {useHistory && <p className="muted">이전 질문 {history.length}개 · 맥락 노드에서 재작성에 사용해요. 생성 모델에 재작성된 질문이 전달될 수 있어요. 이전 답변은 사용하지 않아요.</p>}
@@ -165,6 +168,7 @@ function ProjectPlayground({ pid }: { pid: string }) {
         </>
       )}
 
+      <VisualSearchPanel key={pid} pid={pid} />
       <TraceDrawer r={trace} onClose={() => setTrace(null)} />
       <Modal
         open={!!costAsk}
@@ -219,6 +223,7 @@ function AnswerCard({ pid, r, selected, onCite, onTrace }: { pid: string; r: Que
       }
     >
       <p className="muted">{run.question}</p>
+      {r.notes.filter(n=>n.kind==="reviewed_graph").map((n,i)=><Notice key={`graph-${i}`} tone="warn">실험 그래프 결합 · 검토 관계 {Number(n.matched??0)}개 · 관계 승인 및 원문 일치가 정답률을 보장하지 않아요.</Notice>)}
       {r.notes.filter((n) => n.kind === "temporal").map((n, i) => {
         const overlaps = Array.isArray(n.potential_conflicts) ? n.potential_conflicts as { subject: string; revisions: string[]; overlap_from: string; overlap_to: string }[] : [];
         const numbers = Array.isArray(n.numeric_conflicts) ? n.numeric_conflicts as { fact: string; unit: string; values: number[]; revisions: string[] }[] : [];
