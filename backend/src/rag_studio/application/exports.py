@@ -434,9 +434,12 @@ def build(s: Session, files: LocalFileStore, x: ExportRow) -> dict[str, Any]:
             raise ValueError("external answer consent or node unavailable")
         external_params: Any = params_of(spec, local_node.id)
         provider = budget.provider(s, external_params.provider_id)
-        if portable_external.configuration(
-            provider.kind, provider.base_url, external_params.model, external_params.max_tokens
-        ) != external_config:
+        if (
+            portable_external.configuration(
+                provider.kind, provider.base_url, external_params.model, external_params.max_tokens
+            )
+            != external_config
+        ):
             raise ValueError("external answer configuration changed")
     fixtures = []
     for q in _fixture_questions(s, x.project_id):
