@@ -95,7 +95,9 @@ def extract(chunks: list[dict[str, Any]], transport: httpx.BaseTransport | None 
     if not 1 <= len(chunks) <= 8:
         raise ValueError("청크를 1~8개 선택하세요")
     edges: list[dict[str, Any]] = []
-    with httpx.Client(timeout=60, trust_env=False, follow_redirects=False, transport=transport) as client:
+    with httpx.Client(
+        timeout=httpx.Timeout(180.0, connect=5.0), trust_env=False, follow_redirects=False, transport=transport
+    ) as client:
         tags = client.get(URL + "/api/tags")
         tags.raise_for_status()
         models = tags.json()["models"]
@@ -124,12 +126,13 @@ def extract(chunks: list[dict[str, Any]], transport: httpx.BaseTransport | None 
                                 "No inference or negated facts. "
                                 "Allowed relations: "
                                 + ", ".join(sorted(RELATIONS))
-                                + ". Return empty edges if uncertain."
+                                + ". Return at most three strongest explicit edges per chunk. "
+                                "Return empty edges if uncertain."
                             ),
                         },
                         {"role": "user", "content": chunk["text"]},
                     ],
-                    "options": {"temperature": 0, "num_predict": 600},
+                    "options": {"temperature": 0, "num_predict": 384},
                 },
             )
             response.raise_for_status()
