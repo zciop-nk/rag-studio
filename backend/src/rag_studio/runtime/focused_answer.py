@@ -74,3 +74,22 @@ def parse(text: str, evidence: Sequence[generate.EvidenceItem]) -> generate.GenR
     if not any(e.chunk_id == result.citations[0] and phrase in e.text for e in evidence):
         return generate.GenResult(None, [], "error", error={"code": "ANSWER_SPAN_MISSING"})
     return generate.GenResult(phrase, result.citations, "answered", notes={"exact_source_span": True})
+
+
+def resolve_unique_span(text: str, evidence: Sequence[generate.EvidenceItem]) -> generate.GenResult:
+    """Recover only a uniquely attributable literal answer; never repair an invalid explicit citation."""
+    parsed = parse(text, evidence)
+    if parsed.status != "error" or (parsed.error or {}).get("code") != "CITATION_MISSING":
+        return parsed
+    phrase = text.strip()
+    if not 1 <= len(phrase) <= 160 or generate.INJECTION.search(phrase) or not any(c.isalnum() for c in phrase):
+        return parsed
+    matches = {item.chunk_id for item in evidence if phrase in item.text and not generate.INJECTION.search(item.text)}
+    if len(matches) != 1:
+        return parsed
+    return generate.GenResult(
+        phrase,
+        sorted(matches),
+        "answered",
+        notes={"exact_source_span": True, "citation_origin": "unique_literal_match"},
+    )

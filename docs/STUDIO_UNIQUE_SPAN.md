@@ -1,0 +1,2 @@
+# Unique literal citation recovery
+Experimental candidate reuses the exact focused-model output, without a second inference, and only recovers missing citations when the entire answer is an exact substring of exactly one supplied non-injection source. Explicit invalid citations, ambiguity, missing spans and abstentions remain blocked. Replays the same output alongside the original focused arm, including separate origin and answer metrics. Literal attribution does not guarantee entailment or correctness. No default promotion.
