@@ -13,12 +13,13 @@ export function SemanticGraphPanel({ pid }: { pid: string }) {
   const [confirm, setConfirm] = useState(false);
   const [term, setTerm] = useState("");
   const [append,setAppend]=useState(true);
+  const [extractionMode,setExtractionMode]=useState("verbatim");
   const [offset,setOffset]=useState(0);
   const snapshots = useQuery({ queryKey: ["semantic-snapshots", pid], queryFn: () => api.get<Snapshot[]>(`/projects/${pid}/snapshots`) });
   const chunks = useQuery({ queryKey: ["semantic-chunks", pid, sid, offset], enabled: !!sid, queryFn: () => api.get<{ items: Chunk[] }>(`/projects/${pid}/chunks?snapshot_id=${encodeURIComponent(sid)}&limit=50&offset=${offset}`) });
   const path = `/projects/${pid}/snapshots/${sid}/semantic-graph`;
   const graph = useQuery({ queryKey: ["semantic-graph", pid, sid, term], enabled: !!sid, queryFn: () => api.get<Graph>(path + (term.trim() ? `?query=${encodeURIComponent(term)}` : "")) });
-  const build = useMutation({ mutationFn: () => api.post<Graph>(path, { chunk_ids: selected, confirm_local: confirm, append }), onSuccess: () => { setSelected([]);void graph.refetch(); } });
+  const build = useMutation({ mutationFn: () => api.post<Graph>(path, { chunk_ids: selected, confirm_local: confirm, append, extraction_mode: extractionMode }), onSuccess: () => { setSelected([]);void graph.refetch(); } });
   const review=useMutation({mutationFn:({id,decision}:{id:string;decision:string})=>api.post<Graph>(path+":review",{edge_id:id,decision,confirmed:true}),onSuccess:()=>void graph.refetch()});
   const busy=build.isPending||review.isPending;
   return <details className="card"><summary>의미 관계 그래프 (실험)</summary>
@@ -32,6 +33,7 @@ export function SemanticGraphPanel({ pid }: { pid: string }) {
       <input type="checkbox" disabled={busy || (!selected.includes(c.id) && selected.length >= 8)} checked={selected.includes(c.id)} onChange={e => setSelected(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.text.slice(0, 120)}
     </label>)}</div>
     <label><input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} /> 로컬 실행 동의</label>
+    <label>관계 추출 방식 <select value={extractionMode} disabled={busy} onChange={e=>setExtractionMode(e.target.value)}><option value="verbatim">기존 인용문 추출</option><option value="sentence_index">원문 문장 번호 선택 (실험)</option></select></label>
     <label><input type="checkbox" checked={append} disabled={busy} onChange={e=>setAppend(e.target.checked)}/> 기존 검토 관계 보존하고 누적 (끄면 교체)</label>
     <button type="button" disabled={!sid || !selected.length || !confirm || busy} onClick={() => build.mutate()}>{build.isPending ? "추출 중…" : "관계 초안 만들기"}</button>
     {build.isError && <p role="alert">{errorMessage(build.error)}</p>}

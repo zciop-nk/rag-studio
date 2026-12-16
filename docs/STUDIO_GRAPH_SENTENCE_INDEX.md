@@ -1,0 +1,2 @@
+# Sentence-index extraction
+Experimental explicit extraction_mode=sentence_index lets the local model select a source sentence number rather than transcribe the quote. The server restores the exact unique source sentence and rejects missing entities, bad numbers, repeated quotes, and invalid relations. The existing verbatim mode remains the default. Every draft still requires review. Eight public chunks are compared in both arms; counts do not establish semantic accuracy.
